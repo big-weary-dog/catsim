@@ -24,11 +24,6 @@ impl Plugin for CatPlugin {
     }
 }
 
-/// Whether this run is the `--shot` scene `name`, for scenes that need a debug view switched on.
-fn running_shot(name: &str) -> bool {
-    matches!(crate::shots::parse_args(std::env::args().skip(1)), Ok(Some(args)) if args.scene == name)
-}
-
 fn spawn_cat(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,

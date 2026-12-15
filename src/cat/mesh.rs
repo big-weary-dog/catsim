@@ -20,10 +20,10 @@ use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
 use super::skeleton::{BONES, rest_root_space};
-use super::{CAT_SPAWN, CatBones, running_shot};
+use super::{CAT_SPAWN, CatBones};
+use crate::capture::{self, AddCaptureScene, CaptureScene};
 use crate::input::InputSource;
 use crate::pose::PoseSet;
-use crate::shots::{AddShotScene, Step};
 
 const GINGER: Color = Color::srgb(0.88, 0.50, 0.22);
 const STRIPE: Color = Color::srgb(0.66, 0.32, 0.12);
@@ -586,7 +586,7 @@ fn apply_bend(
     }
 }
 
-/// Shot scene views of the standing cat: camera offset from the cat, and where it looks.
+/// Scenes viewing of the standing cat: camera offset from the cat, and where it looks.
 const VIEWS: &[(&str, Vec3)] = &[
     ("cat-side", v(-0.85, 0.12, -0.02)),
     ("cat-front", v(0.0, 0.12, -0.85)),
@@ -599,7 +599,7 @@ const CAT_CENTRE: Vec3 = v(CAT_SPAWN.x, 0.17, CAT_SPAWN.z);
 
 /// The views show the mesh alone, without the body outline other modules draw.
 fn hide_gizmos_in_views(mut store: ResMut<GizmoConfigStore>) {
-    if VIEWS.iter().any(|(name, _)| running_shot(name)) {
+    if VIEWS.iter().any(|(name, _)| capture::running(name)) {
         store.config_mut::<DefaultGizmoConfigGroup>().0.enabled = false;
     }
 }
@@ -608,7 +608,7 @@ pub(super) struct MeshPlugin;
 
 impl Plugin for MeshPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(DebugBend(running_shot("cat-bent")))
+        app.insert_resource(DebugBend(capture::running("cat-bent")))
             .add_systems(Startup, hide_gizmos_in_views)
             .add_systems(Update, toggle_bend)
             .add_systems(
@@ -618,13 +618,8 @@ impl Plugin for MeshPlugin {
                     .before(TransformSystems::Propagate),
             );
         for (name, eye) in VIEWS {
-            app.add_shot_scene(
-                *name,
-                vec![
-                    Step::camera(CAT_CENTRE + *eye, CAT_CENTRE),
-                    Step::wait(1.0),
-                    Step::capture(*name),
-                ],
+            app.add_capture_scene(
+                CaptureScene::new(*name, vec![1.0]).with_camera(CAT_CENTRE + *eye, CAT_CENTRE),
             );
         }
     }

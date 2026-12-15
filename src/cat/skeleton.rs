@@ -12,9 +12,9 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use super::{CAT_SPAWN, running_shot};
+use super::CAT_SPAWN;
+use crate::capture::{self, AddCaptureScene, CaptureScene};
 use crate::input::InputSource;
-use crate::shots::{AddShotScene, Step};
 
 /// Names one bone of the cat skeleton (a name from `BONES`).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,25 +237,18 @@ impl Plugin for SkeletonPlugin {
         app.init_gizmo_group::<SkeletonGizmos>()
             .add_systems(Startup, configure_gizmos)
             .add_systems(Update, (toggle_gizmos, draw_skeleton).chain())
-            .add_shot_scene(
-                "skeleton",
-                vec![
-                    Step::camera(
-                        CAT_SPAWN + Vec3::new(-0.85, 0.2, 0.0),
-                        CAT_SPAWN + Vec3::new(0.0, 0.15, 0.03),
-                    ),
-                    Step::wait(0.2),
-                    Step::capture("skeleton"),
-                ],
-            );
+            .add_capture_scene(CaptureScene::new("skeleton", vec![0.2]).with_camera(
+                CAT_SPAWN + Vec3::new(-0.85, 0.2, 0.0),
+                CAT_SPAWN + Vec3::new(0.0, 0.15, 0.03),
+            ));
     }
 }
 
 /// Draw on top of the world, thick enough to read in screenshots. Off by default (the mesh shows the cat),
-/// on in the `skeleton` shot scene.
+/// on in the `skeleton` scene.
 fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     let (config, _) = store.config_mut::<SkeletonGizmos>();
-    config.enabled = running_shot("skeleton");
+    config.enabled = capture::running("skeleton");
     config.depth_bias = -1.0;
     config.line.width = 3.0;
 }
