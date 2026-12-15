@@ -79,6 +79,8 @@
         (id: Some("G1-1"), at: (26.0, 0.0, 9.6), size: (0.5, 0.5, 0.5), tone: Main),
         (id: Some("G1-2"), at: (26.0, 0.0, 18.4), size: (0.5, 0.5, 0.5), tone: Main),
     ],
+    // Up the stair ahead to the tower, along the beam and onto the tall tower. Checked by src/world/reach.rs.
+    route: ["stair-1", "stair-2", "stair-3", "stair-4", "stair-5", "side-step", "tower", "beam", "tall-tower"],
     marks: [
         // A: a 40 m runway with a cross mark every 5 m.
         (at: (0.0, 10.0), size: (40.0, 0.12), tint: (0.72, 0.8, 0.92)),

@@ -17,7 +17,12 @@ use bevy_tnua::TnuaToggle;
 use bevy_tnua::prelude::TnuaController;
 
 use crate::cat::Cat;
+pub(crate) use body::BODY_RADIUS_M;
+pub(crate) use climb::{ClimbTuning, ROOM};
+pub(crate) use jump::{JumpKind, JumpTuning};
 pub use landing::Landing;
+pub(crate) use landing::LandingTuning;
+pub(crate) use run::RunTuning;
 #[allow(unused_imports, reason = "used by the move tasks")]
 pub use state::{MoveState, Movement};
 

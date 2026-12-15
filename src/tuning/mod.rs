@@ -113,7 +113,7 @@ fn path(dir: &Path, name: &str) -> PathBuf {
     dir.join(name).with_extension("ron")
 }
 
-fn load_or_default<T: Tuning>(dir: &Path, name: &str) -> T {
+pub(crate) fn load_or_default<T: Tuning>(dir: &Path, name: &str) -> T {
     let path = path(dir, name);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
