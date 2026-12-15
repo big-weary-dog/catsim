@@ -3,7 +3,7 @@
 //! swaps the course and puts the cat at its start.
 
 mod course;
-mod picker;
+pub(crate) mod picker;
 mod reach;
 mod tour;
 
@@ -14,7 +14,6 @@ use bevy::prelude::*;
 
 use crate::capture::{AddCaptureScene, CaptureScene};
 use crate::movement::place_cat;
-#[allow(unused_imports, reason = "used by the course picker")]
 pub(crate) use course::list_courses;
 pub(crate) use course::{CourseFile, courses_dir, load_course};
 use course::{GROUND_HALF, GROUND_THICKNESS, Tone};
