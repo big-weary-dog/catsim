@@ -1,0 +1,44 @@
+// Flowing run: one long line, heading -Z in a wide S, built for a gallop that never stops. Vaults, gap
+// jumps, a climb up a step of walls, a beam, drops and a final high platform. Rules: src/world/course.rs.
+(
+    name: "Flowing run",
+    start: (at: (-6.0, 0.5, 48.0), heading: 0.0),
+    blocks: [
+        // Run-up through three low boxes to vault.
+        (id: Some("vault-1"), at: (-5.5, 0.0, 42.0), size: (2.4, 0.35, 0.4), tone: Accent),
+        (id: Some("vault-2"), at: (-4.0, 0.0, 37.0), size: (2.4, 0.4, 0.4), tone: Accent),
+        (id: Some("vault-3"), at: (-2.2, 0.0, 32.0), size: (2.4, 0.35, 0.4), tone: Accent),
+        // Platforms with gaps of 1.7, 1.9 and 1.6 m.
+        (id: Some("plat-1"), at: (0.0, 0.0, 26.0), size: (3.0, 0.6, 3.0), tone: Main),
+        (id: Some("plat-2"), at: (1.3, 0.0, 21.3), size: (3.0, 0.6, 3.0), tone: Main),
+        (id: Some("plat-3"), at: (2.6, 0.0, 16.4), size: (3.0, 0.6, 3.0), tone: Main),
+        (id: Some("plat-4"), at: (3.9, 0.0, 11.8), size: (3.0, 0.9, 3.0), tone: Main),
+        // A step of walls, 1.3 m each.
+        (id: Some("wall-1"), at: (4.8, 0.0, 9.3), size: (3.0, 2.2, 2.0), tone: Main),
+        (id: Some("wall-2"), at: (5.6, 0.0, 7.3), size: (3.0, 3.5, 2.0), tone: Main),
+        (id: Some("wall-3"), at: (6.2, 0.0, 5.3), size: (3.0, 4.8, 2.0), tone: Main),
+        // Beam to a perch.
+        (id: Some("beam"), at: (6.4, 4.6, 1.3), size: (0.4, 0.2, 6.0), tone: Accent),
+        (id: Some("perch"), at: (6.4, 0.0, -3.2), size: (3.0, 4.8, 3.0), tone: Main),
+        // Drops of 2.4, 1.8 and 0.6 m, curving back left.
+        (id: Some("drop-1"), at: (5.6, 0.0, -8.2), size: (3.0, 2.4, 3.0), tone: Main),
+        (id: Some("drop-2"), at: (4.4, 0.0, -13.0), size: (3.0, 0.6, 3.0), tone: Main),
+        // Two more vaults on the ground.
+        (id: Some("vault-4"), at: (2.6, 0.0, -18.5), size: (2.4, 0.35, 0.4), tone: Accent),
+        (id: Some("vault-5"), at: (0.4, 0.0, -23.5), size: (2.4, 0.4, 0.4), tone: Accent),
+        // Rising platforms to the final high platform.
+        (id: Some("rise-1"), at: (-1.8, 0.0, -28.5), size: (3.0, 0.8, 3.0), tone: Main),
+        (id: Some("rise-2"), at: (-3.2, 0.0, -32.4), size: (3.0, 1.6, 3.0), tone: Main),
+        (id: Some("final"), at: (-4.6, 0.0, -35.9), size: (4.0, 2.9, 4.0), tone: Accent),
+    ],
+    // The whole line, start to finish. Checked by src/world/reach.rs.
+    route: [
+        "vault-1", "ground", "vault-2", "ground", "vault-3", "ground",
+        "plat-1", "plat-2", "plat-3", "plat-4",
+        "wall-1", "wall-2", "wall-3", "beam", "perch",
+        "drop-1", "drop-2", "ground",
+        "vault-4", "ground", "vault-5", "ground",
+        "rise-1", "rise-2", "final",
+    ],
+    marks: [],
+)
