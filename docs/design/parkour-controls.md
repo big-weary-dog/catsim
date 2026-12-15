@@ -326,26 +326,41 @@ Defaults are a starting point for a real-size cat; ranges are what the inspector
 | Field | Default | Range | Meaning |
 |---|---|---|---|
 | `probe_radius_m` | 0.06 | 0.03–0.12 | Ledge probe sphere radius. |
-| `ledge_reach_forward_m` | 0.35 | 0.15–0.7 | How far ahead a ledge is searched. |
-| `ledge_reach_up_m` | 0.55 | 0.3–0.9 | Max ledge height above front paws for a standing grab. |
+| `ledge_reach_forward_m` | 0.35 | 0.15–0.7 | How far ahead of the nose a press on the ground looks for a ledge. |
+| `ledge_reach_up_m` | 0.55 | 0.3–0.9 | Highest ledge top above the body a press on the ground pulls up onto (a mantle). |
 | `ledge_max_slope_deg` | 20 | 5–40 | Steepest ledge top accepted. |
-| `intent_cone_deg` | 50 | 20–90 | Targets must lie within this cone of input direction. |
-| `magnet_up_m` | 0.15 | 0–0.3 | Air grab if the ledge top is at most this far above paws. |
-| `magnet_forward_m` | 0.20 | 0–0.4 | ...and at most this far ahead. |
+| `intent_cone_deg` | 50 | 20–90 | The stick, when held, must point within this cone of a ledge or wall. |
+| `grab_low_m` | 0.1 | 0–0.3 | Air grab if the ledge top is at most this far below the body's centre... |
+| `grab_high_m` | 0.3 | 0.1–0.5 | ...and at most this far above it (fore legs stretched up). |
+| `magnet_forward_m` | 0.20 | 0–0.4 | ...and the wall at most this far ahead of the nose. |
+| `grab_max_rise_mps` | 0.5 | -1–3 | Air grab only once rising slower than this. |
 | `magnet_time_s` | 0.08 | 0.03–0.2 | Snap duration into hang. |
 | `magnet_max_turn_deg` | 25 | 0–60 | Max facing change magnetism may apply. |
-| `pull_up_time_s` | 0.35 | 0.15–0.8 | Hang to standing on top. |
+| `hang_below_m` | 0.12 | 0–0.3 | How far the body's centre hangs below the ledge top. |
+| `hang_grace_s` | 1.0 | 0.3–3 | How long the cat hangs before its claws slip and it drops. |
+| `regrab_delay_s` | 0.4 | 0.1–1 | No grab for this long after a drop or a wall-kick. |
+| `drop_push_mps` | 0.6 | 0–2 | Speed away from the wall on a drop. |
+| `pull_up_time_s` | 0.35 | 0.15–0.8 | Hang (or stand) to standing on top. |
 | `pull_up_exit_speed_mps` | 2.0 | 0–4 | Speed after pull-up if forward is held. |
 | `vault_max_height_m` | 0.45 | 0.2–0.8 | Highest obstacle taken in stride. |
+| `vault_min_speed_mps` | 1.5 | 0.5–4 | Slowest run that vaults (no press needed). |
+| `vault_trigger_m` | 0.3 | 0.1–0.6 | A vault starts with the obstacle this close ahead of the nose (further on a press). |
 | `vault_speed_keep` | 0.9 | 0.5–1.0 | Fraction of speed kept through a vault. |
-| `scramble_min_speed_mps` | 3.0 | 1–6 | Forward speed needed to start a wall-scramble. |
+| `vault_clearance_m` | 0.05 | 0–0.2 | Gap between body and obstacle at the top of the vault. |
+| `vault_max_depth_m` | 0.8 | 0.3–2 | Obstacles deeper than this are vaulted onto, not over. |
+| `vault_land_m` | 0.35 | 0.1–0.8 | A vault lands this far past the far side (or in from the edge, onto a top). |
+| `scramble_min_speed_mps` | 2.0 | 1–6 | Forward speed needed to start a wall-scramble (a trot is enough). |
+| `scramble_reach_m` | 0.4 | 0.2–0.8 | A scramble starts with the wall at most this far ahead of the nose. |
 | `scramble_speed_mps` | 3.5 | 2–6 | Vertical speed up the wall. |
 | `scramble_time_s` | 0.45 | 0.2–0.9 | Max scramble duration. |
 | `scramble_max_height_m` | 1.6 | 0.8–2.5 | Cap on height gained (should match speed × time). |
 | `wall_kick_speed_mps` | 3.5 | 1.5–6 | Horizontal push-off speed. |
 | `wall_kick_up_mps` | 3.0 | 1–5 | Vertical push-off speed. |
-| `wall_slide_speed_mps` | 1.5 | 0.5–4 | Max slide speed down a wall while clinging. |
-| `side_scramble_time_s` | 0.0 | 0–0.6 | Optional sideways scramble; 0 disables. |
+| `wall_slide_speed_mps` | 1.5 | 0.5–4 | Max slide speed down a wall while clinging (not built yet). |
+| `side_scramble_time_s` | 0.0 | 0–0.6 | Optional sideways scramble; 0 disables (not built yet). |
+| `pose_in_s`, `pose_out_s` | 0.06 / 0.12 | 0.02–0.3 | Blend of the climb pose over the layers below, in and out. |
+| `hang`, `pull`, `vault_rise`, `vault_fall`, `scramble` |  |  | Pose shapes (body pitch and joint angles) for each move. |
+| `scrabble_hz`, `scrabble_deg` |  |  | Paws scrabbling at the wall during a scramble: strokes per second and swing. |
 
 ### land.ron
 
