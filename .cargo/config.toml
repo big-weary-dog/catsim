@@ -12,3 +12,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# The owner's play build (scripts/play.sh, docs/play.md): Bevy linked as a shared library and no debug info
+# in catsim, so a one-line change rebuilds and relinks in about 1.5 s. Its own profile keeps it in its own
+# folder, apart from the debug builds worker trees and the gate make in the shared target dir.
+[profile.play]
+inherits = "dev"
+debug = false
+
+[alias]
+play = "build --profile play --features dev"
