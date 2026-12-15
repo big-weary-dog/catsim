@@ -3,6 +3,7 @@
 //!
 //! Movement runs in `FixedUpdate`, before physics steps, in the ordered sets of `MoveSet`.
 
+mod body;
 mod climb;
 mod input;
 mod jump;
@@ -37,6 +38,7 @@ impl Plugin for MovementPlugin {
         )
         .add_plugins((
             state::StatePlugin,
+            body::BodyPlugin,
             input::MovementInputPlugin,
             run::RunPlugin,
             jump::JumpPlugin,
