@@ -4,13 +4,14 @@
 //! - `metrics`: `score(scene, telemetry)`, every reference check, audit invariant and walk joint-curve
 //!   error measurable from that scene, each with its band and pass/fail.
 //! - `sheet`: the per-move sheets drawn from those numbers.
-//! - `checks`: the invariants as `cargo test` checks over telemetry runs.
-//! - `run`: scoring a capture run's telemetry files.
+//! - `checks`: every metric as a `cargo test` check over in-process scene runs.
+//! - `run`: runs a lab scene in-process (no window, no GPU) and returns its telemetry.
 
 #[cfg(test)]
 mod checks;
 #[allow(dead_code, reason = "read by the sheet, checks and run tasks")]
 pub mod metrics;
+#[cfg(test)]
 mod run;
 pub mod sheet;
 
