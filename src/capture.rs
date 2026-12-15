@@ -26,6 +26,7 @@ use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 
+use crate::camera_rig::FixedCamera;
 use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::{CatInput, InputSource, InputSystems};
 
@@ -504,7 +505,7 @@ fn run_capture(
         ),
         With<Cat>,
     >,
-    mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Cat>)>,
+    mut cameras: Query<(Entity, &mut Transform), (With<Camera3d>, Without<Cat>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -551,9 +552,15 @@ fn run_capture(
                 v.0 = Vec3::ZERO;
             }
         }
-        for mut camera in &mut cameras {
+        for (entity, mut camera) in &mut cameras {
             let home = *run.home_camera.get_or_insert(*camera);
             *camera = scene.camera_transform(home);
+            // A scene with its own camera keeps it; the others let the camera rig follow the cat.
+            if scene.camera.is_some() {
+                commands.entity(entity).insert(FixedCamera);
+            } else {
+                commands.entity(entity).remove::<FixedCamera>();
+            }
         }
         let mut frames: Vec<u32> = scene.snaps.iter().map(|t| frame_of(*t)).collect();
         frames.sort_unstable();
