@@ -1,7 +1,7 @@
 //! The in-game tuning panel. F1 shows or hides it: every tuning resource registered through
 //! `register_tuning` gets a section to edit, save to `assets/tuning/<name>.ron` and reset, plus a move
 //! readout and named presets (the whole set of files under `assets/tuning/presets/<name>/`).
-//! F2 cycles slow motion (1x, 0.5x, 0.25x) on Bevy's virtual time.
+//! A Course section picks the course and restarts it (Backspace too). F2 cycles slow motion (1x, 0.5x, 0.25x) on Bevy's virtual time.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,8 @@ use super::{TuningEntry, TuningRegistry, tuning_dir};
 use crate::capture::{self, AddCaptureScene, CaptureScene};
 use crate::cat::Cat;
 use crate::movement::state::Movement;
+use crate::world::ActiveCourse;
+use crate::world::picker::{self, CourseAction, CourseChoice};
 
 /// Game-time speeds F2 cycles through.
 const SLOW_MO_SPEEDS: [f32; 3] = [1.0, 0.5, 0.25];
@@ -28,6 +30,8 @@ struct PanelState {
     /// Index into `SLOW_MO_SPEEDS`.
     speed: usize,
     preset_name: String,
+    /// The course files, listed each time the panel opens.
+    courses: Vec<CourseChoice>,
     /// Result of the last save, load or reset, shown at the bottom.
     status: String,
 }
@@ -37,10 +41,18 @@ pub struct TuningPanelPlugin;
 impl Plugin for TuningPanelPlugin {
     fn build(&self, app: &mut App) {
         // The scene needs the panel open, and a capture run has no keyboard to press F1 on.
-        let open = capture::running(SCENE);
+        let open = capture::running(SCENE) || capture::running(picker::SWITCH_SCENE);
         app.add_plugins((EguiPlugin::default(), DefaultInspectorConfigPlugin))
             .init_resource::<TuningRegistry>()
-            .insert_resource(PanelState { open, ..default() })
+            .insert_resource(PanelState {
+                open,
+                courses: if open {
+                    picker::list_choices()
+                } else {
+                    Vec::new()
+                },
+                ..default()
+            })
             .add_systems(Update, toggle_keys)
             .add_systems(EguiPrimaryContextPass, panel_ui)
             .add_capture_scene(CaptureScene::new(SCENE, vec![0.5]));
@@ -54,6 +66,9 @@ fn toggle_keys(
 ) {
     if keys.just_pressed(KeyCode::F1) {
         state.open = !state.open;
+        if state.open {
+            state.courses = picker::list_choices();
+        }
     }
     if keys.just_pressed(KeyCode::F2) {
         state.speed = (state.speed + 1) % SLOW_MO_SPEEDS.len();
@@ -67,6 +82,7 @@ enum Action {
     Reset(TuningEntry),
     SavePreset,
     LoadPreset(String),
+    Course(CourseAction),
 }
 
 fn panel_ui(world: &mut World) {
@@ -87,6 +103,8 @@ fn panel_ui(world: &mut World) {
     let mut preset_name = std::mem::take(&mut world.resource_mut::<PanelState>().preset_name);
     let speed = SLOW_MO_SPEEDS[world.resource::<PanelState>().speed];
     let status = world.resource::<PanelState>().status.clone();
+    let courses = world.resource::<PanelState>().courses.clone();
+    let current = world.resource::<ActiveCourse>().0.clone();
     let mut action = None;
 
     egui::Window::new("Tuning (F1)")
@@ -96,6 +114,13 @@ fn panel_ui(world: &mut World) {
             ui.label(readout);
             ui.label(format!("Time {speed}x (F2 cycles 1x, 0.5x, 0.25x)"));
             ui.separator();
+            egui::CollapsingHeader::new("Course")
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(chosen) = picker::course_section(ui, &current, &courses) {
+                        action = Some(Action::Course(chosen));
+                    }
+                });
             ui.collapsing("Presets", |ui| {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut preset_name);
@@ -158,6 +183,14 @@ fn panel_ui(world: &mut World) {
         }
         Some(Action::SavePreset) => Some(save_preset(world, &preset_name)),
         Some(Action::LoadPreset(name)) => Some(load_preset(world, &name)),
+        Some(Action::Course(chosen)) => {
+            let message = match &chosen {
+                CourseAction::Switch(stem) => format!("Course {stem}"),
+                CourseAction::Restart => "Restarted".into(),
+            };
+            picker::apply(world, chosen);
+            Some(message)
+        }
     };
     if let Some(status) = status {
         world.resource_mut::<PanelState>().status = status;

@@ -111,7 +111,6 @@ pub(crate) fn load_course(path: &Path) -> Result<CourseFile, String> {
 }
 
 /// The stems of the `.ron` files in `dir`, sorted.
-#[allow(dead_code, reason = "used by the course picker")]
 pub(crate) fn list_courses(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
