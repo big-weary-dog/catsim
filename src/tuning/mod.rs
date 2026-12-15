@@ -4,6 +4,7 @@
 
 mod panel;
 
+use std::any::TypeId;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,28 @@ pub struct TuningName<T> {
     marker: PhantomData<fn() -> T>,
 }
 
+/// One registered tuning resource, type-erased so the panel can handle all of them alike.
+#[derive(Clone, Copy)]
+pub struct TuningEntry {
+    /// The file name (without `.ron`) it was registered under.
+    pub name: &'static str,
+    pub type_id: TypeId,
+    /// Writes the resource to `assets/tuning/<name>.ron`.
+    pub save: fn(&World) -> Result<PathBuf, BevyError>,
+    /// Writes the resource to `<dir>/<name>.ron`.
+    pub save_to: fn(&World, &Path) -> Result<PathBuf, BevyError>,
+    /// Replaces the resource with the value in `<dir>/<name>.ron` (its default if the file is missing).
+    pub load_from: fn(&mut World, &Path),
+    /// Replaces the resource with its default.
+    pub reset: fn(&mut World),
+}
+
+/// Every tuning resource registered with `register_tuning`, in registration order.
+#[derive(Resource, Default)]
+pub struct TuningRegistry {
+    pub entries: Vec<TuningEntry>,
+}
+
 pub struct TuningPlugin;
 
 impl Plugin for TuningPlugin {
@@ -44,6 +67,26 @@ impl Plugin for TuningPlugin {
 #[allow(dead_code, reason = "called by the tasks that add tuning")]
 pub fn register_tuning<T: Tuning>(app: &mut App, name: &'static str) {
     let value = load_or_default::<T>(&tuning_dir(), name);
+    app.world_mut()
+        .get_resource_or_init::<TuningRegistry>()
+        .entries
+        .push(TuningEntry {
+            name,
+            type_id: TypeId::of::<T>(),
+            save: save_tuning::<T>,
+            save_to: |world, dir| {
+                save(
+                    dir,
+                    world.resource::<TuningName<T>>().name,
+                    world.resource::<T>(),
+                )
+            },
+            load_from: |world, dir| {
+                let name = world.resource::<TuningName<T>>().name;
+                world.insert_resource(load_or_default::<T>(dir, name));
+            },
+            reset: |world| world.insert_resource(T::default()),
+        });
     app.register_type::<T>()
         .insert_resource(value)
         .insert_resource(TuningName::<T> {
@@ -60,7 +103,7 @@ pub fn save_tuning<T: Tuning>(world: &World) -> Result<PathBuf, BevyError> {
 }
 
 /// Where tuning files live: `assets/tuning` under Bevy's asset root.
-fn tuning_dir() -> PathBuf {
+pub fn tuning_dir() -> PathBuf {
     FileAssetReader::get_base_path()
         .join("assets")
         .join("tuning")
@@ -125,6 +168,23 @@ mod tests {
                 enabled: true,
             }
         }
+    }
+
+    #[derive(Resource, Reflect, Serialize, Deserialize, Default)]
+    #[serde(default)]
+    struct OtherTuning {
+        gain: f32,
+    }
+
+    #[test]
+    fn registry_lists_every_registered_resource() {
+        let mut app = App::new();
+        register_tuning::<TestTuning>(&mut app, "first");
+        register_tuning::<OtherTuning>(&mut app, "second");
+        let registry = app.world().resource::<TuningRegistry>();
+        let names: Vec<_> = registry.entries.iter().map(|e| e.name).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert_eq!(registry.entries[0].type_id, TypeId::of::<TestTuning>());
     }
 
     fn scratch_dir(test: &str) -> PathBuf {

@@ -11,3 +11,4 @@ bevy-tnua-avian3d = "0.13"
 leafwing-input-manager = "0.22"
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
+bevy-inspector-egui = "0.38"
