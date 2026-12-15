@@ -1,5 +1,7 @@
 //! The cat: one root entity that later tasks hang the skeleton, mesh and physics on.
 
+mod skeleton;
+
 use bevy::prelude::*;
 
 /// Where the cat starts, in world space.
@@ -13,15 +15,19 @@ pub struct CatPlugin;
 
 impl Plugin for CatPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_cat);
+        app.add_plugins(skeleton::SkeletonPlugin)
+            .add_systems(Startup, spawn_cat);
     }
 }
 
 fn spawn_cat(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Cat"),
-        Cat,
-        Transform::from_translation(CAT_SPAWN),
-        Visibility::default(),
-    ));
+    let cat = commands
+        .spawn((
+            Name::new("Cat"),
+            Cat,
+            Transform::from_translation(CAT_SPAWN),
+            Visibility::default(),
+        ))
+        .id();
+    skeleton::spawn_skeleton(&mut commands, cat);
 }
