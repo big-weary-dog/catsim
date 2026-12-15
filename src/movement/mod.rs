@@ -11,8 +11,12 @@ mod landing;
 mod run;
 pub mod state;
 
+use avian3d::prelude::{AngularVelocity, LinearVelocity, Position, Rotation};
 use bevy::prelude::*;
+use bevy_tnua::TnuaToggle;
+use bevy_tnua::prelude::TnuaController;
 
+use crate::cat::Cat;
 pub use landing::Landing;
 #[allow(unused_imports, reason = "used by the move tasks")]
 pub use state::{MoveState, Movement};
@@ -45,6 +49,34 @@ impl Plugin for MovementPlugin {
             jump::JumpPlugin,
             climb::ClimbPlugin,
             landing::LandingPlugin,
+        ));
+    }
+}
+
+/// Puts every cat at `at`, turned by `rotation`, as if it had just spawned there: velocities zeroed and the
+/// controller's state (move, heading, jump, climb, landing, Tnua) reset, so nothing carries over from before.
+pub(crate) fn place_cat(world: &mut World, at: Vec3, rotation: Quat) {
+    let cats: Vec<Entity> = world
+        .query_filtered::<Entity, With<Cat>>()
+        .iter(world)
+        .collect();
+    // Yaw about +Y, 0 facing -Z, as `run` measures the heading.
+    let (yaw, _, _) = rotation.to_euler(EulerRot::YXZ);
+    for cat in cats {
+        world.entity_mut(cat).insert((
+            Transform::from_translation(at).with_rotation(rotation),
+            Position(at),
+            Rotation(rotation),
+            LinearVelocity::ZERO,
+            AngularVelocity::ZERO,
+            Movement::default(),
+            run::Heading(yaw),
+            run::RunTurn::default(),
+            jump::Jump::default(),
+            climb::Climb::default(),
+            TnuaToggle::Enabled,
+            Landing::default(),
+            TnuaController::<body::CatControl>::default(),
         ));
     }
 }

@@ -5,7 +5,6 @@ mod capture;
 mod cat;
 mod input;
 mod movement;
-mod playground;
 mod pose;
 mod tuning;
 mod world;
@@ -18,7 +17,6 @@ fn main() -> AppExit {
         .add_plugins((capture::default_plugins(), PhysicsPlugins::default()))
         .add_plugins((
             world::WorldPlugin,
-            playground::PlaygroundPlugin,
             cat::CatPlugin,
             input::InputPlugin,
             movement::MovementPlugin,

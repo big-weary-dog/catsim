@@ -1,22 +1,72 @@
-//! Layout data for the course: every box as a centre and size, in metres. Retune here.
+//! Courses: one RON file per course in `assets/courses/<stem>.ron` (a `CourseFile`), loaded one at a time.
 //!
-//! The cat starts at `CAT_SPAWN` facing -Z. Routes run away from it: a staircase straight ahead (-Z) that
-//! leads to towers and a beam, gap-jump platforms to the left (-X), a ledge run to the right (+X), and
-//! a few low obstacles on open ground nearby.
+//! A box is written as its centre x, underside y and centre z (`BlockDef::at`) plus its size, in metres;
+//! marks are flat floor stripes with no collision. Every course follows these rules, which the tests below
+//! check for every file:
+//!
+//! - the area within 2 m of `start` (a square of side 4 m around it, on x and z) stays clear of boxes;
+//! - every box sits on or above y = 0 and inside the ground slab (|x|, |z| < 59 m);
+//! - no two boxes overlap;
+//! - ids, where given, are unique.
 
+use std::path::{Path, PathBuf};
+
+use bevy::asset::io::file::FileAssetReader;
 use bevy::prelude::*;
+use serde::Deserialize;
 
 /// Half the side of the ground slab (its top face is at y = 0).
 pub const GROUND_HALF: f32 = 60.0;
 /// Thickness of the ground slab.
 pub const GROUND_THICKNESS: f32 = 1.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Tone {
     Main,
     Accent,
 }
 
+/// Where the cat starts on a course: `heading` is radians about +Y, 0 facing -Z, positive turning left.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Start {
+    pub at: Vec3,
+    pub heading: f32,
+}
+
+/// A box as written in a course file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BlockDef {
+    /// A short name for the boxes routes refer to.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Centre x, underside y, centre z.
+    pub at: Vec3,
+    pub size: Vec3,
+    pub tone: Tone,
+}
+
+/// A flat floor stripe: centre `(x, z)`, size `(w, d)` and its colour (sRGB).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MarkDef {
+    pub at: Vec2,
+    pub size: Vec2,
+    pub tint: (f32, f32, f32),
+}
+
+/// One course file.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CourseFile {
+    pub name: String,
+    pub start: Start,
+    pub blocks: Vec<BlockDef>,
+    #[serde(default)]
+    pub marks: Vec<MarkDef>,
+    /// Ids of the boxes along the course's route, in order; the reach check fills it.
+    #[serde(default)]
+    pub route: Vec<String>,
+}
+
+/// A box at runtime: centre and size.
 #[derive(Debug, Clone, Copy)]
 pub struct Block {
     pub center: Vec3,
@@ -24,96 +74,143 @@ pub struct Block {
     pub tone: Tone,
 }
 
-#[cfg(test)]
 impl Block {
+    #[cfg(test)]
     pub fn min(&self) -> Vec3 {
         self.center - self.size / 2.0
     }
 
+    #[cfg(test)]
     pub fn max(&self) -> Vec3 {
         self.center + self.size / 2.0
     }
 }
 
-/// A box standing on the ground: centre `(x, z)`, size `(w, h, d)`.
-const fn ground(x: f32, z: f32, w: f32, h: f32, d: f32, tone: Tone) -> Block {
-    Block {
-        center: Vec3::new(x, h / 2.0, z),
-        size: Vec3::new(w, h, d),
-        tone,
+impl BlockDef {
+    pub fn block(&self) -> Block {
+        Block {
+            center: Vec3::new(self.at.x, self.at.y + self.size.y / 2.0, self.at.z),
+            size: self.size,
+            tone: self.tone,
+        }
     }
 }
 
-/// A raised box (a beam, say) whose underside is at height `y0`.
-const fn raised(x: f32, y0: f32, z: f32, w: f32, h: f32, d: f32, tone: Tone) -> Block {
-    Block {
-        center: Vec3::new(x, y0 + h / 2.0, z),
-        size: Vec3::new(w, h, d),
-        tone,
-    }
+/// Where course files live: `assets/courses` under Bevy's asset root.
+pub fn courses_dir() -> PathBuf {
+    FileAssetReader::get_base_path()
+        .join("assets")
+        .join("courses")
 }
 
-use Tone::{Accent, Main};
+/// Reads and parses one course file.
+pub(crate) fn load_course(path: &Path) -> Result<CourseFile, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    ron::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
 
-pub const COURSE: &[Block] = &[
-    // Low obstacles on open ground near the spawn.
-    ground(4.0, 2.0, 1.0, 0.3, 1.0, Main),
-    ground(-4.5, 3.0, 1.5, 0.45, 1.5, Main),
-    ground(3.5, -1.0, 1.0, 0.25, 1.0, Accent),
-    // Staircase ahead, steps of 0.3 m.
-    ground(0.0, -4.0, 2.0, 0.3, 1.0, Main),
-    ground(0.0, -5.2, 2.0, 0.6, 1.2, Main),
-    ground(0.0, -6.6, 2.0, 0.9, 1.2, Main),
-    ground(0.0, -8.2, 2.0, 1.2, 1.4, Main),
-    ground(0.0, -10.2, 2.0, 1.5, 1.4, Accent),
-    // Side step up to a higher platform, then the tower.
-    ground(2.5, -11.5, 1.5, 2.2, 1.5, Main),
-    ground(0.0, -14.0, 3.0, 3.0, 3.0, Main),
-    // Beam from the tower to a tall tower.
-    raised(0.0, 2.8, -18.5, 0.4, 0.2, 6.0, Accent),
-    ground(0.0, -23.0, 3.0, 4.5, 3.0, Main),
-    // Gap jumps to the left: gaps of 1.0, 1.5 and 0.5 m.
-    ground(-6.0, -3.0, 2.0, 0.6, 2.0, Main),
-    ground(-6.0, -6.0, 2.0, 0.6, 2.0, Main),
-    ground(-6.0, -9.5, 2.0, 0.8, 2.0, Accent),
-    raised(-6.0, 1.0, -14.0, 0.4, 0.2, 6.0, Main),
-    ground(-6.0, -19.0, 3.0, 1.4, 3.0, Main),
-    // Ledge run to the right, climbing from 1.0 to 2.6 m.
-    ground(8.0, -4.0, 6.0, 1.0, 1.5, Main),
-    ground(8.0, -7.5, 6.0, 1.5, 1.5, Accent),
-    ground(8.0, -11.0, 6.0, 2.0, 1.5, Main),
-    ground(8.0, -14.0, 3.0, 2.6, 2.0, Main),
-];
+/// The stems of the `.ron` files in `dir`, sorted.
+#[allow(dead_code, reason = "used by the course picker")]
+pub(crate) fn list_courses(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut stems: Vec<String> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "ron"))
+        .filter_map(|p| p.file_stem()?.to_str().map(String::from))
+        .collect();
+    stems.sort();
+    stems
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cat::CAT_SPAWN;
 
     const EPS: f32 = 1e-4;
-    /// Half the side of the square of open ground around the spawn that no box may touch.
-    const SPAWN_CLEAR_HALF: f32 = 2.0;
+    /// Half the side of the square of open ground around the start that no box may touch.
+    const START_CLEAR_HALF: f32 = 2.0;
+    /// How far from the centre a box may reach, so it stays on the ground slab.
+    const SLAB_LIMIT: f32 = 59.0;
+
+    fn dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/courses")
+    }
+
+    /// Every course file, by stem.
+    fn courses() -> Vec<(String, CourseFile)> {
+        let stems = list_courses(&dir());
+        assert!(stems.contains(&"home".to_string()), "no home course");
+        stems
+            .into_iter()
+            .map(|stem| {
+                let course = load_course(&dir().join(format!("{stem}.ron")))
+                    .unwrap_or_else(|e| panic!("{e}"));
+                (stem, course)
+            })
+            .collect()
+    }
+
+    fn label(def: &BlockDef, i: usize) -> String {
+        def.id.clone().unwrap_or_else(|| format!("box {i}"))
+    }
+
+    #[test]
+    fn every_course_parses_with_unique_ids() {
+        for (stem, course) in courses() {
+            let mut ids: Vec<&str> = course
+                .blocks
+                .iter()
+                .filter_map(|b| b.id.as_deref())
+                .collect();
+            ids.sort_unstable();
+            if let Some(w) = ids.windows(2).find(|w| w[0] == w[1]) {
+                panic!("{stem}: id `{}` is used twice", w[0]);
+            }
+        }
+    }
 
     #[test]
     fn no_boxes_overlap() {
-        for (i, a) in COURSE.iter().enumerate() {
-            assert!(a.min().y >= 0.0, "box {i} is below the ground");
-            for (j, b) in COURSE.iter().enumerate().skip(i + 1) {
-                let overlap = (a.min() + Vec3::splat(EPS)).cmplt(b.max()).all()
-                    && (b.min() + Vec3::splat(EPS)).cmplt(a.max()).all();
-                assert!(!overlap, "boxes {i} and {j} overlap");
+        for (stem, course) in courses() {
+            let blocks: Vec<Block> = course.blocks.iter().map(BlockDef::block).collect();
+            for (i, a) in blocks.iter().enumerate() {
+                let na = label(&course.blocks[i], i);
+                assert!(a.min().y >= -EPS, "{stem}: {na} is below the ground");
+                assert!(
+                    a.min().x > -SLAB_LIMIT
+                        && a.max().x < SLAB_LIMIT
+                        && a.min().z > -SLAB_LIMIT
+                        && a.max().z < SLAB_LIMIT,
+                    "{stem}: {na} is off the slab"
+                );
+                for (j, b) in blocks.iter().enumerate().skip(i + 1) {
+                    let overlap = (a.min() + Vec3::splat(EPS)).cmplt(b.max()).all()
+                        && (b.min() + Vec3::splat(EPS)).cmplt(a.max()).all();
+                    let nb = label(&course.blocks[j], j);
+                    assert!(!overlap, "{stem}: {na} and {nb} overlap");
+                }
             }
         }
     }
 
     #[test]
     fn spawn_is_clear() {
-        for (i, b) in COURSE.iter().enumerate() {
-            let hit = b.min().x < CAT_SPAWN.x + SPAWN_CLEAR_HALF
-                && b.max().x > CAT_SPAWN.x - SPAWN_CLEAR_HALF
-                && b.min().z < CAT_SPAWN.z + SPAWN_CLEAR_HALF
-                && b.max().z > CAT_SPAWN.z - SPAWN_CLEAR_HALF;
-            assert!(!hit, "box {i} is within the spawn clearing");
+        for (stem, course) in courses() {
+            let at = course.start.at;
+            for (i, def) in course.blocks.iter().enumerate() {
+                let b = def.block();
+                let hit = b.min().x < at.x + START_CLEAR_HALF
+                    && b.max().x > at.x - START_CLEAR_HALF
+                    && b.min().z < at.z + START_CLEAR_HALF
+                    && b.max().z > at.z - START_CLEAR_HALF;
+                assert!(
+                    !hit,
+                    "{stem}: {} is within the start clearing",
+                    label(def, i)
+                );
+            }
         }
     }
 }

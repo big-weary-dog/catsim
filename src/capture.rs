@@ -8,6 +8,8 @@
 //! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`, and moves the
 //! camera during the scene with `CaptureScene::with_views`; the others keep the camera where it was, unless
 //! they ask for the camera rig with `CaptureScene::following`.
+//! Each scene runs on one course: home, or the one it names with `CaptureScene::on_course`, which is made
+//! the `ActiveCourse` before the scene starts. The cat starts at the course's start unless the scene says.
 //! A scene's inputs write `CatInput` while `InputSource::Scripted` keeps `movement::input` from reading
 //! devices, so the cat sees exactly what a player would send.
 //!
@@ -18,7 +20,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use bevy::app::{PluginGroupBuilder, ScheduleRunnerPlugin};
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
@@ -30,8 +31,9 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 
 use crate::camera_rig::FixedCamera;
-use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::{CatInput, InputSource, InputSystems};
+use crate::movement::place_cat;
+use crate::world::{ActiveCourse, HOME_COURSE, LoadedCourse, sync_course};
 
 /// Frames (and fixed steps) per second of game time in capture mode.
 pub const CAPTURE_HZ: u32 = 60;
@@ -112,10 +114,11 @@ pub struct CaptureView {
 pub struct CaptureScene {
     /// File stem of the output and the name given to `--scene`.
     pub name: String,
-    /// Where the cat starts (world space).
-    pub start: Vec3,
-    /// How the cat is turned at the start; identity faces -Z, upright.
-    pub rotation: Quat,
+    /// The course the scene runs on: a file stem in `assets/courses`.
+    pub course: String,
+    /// Where the cat starts (world space) and how it is turned (identity faces -Z, upright); `None` is the
+    /// course's start.
+    pub start: Option<(Vec3, Quat)>,
     /// Input changes over time; before the first entry nothing is held.
     pub inputs: Vec<ScriptedInput>,
     /// Seconds into the scene at which to save a frame, each used once.
@@ -132,8 +135,8 @@ impl CaptureScene {
     pub fn new(name: impl Into<String>, snaps: Vec<f32>) -> Self {
         Self {
             name: name.into(),
-            start: CAT_SPAWN,
-            rotation: Quat::IDENTITY,
+            course: HOME_COURSE.into(),
+            start: None,
             inputs: Vec::new(),
             snaps,
             views: Vec::new(),
@@ -149,8 +152,14 @@ impl CaptureScene {
 
     /// Starts the cat at `start` turned by `rotation`, which need not be upright.
     pub fn starting_rotated(mut self, start: Vec3, rotation: Quat) -> Self {
-        self.start = start;
-        self.rotation = rotation;
+        self.start = Some((start, rotation));
+        self
+    }
+
+    /// Runs the scene on course `stem` (a file in `assets/courses`) instead of home.
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn on_course(mut self, stem: impl Into<String>) -> Self {
+        self.course = stem.into();
         self
     }
 
@@ -210,7 +219,13 @@ impl CaptureScene {
             |eye: Vec3, target: Vec3| eye.is_finite() && target.is_finite() && eye != target;
         let cameras_ok = self.camera.is_none_or(|(eye, target)| look_ok(eye, target))
             && self.views.iter().all(|v| look_ok(v.eye, v.target));
-        if !self.rotation.is_finite() || !self.start.is_finite() || !cameras_ok {
+        let start_ok = self
+            .start
+            .is_none_or(|(at, rotation)| at.is_finite() && rotation.is_finite());
+        if !plain_stem(&self.course) {
+            return Err(format!("course `{}` is not a file stem", self.course));
+        }
+        if !start_ok || !cameras_ok {
             return Err("start, rotation or a camera is not finite".into());
         }
         let mut names: Vec<&str> = Vec::new();
@@ -490,7 +505,10 @@ impl Plugin for CapturePlugin {
             })
             .init_resource::<PipelinesReady>()
             .add_systems(PostStartup, render_off_screen)
-            .add_systems(PreUpdate, run_capture.in_set(InputSystems::Read));
+            .add_systems(
+                PreUpdate,
+                run_capture.in_set(InputSystems::Read).after(sync_course),
+            );
         app.sub_app_mut(RenderApp)
             .add_systems(ExtractSchedule, update_pipelines_ready);
     }
@@ -614,7 +632,7 @@ fn input_at(scene: &CaptureScene, frame: u32) -> ScriptedInput {
         .unwrap_or(ScriptedInput::at(0.0))
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn run_capture(
     mut commands: Commands,
     mut run: ResMut<CaptureRun>,
@@ -622,15 +640,9 @@ fn run_capture(
     mut time: ResMut<Time<Virtual>>,
     pipelines_ready: Res<PipelinesReady>,
     target: Res<CaptureTarget>,
-    mut cats: Query<
-        (
-            &mut Transform,
-            Option<&mut LinearVelocity>,
-            Option<&mut AngularVelocity>,
-        ),
-        With<Cat>,
-    >,
-    mut cameras: Query<(Entity, &mut Transform), (With<Camera3d>, Without<Cat>)>,
+    mut active_course: ResMut<ActiveCourse>,
+    loaded: Res<LoadedCourse>,
+    mut cameras: Query<(Entity, &mut Transform), With<Camera3d>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -662,20 +674,22 @@ fn run_capture(
     }
 
     if run.current.is_none() {
-        let Some(scene) = run.queue.pop() else {
+        let Some(next) = run.queue.last() else {
             exit.write(AppExit::Success);
             return;
         };
-        info!("capture scene `{}` starting", scene.name);
-        for (mut transform, linear, angular) in &mut cats {
-            *transform = Transform::from_translation(scene.start).with_rotation(scene.rotation);
-            if let Some(mut v) = linear {
-                v.0 = Vec3::ZERO;
-            }
-            if let Some(mut v) = angular {
-                v.0 = Vec3::ZERO;
-            }
+        if loaded.stem != next.course {
+            // `sync_course` swaps the course before this runs next frame; the scene starts then.
+            active_course.set_if_neq(ActiveCourse(next.course.clone()));
+            return;
         }
+        let scene = run.queue.pop().expect("scene is queued");
+        info!("capture scene `{}` starting", scene.name);
+        let (at, rotation) = scene.start.unwrap_or((
+            loaded.file.start.at,
+            Quat::from_rotation_y(loaded.file.start.heading),
+        ));
+        commands.queue(move |world: &mut World| place_cat(world, at, rotation));
         for (entity, mut camera) in &mut cameras {
             let home = *run.home_camera.get_or_insert(*camera);
             *camera = scene.camera_transform(home);
