@@ -318,7 +318,14 @@ enum Phase {
 
 /// The camera pose set by the scene; applied after `Update` so a camera rig can't override it.
 #[derive(Resource, Default)]
-struct ShotCamera(Option<Transform>);
+pub struct ShotCamera(Option<Transform>);
+
+impl ShotCamera {
+    /// Whether a scene has put the camera somewhere, so the camera rig stays off it.
+    pub fn is_set(&self) -> bool {
+        self.0.is_some()
+    }
+}
 
 /// Whether the render world has compiled every pipeline it has been asked for.
 #[derive(Resource, Default)]

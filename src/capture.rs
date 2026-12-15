@@ -5,7 +5,7 @@
 //!
 //! Plugins register scenes from their own files: `app.add_capture_scene(CaptureScene::new("run-turn", ..))`.
 //! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`; the others keep
-//! the game camera where it was.
+//! the camera where it was, unless they ask for the camera rig with `CaptureScene::following`.
 //! A scene's inputs write `CatInput` while `InputSource::Scripted` keeps `movement::input` from reading
 //! devices, so the cat sees exactly what a player would send.
 //!
@@ -26,6 +26,7 @@ use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 
+use crate::camera_rig::FixedCamera;
 use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::{CatInput, InputSource, InputSystems};
 
@@ -108,6 +109,8 @@ pub struct CaptureScene {
     pub snaps: Vec<f32>,
     /// Where the camera sits and what it looks at, as (eye, target); `None` keeps the game's camera.
     pub camera: Option<(Vec3, Vec3)>,
+    /// Whether the camera rig follows the cat (`camera_rig`); otherwise the camera stays where it was put.
+    pub follow: bool,
 }
 
 impl CaptureScene {
@@ -119,6 +122,7 @@ impl CaptureScene {
             inputs: Vec::new(),
             snaps,
             camera: None,
+            follow: false,
         }
     }
 
@@ -132,6 +136,12 @@ impl CaptureScene {
     #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn with_inputs(mut self, inputs: Vec<ScriptedInput>) -> Self {
         self.inputs = inputs;
+        self
+    }
+
+    /// Lets the camera rig follow the cat, for scenes that show the game camera itself.
+    pub fn following(mut self) -> Self {
+        self.follow = true;
         self
     }
 
@@ -504,7 +514,7 @@ fn run_capture(
         ),
         With<Cat>,
     >,
-    mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Cat>)>,
+    mut cameras: Query<(Entity, &mut Transform), (With<Camera3d>, Without<Cat>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -551,9 +561,15 @@ fn run_capture(
                 v.0 = Vec3::ZERO;
             }
         }
-        for mut camera in &mut cameras {
+        for (entity, mut camera) in &mut cameras {
             let home = *run.home_camera.get_or_insert(*camera);
             *camera = scene.camera_transform(home);
+            // Only a scene that asks for it gets the camera rig; the others keep their fixed camera.
+            if !scene.follow {
+                commands.entity(entity).insert(FixedCamera);
+            } else {
+                commands.entity(entity).remove::<FixedCamera>();
+            }
         }
         let mut frames: Vec<u32> = scene.snaps.iter().map(|t| frame_of(*t)).collect();
         frames.sort_unstable();
