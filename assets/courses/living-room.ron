@@ -1,0 +1,75 @@
+// The living room: furniture at human scale, so the cat is small. Rules: src/world/course.rs.
+// Route: floor, chair, dining table, kitchen counter, fridge top, bookcase top shelf. A second line, not
+// in `route`, goes sofa seat, sofa arm, window sill.
+(
+    name: "Living room",
+    start: (at: (0.0, 0.5, 0.0), heading: -1.5708),
+    blocks: [
+        // Room shell, inner 8.4 x 6.4 m (x -4.2..4.2, z -3.2..3.2), walls 2.6 m high; the cat starts mid-room.
+        (at: (0, 0, -3.3), size: (8.8, 2.6, 0.2), tone: Main),
+        (at: (0, 0, 3.3), size: (8.8, 2.6, 0.2), tone: Main),
+        (at: (-4.3, 0, 0), size: (0.2, 2.6, 6.4), tone: Main),
+        (at: (4.3, 0, 0), size: (0.2, 2.6, 6.4), tone: Main),
+        // Dining table, top at 0.75 m.
+        (id: Some("table"), at: (3.15, 0.71, -1.2), size: (0.9, 0.04, 1.6), tone: Accent),
+        (at: (2.77, 0, -1.93), size: (0.06, 0.71, 0.06), tone: Main),
+        (at: (2.77, 0, -0.47), size: (0.06, 0.71, 0.06), tone: Main),
+        (at: (3.53, 0, -1.93), size: (0.06, 0.71, 0.06), tone: Main),
+        (at: (3.53, 0, -0.47), size: (0.06, 0.71, 0.06), tone: Main),
+        // Chair 1: seat 0.45 m, back 0.9 m.
+        (id: Some("chair-1"), at: (2.45, 0.41, -1.6), size: (0.42, 0.04, 0.42), tone: Accent),
+        (at: (2.26, 0, -1.79), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.26, 0, -1.41), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.64, 0, -1.79), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.64, 0, -1.41), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.22, 0.45, -1.6), size: (0.04, 0.45, 0.42), tone: Main),
+        // Chair 2: seat 0.45 m, back 0.9 m.
+        (id: Some("chair-2"), at: (2.45, 0.41, -0.8), size: (0.42, 0.04, 0.42), tone: Main),
+        (at: (2.26, 0, -0.99), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.26, 0, -0.61), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.64, 0, -0.99), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.64, 0, -0.61), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.22, 0.45, -0.8), size: (0.04, 0.45, 0.42), tone: Main),
+        // Chair 3: seat 0.45 m, back 0.9 m.
+        (id: Some("chair-3"), at: (3.15, 0.41, -0.17), size: (0.42, 0.04, 0.42), tone: Main),
+        (at: (2.96, 0, -0.36), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (2.96, 0, 0.02), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (3.34, 0, -0.36), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (3.34, 0, 0.02), size: (0.04, 0.41, 0.04), tone: Main),
+        (at: (3.15, 0.45, 0.06), size: (0.42, 0.45, 0.04), tone: Main),
+        // Kitchen counter (0.9 m) along the north wall, upper cabinets above its west part.
+        (id: Some("counter"), at: (1.9, 0, -2.9), size: (3.2, 0.9, 0.6), tone: Accent),
+        (at: (1.3, 1.5, -3.025), size: (2, 0.7, 0.35), tone: Main),
+        // Fridge, 1.8 m.
+        (id: Some("fridge"), at: (3.85, 0, -2.85), size: (0.7, 1.8, 0.7), tone: Accent),
+        // Bookcase, 2.0 m: side panels and boards 0.4 m apart, 0.3 m deep, on the east wall.
+        (at: (4.05, 0, -1.185), size: (0.3, 2, 0.03), tone: Main),
+        (at: (4.05, 0, -0.015), size: (0.3, 2, 0.03), tone: Main),
+        (at: (4.05, 0, -0.6), size: (0.3, 0.03, 1.14), tone: Main),
+        (at: (4.05, 0.4, -0.6), size: (0.3, 0.03, 1.14), tone: Main),
+        (at: (4.05, 0.8, -0.6), size: (0.3, 0.03, 1.14), tone: Main),
+        (at: (4.05, 1.2, -0.6), size: (0.3, 0.03, 1.14), tone: Main),
+        (at: (4.05, 1.6, -0.6), size: (0.3, 0.03, 1.14), tone: Main),
+        (id: Some("bookcase-top"), at: (4.05, 1.97, -0.6), size: (0.3, 0.03, 1.14), tone: Accent),
+        // Wardrobe, 2.0 m, on the south wall.
+        (at: (3.2, 0, 2.9), size: (1.3, 2, 0.6), tone: Main),
+        // Sofa on the west wall: seat 0.45 m, back and arms 0.85 m.
+        (id: Some("sofa-back"), at: (-4.075, 0, 1.4), size: (0.25, 0.85, 2.2), tone: Main),
+        (id: Some("sofa-arm-n"), at: (-3.625, 0, 0.425), size: (0.65, 0.85, 0.25), tone: Main),
+        (id: Some("sofa-arm-s"), at: (-3.625, 0, 2.375), size: (0.65, 0.85, 0.25), tone: Main),
+        (id: Some("sofa-seat"), at: (-3.625, 0, 1.4), size: (0.65, 0.45, 1.7), tone: Accent),
+        // Window on the south wall: sill at 1.0 m and a frame.
+        (id: Some("sill"), at: (-3.2, 0.95, 3.075), size: (1.4, 0.05, 0.25), tone: Accent),
+        (at: (-3.88, 1, 3.18), size: (0.04, 1.2, 0.04), tone: Main),
+        (at: (-2.52, 1, 3.18), size: (0.04, 1.2, 0.04), tone: Main),
+        (at: (-3.2, 2.2, 3.18), size: (1.4, 0.06, 0.04), tone: Main),
+        // Rug (thin) and coffee table (0.4 m) in front of the sofa.
+        (at: (-2.7, 0, 1.2), size: (1.2, 0.012, 2.2), tone: Main),
+        (id: Some("coffee-table"), at: (-2.75, 0.36, 1.4), size: (0.5, 0.04, 1), tone: Main),
+        (at: (-2.97, 0.012, 0.93), size: (0.04, 0.348, 0.04), tone: Main),
+        (at: (-2.97, 0.012, 1.88), size: (0.04, 0.348, 0.04), tone: Main),
+        (at: (-2.52, 0.012, 0.93), size: (0.04, 0.348, 0.04), tone: Main),
+        (at: (-2.52, 0.012, 1.88), size: (0.04, 0.348, 0.04), tone: Main),
+    ],
+    route: ["chair-1", "table", "counter", "fridge", "bookcase-top"],
+)
