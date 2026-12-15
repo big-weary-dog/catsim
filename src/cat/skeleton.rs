@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use super::CAT_SPAWN;
+use super::{CAT_SPAWN, running_shot};
 use crate::input::InputSource;
 use crate::shots::{AddShotScene, Step};
 
@@ -199,8 +199,8 @@ pub fn rest_root_space() -> HashMap<&'static str, Transform> {
     out
 }
 
-/// Spawns the skeleton under the `Cat` root `cat` and puts `CatBones` on it.
-pub fn spawn_skeleton(commands: &mut Commands, cat: Entity) {
+/// Spawns the skeleton under the `Cat` root `cat`, puts `CatBones` on it and returns them.
+pub fn spawn_skeleton(commands: &mut Commands, cat: Entity) -> CatBones {
     let mut bones = HashMap::new();
     for def in BONES {
         let parent = def.parent.map_or(cat, |p| bones[p]);
@@ -215,7 +215,9 @@ pub fn spawn_skeleton(commands: &mut Commands, cat: Entity) {
             .id();
         bones.insert(def.name, entity);
     }
-    commands.entity(cat).insert(CatBones(bones));
+    let bones = CatBones(bones);
+    commands.entity(cat).insert(bones.clone());
+    bones
 }
 
 /// Gizmo group for the skeleton view; `enabled` is what F3 toggles.
@@ -249,10 +251,11 @@ impl Plugin for SkeletonPlugin {
     }
 }
 
-/// Draw on top of the world, thick enough to read in screenshots. On by default until the cat has a mesh.
+/// Draw on top of the world, thick enough to read in screenshots. Off by default (the mesh shows the cat),
+/// on in the `skeleton` shot scene.
 fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     let (config, _) = store.config_mut::<SkeletonGizmos>();
-    config.enabled = true;
+    config.enabled = running_shot("skeleton");
     config.depth_bias = -1.0;
     config.line.width = 3.0;
 }
