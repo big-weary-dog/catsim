@@ -2,6 +2,8 @@
 
 mod skeleton;
 
+pub use skeleton::{CatBones, bone_def};
+
 use bevy::prelude::*;
 
 /// Where the cat starts, in world space.
