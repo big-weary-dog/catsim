@@ -304,7 +304,7 @@ impl Plugin for AirPosePlugin {
         app.add_observer(add_air_state)
             .add_systems(PostUpdate, pose_air.in_set(PoseSet::Air))
             // Side on: the placeholder camera looks along -Z and the cat faces +X (screen right).
-            // Stand, hold jump to coil, let go (until the jump task launches it, the cat uncoils).
+            // Stand, hold jump to coil, let go: the cat springs straight up.
             .add_capture_scene(
                 CaptureScene::new("air-crouch", vec![0.35, 0.45, 0.55, 0.7, 0.95, 1.25, 1.45])
                     .starting_at(Vec3::new(0.0, 0.3, 0.0), -FRAC_PI_2)

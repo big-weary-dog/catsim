@@ -4,6 +4,8 @@
 //! arguments or an unknown scene). `all` runs every registered scene in turn.
 //!
 //! Plugins register scenes from their own files: `app.add_capture_scene(CaptureScene::new("run-turn", ..))`.
+//! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`; the others keep
+//! the game camera where it was.
 //! A scene's inputs write `CatInput` while `InputSource::Scripted` keeps `movement::input` from reading
 //! devices, so the cat sees exactly what a player would send.
 //!
@@ -104,6 +106,8 @@ pub struct CaptureScene {
     pub inputs: Vec<ScriptedInput>,
     /// Seconds into the scene at which to save a frame, each used once.
     pub snaps: Vec<f32>,
+    /// Where the camera sits and what it looks at, as (eye, target); `None` keeps the game's camera.
+    pub camera: Option<(Vec3, Vec3)>,
 }
 
 impl CaptureScene {
@@ -114,6 +118,7 @@ impl CaptureScene {
             heading: 0.0,
             inputs: Vec::new(),
             snaps,
+            camera: None,
         }
     }
 
@@ -128,6 +133,19 @@ impl CaptureScene {
     pub fn with_inputs(mut self, inputs: Vec<ScriptedInput>) -> Self {
         self.inputs = inputs;
         self
+    }
+
+    /// Frames the scene from `eye` looking at `target`, for scenes away from the game camera's view.
+    pub fn with_camera(mut self, eye: Vec3, target: Vec3) -> Self {
+        self.camera = Some((eye, target));
+        self
+    }
+
+    /// Where the camera goes for this scene: its own view, or `home` (the game camera's).
+    fn camera_transform(&self, home: Transform) -> Transform {
+        self.camera.map_or(home, |(eye, target)| {
+            Transform::from_translation(eye).looking_at(target, Vec3::Y)
+        })
     }
 
     /// Checks the name is a plain file stem, times are finite and not negative, inputs are in time order
@@ -147,8 +165,11 @@ impl CaptureScene {
         if self.snaps.is_empty() {
             return Err("needs at least one snap".into());
         }
-        if !self.heading.is_finite() || !self.start.is_finite() {
-            return Err("start or heading is not finite".into());
+        let camera_finite = self
+            .camera
+            .is_none_or(|(eye, target)| eye.is_finite() && target.is_finite() && eye != target);
+        if !self.heading.is_finite() || !self.start.is_finite() || !camera_finite {
+            return Err("start, heading or camera is not finite".into());
         }
         let times = self.snaps.iter().chain(self.inputs.iter().map(|i| &i.at));
         if let Some(t) = times.into_iter().find(|t| !t.is_finite() || **t < 0.0) {
@@ -343,6 +364,7 @@ impl Plugin for CapturePlugin {
                     ready: 0,
                 },
                 current: None,
+                home_camera: None,
             })
             .init_resource::<PipelinesReady>()
             .add_systems(Startup, size_window)
@@ -389,6 +411,8 @@ struct CaptureRun {
     queue: Vec<CaptureScene>,
     phase: Phase,
     current: Option<Active>,
+    /// The game camera's place before the first scene, restored for scenes without their own camera.
+    home_camera: Option<Transform>,
 }
 
 enum Phase {
@@ -480,6 +504,7 @@ fn run_capture(
         ),
         With<Cat>,
     >,
+    mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Cat>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -525,6 +550,10 @@ fn run_capture(
             if let Some(mut v) = angular {
                 v.0 = Vec3::ZERO;
             }
+        }
+        for mut camera in &mut cameras {
+            let home = *run.home_camera.get_or_insert(*camera);
+            *camera = scene.camera_transform(home);
         }
         let mut frames: Vec<u32> = scene.snaps.iter().map(|t| frame_of(*t)).collect();
         frames.sort_unstable();
@@ -642,6 +671,22 @@ mod tests {
         let unordered = CaptureScene::new("a", vec![1.0])
             .with_inputs(vec![ScriptedInput::at(1.0), ScriptedInput::at(0.5)]);
         assert!(unordered.validate().is_err());
+    }
+
+    #[test]
+    fn scene_camera_or_home() {
+        let home = Transform::from_xyz(0.0, 3.0, 5.0);
+        assert_eq!(
+            CaptureScene::new("a", vec![0.0]).camera_transform(home),
+            home
+        );
+        let framed = CaptureScene::new("a", vec![0.0]).with_camera(Vec3::Z, Vec3::ZERO);
+        assert!(framed.validate().is_ok());
+        let camera = framed.camera_transform(home);
+        assert_eq!(camera.translation, Vec3::Z);
+        assert!(camera.forward().as_vec3().abs_diff_eq(Vec3::NEG_Z, 1e-6));
+        let bad = CaptureScene::new("a", vec![0.0]).with_camera(Vec3::Z, Vec3::Z);
+        assert!(bad.validate().is_err());
     }
 
     #[test]
