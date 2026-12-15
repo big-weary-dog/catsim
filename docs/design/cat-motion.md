@@ -278,7 +278,8 @@ the section above it came from. Change a value here, in the same PR, whenever a 
 
 - Fore paws first, hind paws 0.04 s later.
 - Body compression: 50 % of standing height at 4.4 m/s impact (1 m drop), 20 % for drops of 0.5 m or
-  less. Scale linearly with impact speed in between.
+  less. Scale linearly with impact speed in between. In catsim the scale runs on the landing's
+  strength (0 to 1 over the shaped fall's impact speeds): 20 % at 0, 50 % at 1, 55 % for a stumble.
 - Recovery to standing in 0.2 s.
 - With horizontal speed above 1.5 m/s on landing, run it out in the current gait. Otherwise stick the
   landing. No rolls.
