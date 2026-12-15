@@ -3,25 +3,30 @@
 //! unknown scene). Each module registers its own scenes with `app.add_shot_scene(name, steps)`.
 //!
 //! Shot mode is repeatable: game time advances exactly `1 / SHOT_HZ` per frame with one fixed (physics)
-//! step per frame, device input is ignored, and the scene starts only once render pipelines are compiled.
+//! step per frame, device input is ignored, and the scene starts only once render pipelines are compiled. It opens no window:
+//! the camera renders to an image that the captures read.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bevy::app::{PluginGroupBuilder, ScheduleRunnerPlugin};
+use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
 use bevy::time::TimeUpdateStrategy;
 use bevy::transform::TransformSystems;
-use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
+use bevy::window::ExitCondition;
+use bevy::winit::WinitPlugin;
 
 use crate::input::{CatInput, InputSource, InputSystems};
 
 /// Frames (and fixed steps) per second of game time in shot mode.
 pub const SHOT_HZ: u32 = 60;
-/// Window size in shot mode, so every run saves the same size of picture.
+/// Picture size in shot mode, so every run saves the same size of picture.
 const SHOT_RESOLUTION: (u32, u32) = (1280, 720);
 /// Consecutive frames with every pipeline compiled before the scene starts.
 const READY_FRAMES: u32 = 10;
@@ -213,6 +218,24 @@ impl ShotRunner {
     }
 }
 
+/// `DefaultPlugins`, made headless for scripted runs. With any command-line arguments (a `--shot` or
+/// `--scene` run, or bad arguments) there is no window and no winit: Bevy's schedule runner drives the
+/// frames and the camera renders to an image (see `target_image`), so nothing ever shows on screen. A
+/// hidden window is not enough: Wayland ignores `Window::visible`.
+pub fn default_plugins() -> PluginGroupBuilder {
+    if matches!(parse_args(std::env::args().skip(1)), Ok(None)) {
+        return DefaultPlugins.build();
+    }
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .disable::<WinitPlugin>()
+        .add(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+}
+
 pub struct ShotsPlugin;
 
 impl Plugin for ShotsPlugin {
@@ -241,10 +264,11 @@ impl Plugin for ShotsPlugin {
                 },
                 runner: ShotRunner::new(Vec::new()),
                 pending: 0,
+                target: Handle::default(),
             })
             .init_resource::<PipelinesReady>()
             .init_resource::<ShotCamera>()
-            .add_systems(Startup, size_window)
+            .add_systems(PostStartup, target_image)
             .add_systems(PreUpdate, run_scene.in_set(InputSystems::Read))
             .add_systems(PostUpdate, pose_camera.before(TransformSystems::Propagate));
         app.sub_app_mut(RenderApp)
@@ -282,6 +306,8 @@ struct ShotRun {
     runner: ShotRunner,
     /// Captures requested but not yet saved.
     pending: usize,
+    /// The image the camera renders to and captures read, in place of a window.
+    target: Handle<Image>,
 }
 
 enum Phase {
@@ -302,11 +328,6 @@ fn update_pipelines_ready(mut main_world: ResMut<MainWorld>, pipelines: Res<Pipe
     if let Some(mut ready) = main_world.get_resource_mut::<PipelinesReady>() {
         ready.0 = pipelines.waiting_pipelines().count() == 0;
     }
-}
-
-fn size_window(mut window: Single<&mut Window, With<PrimaryWindow>>) {
-    window.resolution = WindowResolution::new(SHOT_RESOLUTION.0, SHOT_RESOLUTION.1);
-    window.present_mode = PresentMode::AutoNoVsync;
 }
 
 fn run_scene(
@@ -365,7 +386,7 @@ fn run_scene(
                 info!("capturing {}", path.display());
                 run.pending += 1;
                 commands
-                    .spawn(Screenshot::primary_window())
+                    .spawn(Screenshot::image(run.target.clone()))
                     .observe(save_to_disk(path))
                     .observe(|_: On<ScreenshotCaptured>, mut run: ResMut<ShotRun>| {
                         run.pending -= 1;
@@ -376,6 +397,27 @@ fn run_scene(
     if run.runner.finished() {
         run.phase = Phase::Draining { frames: 0 };
     }
+}
+
+/// Points every 3D camera (spawned at `Startup`) at a `SHOT_RESOLUTION` image that captures read from.
+fn target_image(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut run: ResMut<ShotRun>,
+    cameras: Query<Entity, With<Camera3d>>,
+) {
+    let image = images.add(Image::new_target_texture(
+        SHOT_RESOLUTION.0,
+        SHOT_RESOLUTION.1,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    ));
+    for camera in &cameras {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(image.clone().into()));
+    }
+    run.target = image;
 }
 
 fn pose_camera(shot_camera: Res<ShotCamera>, mut cameras: Query<&mut Transform, With<Camera3d>>) {

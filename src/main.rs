@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 fn main() -> AppExit {
     let mut app = App::new();
-    app.add_plugins((DefaultPlugins, PhysicsPlugins::default()))
+    app.add_plugins((shots::default_plugins(), PhysicsPlugins::default()))
         .add_plugins((
             world::WorldPlugin,
             playground::PlaygroundPlugin,
