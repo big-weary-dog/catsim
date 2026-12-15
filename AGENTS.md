@@ -24,27 +24,12 @@ and say why.
   several GB of memory, and heavy queues jobs so the machine doesn't run out.
 - Gate (the merge train runs this): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 
-## Pictures
+## Pictures and running the game: headless only
 
-The machine has a GPU and a display. Take pictures with a scripted scene, then save the PNGs where your
-brief says:
+This machine is the owner's desktop and they are using it. Agents must never put a window on their screen
+or take focus.
 
-    HEAVY_NOBROWSER=1 heavy cargo run -- --shot <scene> --out <dir>
-
-This runs the scene's steps, saves each capture as `<dir>/<name>.png` and exits with status 0 (2 for bad
-arguments or an unknown scene). Runs repeat exactly: one 1/60 s game frame and one physics step per frame,
-the keyboard and gamepad are ignored, and the scene starts once shaders are compiled. `overview` captures
-the starting view.
-
-Register scenes from your own module's plugin (never edit `src/shots.rs` to add one):
-
-    use crate::shots::{AddShotScene, InputField, Step};
-    app.add_shot_scene("jump", vec![
-        Step::camera(eye, target),          // camera pose, kept for the rest of the scene
-        Step::Move(Vec2::Y),                // CatInput::move_dir, camera-relative
-        Step::Hold(InputField::Jump),       // or Release; fields: Prowl, Jump
-        Step::wait(0.2),                    // seconds of game time
-        Step::capture("jump-takeoff"),      // saves jump-takeoff.png
-    ]);
-
-Game code reads the `CatInput` resource (`src/input.rs`), never raw keys, so scenes drive the cat.
+- Never run the game interactively (`cargo run` with no `--shot`).
+- The `--shot` mode renders off screen: no visible window (render to an image target, or a primary window
+  with `visible: false`), saves the PNG and exits. If you touch `src/shots.rs` or `src/main.rs`, keep it that way.
+- Save shots where your brief says and upload them with `fleetx put-shots`; `shots/` is git-ignored.
