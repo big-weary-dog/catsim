@@ -13,6 +13,7 @@ pub mod state;
 
 use bevy::prelude::*;
 
+pub use landing::Landing;
 #[allow(unused_imports, reason = "used by the move tasks")]
 pub use state::{MoveState, Movement};
 
