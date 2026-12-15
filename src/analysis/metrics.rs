@@ -1,0 +1,1709 @@
+//! Scores a telemetry run against the reference: `score(scene, telemetry)` returns one `Metric` per
+//! number measurable from that scene, with its band and pass/fail.
+//!
+//! - **Reference checks** (`cat-reference.json` `checks`, by id): bone ratios and standing pose from the
+//!   settled stand at the start of any scene, ROM in every scene, gait numbers from the steady part of
+//!   `a-walk`, `a-trot`, `a-gallop` and `a-prowl`, jump numbers from `a-charge` and `a-jump-*`, landing
+//!   numbers from `a-drop-*` and `a-jump-long`, righting from `a-righting`, and lean and lateral bend from
+//!   `a-turn-*`. `NOT_SCORED` lists the checks no single scene measures.
+//! - **Invariants** (`docs/reference/catsim-feel-audit.md` §5), ids `inv_*`, in every scene. Bands the
+//!   audit leaves open are the `*_BOUND` / `*_EPS` constants below. Paw, hover, body, lean and continuity checks
+//!   start once all four paws first touch down (scenes place the cat above the ground); camera checks
+//!   skip the declared cuts, the scene's start and its scripted views.
+//! - **Joint-curve error** (`curve_walk_<joint>`): each walk joint angle resampled by its own leg's stride
+//!   phase (paw contact to paw contact), averaged over strides and both sides, against
+//!   `gaits.walk.joint_curves`; RMS in degrees, passing under `CURVE_BAND_DEG` (the curves give no range).
+//!
+//! Paw contact (`footfalls`) is the one source of stances, strides, footfall phases and duty factors.
+//! A value of NaN means the scene should have measured it but the run never showed it; it fails.
+
+use std::collections::BTreeMap;
+use std::f64::consts::TAU;
+
+use bevy::prelude::*;
+use serde::Serialize;
+
+use crate::cat::bone_def;
+use crate::reference::{CatReference, JointCurve};
+use crate::telemetry::joints::{LEGS, Side, Skeleton, bone_of};
+use crate::telemetry::record::{Record, RecordKind, Telemetry};
+use crate::telemetry::scenes::lab_scenes;
+
+/// A paw touches down when lower than this above the ground, m, and slower than `CONTACT_ON_MPS`.
+pub const CONTACT_ON_M: f32 = 0.01;
+/// A paw in contact lifts off when higher than this, m, or faster than `CONTACT_OFF_MPS`.
+pub const CONTACT_OFF_M: f32 = 0.015;
+/// Horizontal paw speed under which a low paw touches down, m/s.
+pub const CONTACT_ON_MPS: f32 = 0.15;
+/// Horizontal paw speed over which a paw in contact lifts off, m/s.
+pub const CONTACT_OFF_MPS: f32 = 0.3;
+
+/// A stance slips less than this, m (audit §5 "Slip").
+pub const SLIP_BOUND_M: f64 = 0.01;
+/// A planted paw is at most this high, m (audit §5 "Paw contact").
+pub const PLANTED_BOUND_M: f64 = 0.01;
+/// No paw goes deeper than this below the ground, m (audit §5 "Paw contact").
+pub const BELOW_BOUND_M: f64 = 0.005;
+/// A paw is planted (for `inv_paw_planted`) when its 3D speed stays under this for `PLANTED_FRAMES`.
+pub const PLANTED_MPS: f32 = 0.05;
+pub const PLANTED_FRAMES: usize = 3;
+/// How far the pelvis may move from its standing place on the physics body, m (estimate).
+pub const PELVIS_BAND_M: f64 = 0.03;
+/// The lowest paw while grounded, m (audit §5 "No hover").
+pub const HOVER_BOUND_M: f64 = 0.01;
+/// Per rendered frame, root and pelvis move at most speed x dt plus this, m (estimate).
+pub const CONTINUITY_EPS_M: f64 = 0.01;
+/// The fastest joint-angle change at a state hand-over, deg/s: 20 deg per frame at 60 Hz (estimate).
+pub const HANDOVER_BOUND_DEG_S: f64 = 1200.0;
+/// Frames after a hand-over that `inv_pose_continuity` looks at.
+pub const HANDOVER_FRAMES: usize = 4;
+/// How much faster than the cat the camera eye may move, m/s (estimate).
+pub const CAMERA_EYE_BOUND_MPS: f64 = 1.5;
+/// The camera's fastest turn, deg/s (estimate: a gallop circle turns the cat about 95 deg/s).
+pub const CAMERA_TURN_BOUND_DEG_S: f64 = 180.0;
+/// A straight stick with no look input keeps its path within this many degrees (estimate).
+pub const STRAFE_DRIFT_BOUND_DEG: f64 = 5.0;
+/// The body leans at most this far, deg (audit §5 "Lean and bend").
+pub const LEAN_BOUND_DEG: f64 = 25.0;
+/// Band for joint-curve RMS error, deg: the curves are estimates without ranges.
+pub const CURVE_BAND_DEG: f64 = 10.0;
+
+/// Checks no single scene measures, and why.
+pub const NOT_SCORED: &[(&str, &str)] = &[
+    ("walk_trot_transition", "needs a speed sweep"),
+    ("trot_gallop_transition", "needs a speed sweep"),
+    ("halfbound_hind_sep", "no half-bound scene"),
+];
+
+const G: f64 = 9.81;
+const AUDIT: &str = "catsim-feel-audit §5";
+/// Seconds of steady path skipped at the start of a straight-stick stretch, and its shortest length.
+const STRAFE_SKIP_S: f32 = 0.5;
+const STRAFE_MIN_S: f32 = 1.5;
+/// Window for path heading, turn rate and lean smoothing, s.
+const SMOOTH_S: f32 = 0.25;
+/// A settled stand: body slower than this, m/s.
+const SETTLED_MPS: f32 = 0.05;
+/// A trunk half is upright when its dorsal axis is within this of vertical, deg.
+const UPRIGHT_DEG: f32 = 30.0;
+/// How long after fore touchdown the fore cushioning is looked for, s.
+const BUFFER_WINDOW_S: f32 = 0.3;
+
+/// One scored number.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Metric {
+    pub id: String,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub unit: &'static str,
+    pub pass: bool,
+    /// Where the band comes from.
+    pub source: String,
+}
+
+impl Metric {
+    fn new(id: impl Into<String>, value: f64, min: f64, max: f64, unit: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            value,
+            min,
+            max,
+            unit,
+            pass: value >= min && value <= max,
+            source: String::new(),
+        }
+    }
+
+    fn from(mut self, source: impl Into<String>) -> Self {
+        self.source = source.into();
+        self
+    }
+}
+
+/// One stance of one paw, indices into the records given to `footfalls`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stance {
+    /// First record in contact.
+    pub on: usize,
+    /// First record out of contact again; `None` if the records end in contact.
+    pub off: Option<usize>,
+    pub t_on: f32,
+    pub t_off: Option<f32>,
+}
+
+/// One stride: from an LH touchdown to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stride {
+    pub i0: usize,
+    pub i1: usize,
+    pub t0: f32,
+    pub t1: f32,
+}
+
+/// Paw contact over a run of records. Legs are in `LEGS` order (LF, RF, LH, RH).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Footfalls {
+    /// Stances that start with a touchdown seen in the records.
+    pub stances: [Vec<Stance>; 4],
+    pub strides: Vec<Stride>,
+    /// Touchdown phase relative to LH, 0..1, circular mean over strides; NaN without strides.
+    pub phase: [f64; 4],
+    /// Stance time over stride time, from complete stances; NaN without them.
+    pub duty: [f64; 4],
+}
+
+impl Footfalls {
+    pub fn period(&self) -> f64 {
+        mean(self.strides.iter().map(|s| f64::from(s.t1 - s.t0)))
+    }
+}
+
+/// Stances, strides, phases and duty factors from paw contact: a paw touches down when under
+/// `CONTACT_ON_M` and slower than `CONTACT_ON_MPS`, and lifts off when over `CONTACT_OFF_M` or faster
+/// than `CONTACT_OFF_MPS`. A paw in contact at the first record has no touchdown and is not counted.
+pub fn footfalls(records: &[&Record]) -> Footfalls {
+    let stances: [Vec<Stance>; 4] = std::array::from_fn(|leg| {
+        let name = LEGS[leg].0;
+        let mut out = Vec::new();
+        let mut contact = false;
+        let mut counted = false;
+        for (i, r) in records.iter().enumerate() {
+            let paw = r.paws.get(name);
+            let height = paw.and_then(|p| p.height_m);
+            let speed = paw.map_or(f32::INFINITY, |p| p.velocity.length());
+            let now = match height {
+                None => false,
+                Some(h) if contact => h <= CONTACT_OFF_M && speed <= CONTACT_OFF_MPS,
+                Some(h) => h < CONTACT_ON_M && speed < CONTACT_ON_MPS,
+            };
+            if now && !contact {
+                counted = i > 0;
+                if counted {
+                    out.push(Stance {
+                        on: i,
+                        off: None,
+                        t_on: r.t,
+                        t_off: None,
+                    });
+                }
+            } else if !now && contact && counted {
+                let last = out.last_mut().expect("a counted stance is open");
+                last.off = Some(i);
+                last.t_off = Some(r.t);
+            }
+            contact = now;
+        }
+        out
+    });
+    let strides: Vec<Stride> = stances[2]
+        .windows(2)
+        .map(|w| Stride {
+            i0: w[0].on,
+            i1: w[1].on,
+            t0: w[0].t_on,
+            t1: w[1].t_on,
+        })
+        .collect();
+    let period = mean(strides.iter().map(|s| f64::from(s.t1 - s.t0)));
+    let phase = std::array::from_fn(|leg| {
+        let phases: Vec<f64> = strides
+            .iter()
+            .filter_map(|s| {
+                let touch = stances[leg]
+                    .iter()
+                    .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)?;
+                Some(f64::from((touch.t_on - s.t0) / (s.t1 - s.t0)))
+            })
+            .collect();
+        circular_mean(&phases)
+    });
+    let duty = std::array::from_fn(|leg| {
+        let (Some(first), Some(last)) = (strides.first(), strides.last()) else {
+            return f64::NAN;
+        };
+        mean(
+            stances[leg]
+                .iter()
+                .filter(|st| st.t_on >= first.t0 && st.t_on < last.t1)
+                .filter_map(|st| st.t_off.map(|off| f64::from(off - st.t_on))),
+        ) / period
+    });
+    Footfalls {
+        stances,
+        strides,
+        phase,
+        duty,
+    }
+}
+
+/// The largest horizontal distance a paw moves from where it touched down, per stance, m.
+pub fn slips(records: &[&Record], ff: &Footfalls) -> Vec<f64> {
+    let mut out = Vec::new();
+    for (leg, stances) in ff.stances.iter().enumerate() {
+        let name = LEGS[leg].0;
+        for st in stances {
+            let end = st.off.unwrap_or(records.len());
+            let Some(start) = records[st.on].paws.get(name).map(|p| p.contact.xz()) else {
+                continue;
+            };
+            let slip = records[st.on..end]
+                .iter()
+                .filter_map(|r| r.paws.get(name))
+                .map(|p| f64::from(p.contact.xz().distance(start)))
+                .fold(0.0, f64::max);
+            out.push(slip);
+        }
+    }
+    out
+}
+
+/// A joint angle of one leg sampled at `pct` (0..100) of that leg's own strides (touchdown to the next
+/// touchdown), averaged over strides; `None` without a stride or the joint.
+pub fn stride_curve(
+    records: &[&Record],
+    ff: &Footfalls,
+    leg: usize,
+    joint: &str,
+    pct: &[f64],
+) -> Option<Vec<f64>> {
+    let name = LEGS[leg].0;
+    let angle = |r: &Record| r.legs.get(name)?.joints.get(joint).copied();
+    let mut sums = vec![0.0; pct.len()];
+    let mut n = 0;
+    for w in ff.stances[leg].windows(2) {
+        let (t0, t1) = (f64::from(w[0].t_on), f64::from(w[1].t_on));
+        let samples: Option<Vec<f64>> = pct
+            .iter()
+            .map(|p| sample(records, (t0 + p / 100.0 * (t1 - t0)) as f32, angle))
+            .collect();
+        if let Some(samples) = samples {
+            for (s, v) in sums.iter_mut().zip(samples) {
+                *s += v;
+            }
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sums.iter().map(|s| s / f64::from(n)).collect())
+}
+
+/// Every metric measurable from `scene` in `t`.
+pub fn score(scene: &str, t: &Telemetry) -> Vec<Metric> {
+    let reference = CatReference::get();
+    let frames: Vec<&Record> = by_kind(t, RecordKind::Frame);
+    let fixed: Vec<&Record> = by_kind(t, RecordKind::Fixed);
+    let mut out = Vec::new();
+    let mut check = |id: &str, value: f64, unit: &'static str| {
+        let c = reference.check(id);
+        out.push(
+            Metric::new(id, value, c.min, c.max, unit)
+                .from(format!("checks.{id} [{}]", c.src.join(", "))),
+        );
+    };
+
+    if let Some(first) = frames.iter().find(|r| !r.bones.is_empty()) {
+        for (id, value) in bone_ratios(first) {
+            check(id, value, "ratio");
+        }
+    }
+    let standing = settled(&frames);
+    if !standing.is_empty() {
+        for (id, value, unit) in stance(&standing) {
+            check(id, value, unit);
+        }
+    }
+    check("rom_all_joints", rom_violation(reference, &frames), "deg");
+
+    if let Some(gait) = gait_of(scene) {
+        for (id, value, unit) in gait_metrics(gait, &frames, &standing) {
+            check(id, value, unit);
+        }
+    }
+    if ["a-charge", "a-jump-ledge", "a-jump-long"].contains(&scene) {
+        let since = frames.get(placed(&frames)).map_or(0.0, |r| r.t);
+        let frames: Vec<&Record> = frames.iter().copied().filter(|r| r.t >= since).collect();
+        let fixed: Vec<&Record> = fixed.iter().copied().filter(|r| r.t >= since).collect();
+        let (speed, launch, gravity) = jump(&frames, &fixed);
+        check("jump_takeoff_speed", speed, "m/s");
+        check("jump_launch_duration", launch, "s");
+        check("jump_gravity", gravity, "m/s^2");
+    }
+    if ["a-drop-05", "a-drop-10", "a-jump-long"].contains(&scene) {
+        let (fore_first, buffer) = landing(&frames);
+        check("landing_fore_first", fore_first, "s");
+        check("landing_fore_buffer", buffer, "s");
+    }
+    if scene == "a-righting" {
+        let (front_before_rear, total) = righting(&frames);
+        check("righting_front_before_rear", front_before_rear, "s");
+        check("righting_total", total, "s");
+    }
+    let bend = max_bend(&frames);
+    if scene.starts_with("a-turn-") {
+        check("turn_lean", lean_error(&frames), "deg");
+        check("spine_lateral_per_joint", bend, "deg");
+    }
+
+    out.extend(invariants(scene, t, &frames, &fixed, bend));
+    if gait_of(scene) == Some(Gait::Walk) {
+        out.extend(curve_errors(reference, &gait_window(&frames, "Walk")));
+    }
+    out
+}
+
+/// A markdown table of `metrics`.
+pub fn table(metrics: &[Metric]) -> String {
+    let mut s = String::from("| metric | value | band | unit | pass |\n|---|---|---|---|---|\n");
+    for m in metrics {
+        s += &format!(
+            "| {} | {:.4} | {} .. {} | {} | {} |\n",
+            m.id,
+            m.value,
+            m.min,
+            m.max,
+            m.unit,
+            if m.pass { "pass" } else { "FAIL" }
+        );
+    }
+    s
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gait {
+    Walk,
+    Trot,
+    Gallop,
+    Prowl,
+}
+
+fn gait_of(scene: &str) -> Option<Gait> {
+    match scene {
+        "a-walk" => Some(Gait::Walk),
+        "a-trot" => Some(Gait::Trot),
+        "a-gallop" => Some(Gait::Gallop),
+        "a-prowl" => Some(Gait::Prowl),
+        _ => None,
+    }
+}
+
+/// Scenes place the cat a little above the ground: paw, body and jump measures start at the first
+/// record with all four paws down (from the start if there is none, so a cat that always hovers fails).
+fn placed(frames: &[&Record]) -> usize {
+    frames
+        .iter()
+        .position(|r| {
+            r.paws.len() == 4
+                && r.paws
+                    .values()
+                    .all(|p| p.height_m.is_some_and(|h| h < CONTACT_ON_M))
+        })
+        .unwrap_or(0)
+}
+
+fn by_kind(t: &Telemetry, kind: RecordKind) -> Vec<&Record> {
+    let of_kind: Vec<&Record> = t.records.iter().filter(|r| r.kind == kind).collect();
+    if of_kind.is_empty() {
+        t.records.iter().collect()
+    } else {
+        of_kind
+    }
+}
+
+fn mean(values: impl Iterator<Item = f64>) -> f64 {
+    let (sum, n) = values.fold((0.0, 0), |(s, n), v| (s + v, n + 1));
+    if n == 0 { f64::NAN } else { sum / f64::from(n) }
+}
+
+fn circular_mean(phases: &[f64]) -> f64 {
+    if phases.is_empty() {
+        return f64::NAN;
+    }
+    let (s, c) = phases.iter().fold((0.0, 0.0), |(s, c), p| {
+        (s + (TAU * p).sin(), c + (TAU * p).cos())
+    });
+    (s.atan2(c) / TAU).rem_euclid(1.0)
+}
+
+/// Distance between two phases on the cycle, 0..0.5.
+fn phase_gap(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(1.0);
+    d.min(1.0 - d)
+}
+
+/// Peak-to-peak of `f` over each stride, averaged.
+fn per_stride_pp(records: &[&Record], ff: &Footfalls, f: impl Fn(&Record) -> Option<f32>) -> f64 {
+    mean(ff.strides.iter().filter_map(|s| {
+        let values: Vec<f32> = records[s.i0..=s.i1].iter().filter_map(|r| f(r)).collect();
+        let (lo, hi) = values
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(*v), hi.max(*v))
+            });
+        (!values.is_empty()).then(|| f64::from(hi - lo))
+    }))
+}
+
+/// `f` at time `t`, linear between records.
+fn sample(records: &[&Record], t: f32, f: impl Fn(&Record) -> Option<f32>) -> Option<f64> {
+    let i = records.partition_point(|r| r.t < t);
+    let b = records.get(i)?;
+    if i == 0 || b.t == t {
+        return f(b).map(f64::from);
+    }
+    let a = records[i - 1];
+    let (va, vb) = (f(a)?, f(b)?);
+    let k = (t - a.t) / (b.t - a.t);
+    Some(f64::from(va + (vb - va) * k))
+}
+
+fn skeleton_map(r: &Record) -> BTreeMap<String, Transform> {
+    r.bones
+        .iter()
+        .map(|(name, pose)| {
+            (
+                name.clone(),
+                Transform::from_translation(pose.at).with_rotation(pose.rotation),
+            )
+        })
+        .collect()
+}
+
+/// Mean of a joint over both sides.
+fn both_sides(sk: &Skeleton, joint: &str) -> Option<Vec3> {
+    Some((sk.point(joint, Side::Left)? + sk.point(joint, Side::Right)?) / 2.0)
+}
+
+/// Height of the ground under the cat, from the paws.
+fn ground_y(r: &Record) -> Option<f32> {
+    let ys: Vec<f32> = r
+        .paws
+        .values()
+        .filter_map(|p| Some(p.contact.y - p.height_m?))
+        .collect();
+    (!ys.is_empty()).then(|| ys.iter().sum::<f32>() / ys.len() as f32)
+}
+
+fn speed(r: &Record) -> f32 {
+    r.body.map_or(0.0, |b| b.velocity.length())
+}
+
+/// Records of a settled stand: idle, still, all four paws down.
+fn settled<'a>(records: &[&'a Record]) -> Vec<&'a Record> {
+    records
+        .iter()
+        .copied()
+        .filter(|r| {
+            r.state == "Idle"
+                && speed(r) < SETTLED_MPS
+                && r.paws.len() == 4
+                && r.paws
+                    .values()
+                    .all(|p| p.height_m.is_some_and(|h| h.abs() < CONTACT_ON_M))
+        })
+        .collect()
+}
+
+fn bone_ratios(r: &Record) -> Vec<(&'static str, f64)> {
+    let map = skeleton_map(r);
+    let sk = Skeleton(&map);
+    let len = |a: &str, b: &str| -> f64 {
+        match (sk.point(a, Side::Left), sk.point(b, Side::Left)) {
+            (Some(a), Some(b)) => f64::from(a.distance(b)),
+            _ => f64::NAN,
+        }
+    };
+    let humerus = len("shoulder", "elbow");
+    let radius = len("elbow", "carpus");
+    let fore = humerus + radius + len("carpus", "mcp") + len("mcp", "fore_toe_tip");
+    let femur = len("hip", "stifle");
+    let tibia = len("stifle", "hock");
+    let hind = femur + tibia + len("hock", "mtp") + len("mtp", "hind_toe_tip");
+    let shoulder_hip = len("shoulder", "hip");
+    vec![
+        ("bone_ratio_brachial", radius / humerus),
+        ("bone_ratio_crural", tibia / femur),
+        ("bone_ratio_hind_fore", hind / fore),
+        ("humerus_over_shoulder_hip", humerus / shoulder_hip),
+        ("femur_over_shoulder_hip", femur / shoulder_hip),
+    ]
+}
+
+/// Mean of a leg joint or segment over `legs` and `records`.
+fn leg_mean(records: &[&Record], legs: &[&str], joint: &str, segment: bool) -> f64 {
+    mean(records.iter().flat_map(|r| {
+        legs.iter().filter_map(move |leg| {
+            let rec = r.legs.get(*leg)?;
+            let map = if segment { &rec.segments } else { &rec.joints };
+            map.get(joint).map(|v| f64::from(*v))
+        })
+    }))
+}
+
+/// Mean height above the ground of a joint (both sides) over `records`.
+fn joint_height(records: &[&Record], joint: &str) -> f64 {
+    mean(records.iter().filter_map(|r| {
+        let map = skeleton_map(r);
+        let at = both_sides(&Skeleton(&map), joint)?;
+        Some(f64::from(at.y - ground_y(r)?))
+    }))
+}
+
+fn stance(standing: &[&Record]) -> Vec<(&'static str, f64, &'static str)> {
+    let fore = ["LF", "RF"];
+    let hind = ["LH", "RH"];
+    vec![
+        (
+            "stance_withers_height",
+            joint_height(standing, "scapula_top"),
+            "m",
+        ),
+        ("stance_hip_height", joint_height(standing, "hip"), "m"),
+        (
+            "stance_shoulder_joint_height",
+            joint_height(standing, "shoulder"),
+            "m",
+        ),
+        (
+            "stance_elbow_deg",
+            leg_mean(standing, &fore, "elbow", false),
+            "deg",
+        ),
+        (
+            "stance_carpus_deg",
+            leg_mean(standing, &fore, "carpus", false),
+            "deg",
+        ),
+        (
+            "stance_stifle_deg",
+            leg_mean(standing, &hind, "stifle", false),
+            "deg",
+        ),
+        (
+            "stance_hock_deg",
+            leg_mean(standing, &hind, "hock", false),
+            "deg",
+        ),
+        (
+            "stance_humerus_seg_deg",
+            leg_mean(standing, &fore, "humerus", true),
+            "deg",
+        ),
+        (
+            "stance_femur_seg_deg",
+            leg_mean(standing, &hind, "femur", true),
+            "deg",
+        ),
+        (
+            "stance_scapula_tilt_deg",
+            leg_mean(standing, &fore, "scapula_tilt", false),
+            "deg",
+        ),
+    ]
+}
+
+/// The largest excursion of any recorded leg joint past its passive range, deg (0 when inside).
+fn rom_violation(reference: &CatReference, records: &[&Record]) -> f64 {
+    let rom = &reference.joint_rom;
+    let limits = [
+        ("shoulder", &rom.shoulder),
+        ("elbow", &rom.elbow),
+        ("carpus", &rom.carpus),
+        ("hip", &rom.hip),
+        ("stifle", &rom.stifle),
+        ("hock", &rom.tarsus),
+        ("mtp", &rom.mtp),
+    ];
+    let mut worst = 0.0_f64;
+    for r in records {
+        for leg in r.legs.values() {
+            for (joint, rom) in limits {
+                if let Some(v) = leg.joints.get(joint).map(|v| f64::from(*v)) {
+                    worst = worst.max(rom.flexion_deg - v).max(v - rom.extension_deg);
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// The longest run of consecutive records in `state`.
+fn longest_run<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
+    let mut best: &[&Record] = &[];
+    let mut start = None;
+    for i in 0..=records.len() {
+        let inside = records.get(i).is_some_and(|r| r.state == state);
+        match (inside, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                if i - s > best.len() {
+                    best = &records[s..i];
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    best.to_vec()
+}
+
+/// The steady part of a gait: its longest run of records, from the end of its first stride.
+fn gait_window<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
+    let run = longest_run(records, state);
+    let ff = footfalls(&run);
+    match ff.strides.first() {
+        Some(first) if ff.strides.len() >= 3 => run[first.i1 - 1..].to_vec(),
+        _ => run,
+    }
+}
+
+fn gait_metrics(
+    gait: Gait,
+    frames: &[&Record],
+    standing: &[&Record],
+) -> Vec<(&'static str, f64, &'static str)> {
+    let state = match gait {
+        Gait::Walk => "Walk",
+        Gait::Trot => "Trot",
+        Gait::Gallop => "Gallop",
+        Gait::Prowl => "Prowl",
+    };
+    let window = gait_window(frames, state);
+    let ff = footfalls(&window);
+    let period = ff.period();
+    let frequency = 1.0 / period;
+    let stride_length = mean(ff.strides.iter().map(|s| {
+        f64::from(
+            window[s.i0]
+                .root
+                .at
+                .xz()
+                .distance(window[s.i1].root.at.xz()),
+        )
+    }));
+    let duty_all = mean(ff.duty.iter().copied());
+    let pelvis_y = |r: &Record| r.bones.get("pelvis").map(|p| p.at.y);
+    let spine_pitch = |r: &Record| -> Option<f32> {
+        let trunk = r
+            .spine
+            .iter()
+            .filter(|s| !matches!(s.joint.as_str(), "neck_base" | "neck_mid" | "head"));
+        let (sum, n) = trunk.fold((0.0, 0), |(s, n), j| (s + j.pitch, n + 1));
+        (n > 0).then_some(sum)
+    };
+    let [lf, rf, lh, rh] = [0, 1, 2, 3];
+    match gait {
+        Gait::Walk => {
+            let withers_y = |r: &Record| {
+                let map = skeleton_map(r);
+                both_sides(&Skeleton(&map), "scapula_top").map(|p| p.y)
+            };
+            let (width, register) = prints(&window, &ff, stride_length);
+            vec![
+                ("walk_stride_length_at_0.6", stride_length, "m"),
+                ("walk_frequency_at_0.6", frequency, "Hz"),
+                ("walk_swing_s", period * (1.0 - duty_all), "s"),
+                (
+                    "walk_duty_hind",
+                    (ff.duty[lh] + ff.duty[rh]) / 2.0,
+                    "fraction",
+                ),
+                (
+                    "walk_duty_fore_minus_hind",
+                    (ff.duty[lf] + ff.duty[rf] - ff.duty[lh] - ff.duty[rh]) / 2.0,
+                    "fraction",
+                ),
+                ("walk_LF_phase", ff.phase[lf], "phase"),
+                ("walk_RH_phase", ff.phase[rh], "phase"),
+                ("walk_step_width", width, "m"),
+                ("walk_register", register, "fraction"),
+                (
+                    "foot_slip_stance",
+                    slips(&window, &ff).into_iter().fold(f64::NAN, f64::max),
+                    "m",
+                ),
+                ("walk_paw_clearance", clearance(&window, &ff), "m"),
+                (
+                    "walk_com_bob_pp",
+                    per_stride_pp(&window, &ff, pelvis_y),
+                    "m",
+                ),
+                (
+                    "walk_shoulder_bob_pp",
+                    per_stride_pp(&window, &ff, withers_y),
+                    "m",
+                ),
+                (
+                    "walk_head_vertical_pp",
+                    per_stride_pp(&window, &ff, |r| r.bones.get("head").map(|p| p.at.y)),
+                    "m",
+                ),
+                (
+                    "walk_head_pitch_pp",
+                    per_stride_pp(&window, &ff, |r| Some(r.head.pitch_deg)),
+                    "deg",
+                ),
+                (
+                    "walk_spine_pitch_pp",
+                    per_stride_pp(&window, &ff, spine_pitch),
+                    "deg",
+                ),
+            ]
+        }
+        Gait::Trot => vec![
+            ("trot_duty", duty_all, "fraction"),
+            (
+                "trot_diagonal_sync",
+                phase_gap(ff.phase[rf], ff.phase[lh]),
+                "phase",
+            ),
+            ("trot_frequency", frequency, "Hz"),
+        ],
+        Gait::Gallop => vec![
+            ("gallop_frequency", frequency, "Hz"),
+            ("gallop_duty", duty_all, "fraction"),
+            (
+                "gallop_hind_sep",
+                phase_gap(ff.phase[rh], ff.phase[lh]),
+                "phase",
+            ),
+            (
+                "gallop_fore_sep",
+                phase_gap(ff.phase[rf], ff.phase[lf]),
+                "phase",
+            ),
+            (
+                "gallop_com_bob_pp",
+                per_stride_pp(&window, &ff, pelvis_y),
+                "m",
+            ),
+            (
+                "gallop_spine_pitch_pp",
+                per_stride_pp(&window, &ff, spine_pitch),
+                "deg",
+            ),
+        ],
+        Gait::Prowl => {
+            let speed = mean(
+                window
+                    .iter()
+                    .map(|r| f64::from(r.body.map_or(0.0, |b| b.velocity.xz().length()))),
+            );
+            // A normal walk's stride at this speed: `gaits.walk.stride_length_m.formula`.
+            let walk_stride = 0.54 * speed.powf(0.41);
+            vec![
+                (
+                    "crouch_hip_height_ratio",
+                    joint_height(&window, "hip") / joint_height(standing, "hip"),
+                    "ratio",
+                ),
+                ("crouch_stride_scale", stride_length / walk_stride, "ratio"),
+                ("stalk_speed", speed, "m/s"),
+            ]
+        }
+    }
+}
+
+/// Step width (mean over fore and hind pairs of the lateral distance between left and right prints, m)
+/// and register (hind print ahead of its same-side fore print, fraction of `stride`). A print is the
+/// paw at mid-stance.
+fn prints(records: &[&Record], ff: &Footfalls, stride: f64) -> (f64, f64) {
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return (f64::NAN, f64::NAN);
+    };
+    let heading = (last.root.at - first.root.at).xz().normalize_or_zero();
+    let lateral = heading.perp();
+    let at: [Vec<Vec2>; 4] = std::array::from_fn(|leg| {
+        ff.stances[leg]
+            .iter()
+            .filter_map(|st| {
+                let mid = (st.on + st.off?) / 2;
+                records[mid].paws.get(LEGS[leg].0).map(|p| p.contact.xz())
+            })
+            .collect()
+    });
+    let side = |leg: usize| mean(at[leg].iter().map(|p| f64::from(p.dot(lateral))));
+    let width = ((side(0) - side(1)).abs() + (side(2) - side(3)).abs()) / 2.0;
+    let register = mean([(2, 0), (3, 1)].iter().flat_map(|&(hind, fore)| {
+        let fores = &at[fore];
+        at[hind].iter().filter_map(move |h| {
+            let along = h.dot(heading);
+            let nearest = fores
+                .iter()
+                .map(|f| f.dot(heading))
+                .min_by(|a, b| (a - along).abs().total_cmp(&(b - along).abs()))?;
+            Some(f64::from(along - nearest) / stride)
+        })
+    }));
+    (width, register)
+}
+
+/// Mean peak paw height over swings (between consecutive stances), m.
+fn clearance(records: &[&Record], ff: &Footfalls) -> f64 {
+    mean(ff.stances.iter().enumerate().flat_map(|(leg, stances)| {
+        stances.windows(2).filter_map(move |w| {
+            let swing = &records[w[0].off?..w[1].on];
+            swing
+                .iter()
+                .filter_map(|r| r.paws.get(LEGS[leg].0)?.height_m)
+                .map(f64::from)
+                .reduce(f64::max)
+        })
+    }))
+}
+
+/// Take-off speed (m/s), launch duration (s) and flight vertical acceleration (m/s², + down) of the
+/// first jump.
+fn jump(frames: &[&Record], fixed: &[&Record]) -> (f64, f64, f64) {
+    let airborne = |records: &[&Record]| records.iter().position(|r| r.state == "Airborne");
+    let speed = airborne(fixed).map_or(f64::NAN, |i| {
+        fixed[i..(i + 3).min(fixed.len())]
+            .iter()
+            .map(|r| f64::from(speed(r)))
+            .fold(0.0, f64::max)
+    });
+
+    // Launch: from the deepest hind coil (the hip angle's last minimum) to both hind paws leaving.
+    let launch = airborne(frames)
+        .and_then(|start| {
+            let hind_up = |r: &Record| {
+                ["LH", "RH"].iter().all(|leg| {
+                    r.paws
+                        .get(*leg)
+                        .and_then(|p| p.height_m)
+                        .is_some_and(|h| h > CONTACT_OFF_M)
+                })
+            };
+            let off =
+                (0..frames.len()).find(|i| *i >= start.saturating_sub(1) && hind_up(frames[*i]))?;
+            let hip = |r: &Record| leg_mean(&[r], &["LH", "RH"], "hip", false);
+            let mut i = off;
+            while i > 0 && hip(frames[i - 1]) < hip(frames[i]) - 0.5 {
+                i -= 1;
+            }
+            Some(f64::from(frames[off].t - frames[i].t))
+        })
+        .unwrap_or(f64::NAN);
+
+    // Flight: the slope of vertical velocity over the first airborne stretch, its ends trimmed.
+    let gravity = airborne(fixed).map_or(f64::NAN, |start| {
+        let end = fixed[start..]
+            .iter()
+            .position(|r| r.state != "Airborne")
+            .map_or(fixed.len(), |n| start + n);
+        let flight: Vec<(f64, f64)> = fixed[start..end]
+            .iter()
+            .filter_map(|r| Some((f64::from(r.t), f64::from(r.body?.velocity.y))))
+            .collect();
+        if flight.len() < 5 {
+            return f64::NAN;
+        }
+        -slope(&flight[1..flight.len() - 1])
+    });
+    (speed, launch, gravity)
+}
+
+fn slope(points: &[(f64, f64)]) -> f64 {
+    let n = points.len() as f64;
+    let mx = points.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = points.iter().map(|p| p.1).sum::<f64>() / n;
+    let sxy: f64 = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let sxx: f64 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    sxy / sxx
+}
+
+/// After the first moment all four paws are off the ground: hind touchdown minus fore touchdown (s),
+/// and fore buffering, fore touchdown to the fore elbows' deepest flex within `BUFFER_WINDOW_S` (s).
+fn landing(frames: &[&Record]) -> (f64, f64) {
+    let height = |r: &Record, leg: &str| r.paws.get(leg).and_then(|p| p.height_m);
+    let Some(flying) = frames.iter().position(|r| {
+        r.state == "Airborne"
+            && LEGS
+                .iter()
+                .all(|(leg, ..)| height(r, leg).is_some_and(|h| h > CONTACT_OFF_M))
+    }) else {
+        return (f64::NAN, f64::NAN);
+    };
+    let touch = |legs: [&str; 2]| {
+        (flying..frames.len()).find(|i| {
+            legs.iter()
+                .any(|leg| height(frames[*i], leg).is_some_and(|h| h < CONTACT_ON_M))
+        })
+    };
+    let (Some(fore), hind) = (touch(["LF", "RF"]), touch(["LH", "RH"])) else {
+        return (f64::NAN, f64::NAN);
+    };
+    let fore_first = hind.map_or(f64::NAN, |h| f64::from(frames[h].t - frames[fore].t));
+    let t0 = frames[fore].t;
+    let deepest = frames[fore..]
+        .iter()
+        .take_while(|r| r.t <= t0 + BUFFER_WINDOW_S)
+        .map(|r| (r.t, leg_mean(&[r], &["LF", "RF"], "elbow", false)))
+        .filter(|(_, v)| !v.is_nan())
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    (
+        fore_first,
+        deepest.map_or(f64::NAN, |(t, _)| f64::from(t - t0)),
+    )
+}
+
+/// The dorsal axis of the front (chest) or rear (pelvis) half of the trunk: the girdle bone's world
+/// rotation away from its rest orientation under the root, applied to up.
+fn trunk_up(sk: &Skeleton, front: bool) -> Option<Vec3> {
+    let girdle = if front { "fore_girdle" } else { "hind_girdle" };
+    let (name, _) = bone_of(girdle, Side::Left)?;
+    let mut rest = Quat::IDENTITY;
+    let mut bone = Some(name);
+    while let Some(def) = bone.and_then(bone_def) {
+        rest = def.rest_rotation() * rest;
+        bone = def.parent;
+    }
+    let world = sk.bone(girdle, Side::Left)?.rotation;
+    (world * rest.inverse() * Vec3::Y).try_normalize()
+}
+
+/// Front half upright minus rear half upright (s), and the later of the two from the start (s).
+fn righting(frames: &[&Record]) -> (f64, f64) {
+    let upright = |front: bool| {
+        frames.iter().find_map(|r| {
+            let map = skeleton_map(r);
+            let up = trunk_up(&Skeleton(&map), front)?;
+            (up.y >= UPRIGHT_DEG.to_radians().cos()).then_some(f64::from(r.t))
+        })
+    };
+    let start = frames.first().map_or(0.0, |r| f64::from(r.t));
+    match (upright(true), upright(false)) {
+        (Some(front), Some(rear)) => (rear - front, front.max(rear) - start),
+        _ => (f64::NAN, f64::NAN),
+    }
+}
+
+/// The cat's horizontal forward direction.
+fn heading(r: &Record) -> Vec2 {
+    (r.root.rotation * Vec3::NEG_Z).xz().normalize_or_zero()
+}
+
+/// Per record: leftward lean of the trunk, deg, from the mean of its two halves' dorsal axes.
+fn leans(frames: &[&Record]) -> Vec<Option<f64>> {
+    frames
+        .iter()
+        .map(|r| {
+            let map = skeleton_map(r);
+            let sk = Skeleton(&map);
+            let up = (trunk_up(&sk, true)? + trunk_up(&sk, false)?).normalize_or_zero();
+            let h = heading(r);
+            let right = Vec3::new(h.x, 0.0, h.y).cross(Vec3::Y);
+            Some(f64::from((-up.dot(right)).atan2(up.y).to_degrees()))
+        })
+        .collect()
+}
+
+/// Indices `SMOOTH_S` / 2 either side of `i`.
+fn around(frames: &[&Record], i: usize) -> (usize, usize) {
+    let half = SMOOTH_S / 2.0;
+    let t = frames[i].t;
+    let a = frames[..i]
+        .iter()
+        .rposition(|r| r.t < t - half)
+        .map_or(0, |a| a + 1);
+    let b = frames[i..]
+        .iter()
+        .position(|r| r.t > t + half)
+        .map_or(frames.len() - 1, |b| i + b - 1);
+    (a, b)
+}
+
+/// Largest |lean - atan(v ω / g)| over walk, trot and gallop frames, all smoothed over `SMOOTH_S`, deg.
+fn lean_error(frames: &[&Record]) -> f64 {
+    let lean = leans(frames);
+    let yaw = |r: &Record| {
+        let h = heading(r);
+        (-h.x).atan2(-h.y)
+    };
+    let mut worst = f64::NAN;
+    for i in 0..frames.len() {
+        if !matches!(frames[i].state.as_str(), "Walk" | "Trot" | "Gallop") {
+            continue;
+        }
+        let (a, b) = around(frames, i);
+        let dt = f64::from(frames[b].t - frames[a].t);
+        if b <= a || dt <= 0.0 {
+            continue;
+        }
+        let mut turned = 0.0;
+        for k in a..b {
+            let d = yaw(frames[k + 1]) - yaw(frames[k]);
+            turned += f64::from(
+                (d + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI,
+            );
+        }
+        let omega = turned / dt;
+        let v = f64::from(frames[b].root.at.xz().distance(frames[a].root.at.xz())) / dt;
+        let lean = mean(lean[a..=b].iter().flatten().copied());
+        let error = (lean - (v * omega / G).atan().to_degrees()).abs();
+        if !error.is_nan() {
+            worst = if worst.is_nan() {
+                error
+            } else {
+                worst.max(error)
+            };
+        }
+    }
+    worst
+}
+
+/// Largest lateral bend (yaw) of any trunk spine joint, deg.
+fn max_bend(frames: &[&Record]) -> f64 {
+    frames
+        .iter()
+        .flat_map(|r| r.spine.iter())
+        .filter(|s| !matches!(s.joint.as_str(), "neck_base" | "neck_mid" | "head"))
+        .map(|s| f64::from(s.yaw.abs()))
+        .fold(0.0, f64::max)
+}
+
+fn inv(id: &str, value: f64, min: f64, max: f64, unit: &'static str) -> Metric {
+    Metric::new(format!("inv_{id}"), value, min, max, unit).from(AUDIT)
+}
+
+fn invariants(
+    scene: &str,
+    t: &Telemetry,
+    frames: &[&Record],
+    fixed: &[&Record],
+    bend: f64,
+) -> Vec<Metric> {
+    let reference = CatReference::get();
+    let mut out = Vec::new();
+    let ff = footfalls(frames);
+    let height = |p: &crate::telemetry::record::PawRecord| p.height_m.map(f64::from);
+    let placed = placed(frames);
+    let placed_at = frames.get(placed).map_or(0.0, |r| r.t);
+    let on_feet = &frames[placed..];
+    let fixed: Vec<&Record> = fixed.iter().copied().filter(|r| r.t >= placed_at).collect();
+
+    // Planted: a paw nearly still in 3D for a few frames while the cat is on the ground.
+    let mut planted_max = 0.0_f64;
+    for (leg, ..) in LEGS {
+        let mut still = 0;
+        for i in 1..on_feet.len() {
+            let (a, b) = (on_feet[i - 1], on_feet[i]);
+            let (Some(pa), Some(pb)) = (a.paws.get(leg), b.paws.get(leg)) else {
+                still = 0;
+                continue;
+            };
+            let dt = b.t - a.t;
+            let moving = dt <= 0.0 || pa.contact.distance(pb.contact) / dt >= PLANTED_MPS;
+            still = if moving || !grounded(&b.state) {
+                0
+            } else {
+                still + 1
+            };
+            if still >= PLANTED_FRAMES {
+                planted_max = planted_max.max(height(pb).unwrap_or(f64::NAN));
+            }
+        }
+    }
+    out.push(inv(
+        "paw_planted",
+        planted_max,
+        -BELOW_BOUND_M,
+        PLANTED_BOUND_M,
+        "m",
+    ));
+    let below = on_feet
+        .iter()
+        .flat_map(|r| r.paws.values())
+        .filter_map(height)
+        .fold(0.0, |d: f64, h| d.max(-h));
+    out.push(inv("paw_below", below, 0.0, BELOW_BOUND_M, "m"));
+    let slip = slips(frames, &ff).into_iter().fold(0.0, f64::max);
+    out.push(inv("slip", slip, 0.0, SLIP_BOUND_M, "m"));
+    let trunk = frames
+        .iter()
+        .filter_map(|r| r.trunk?.height_m)
+        .fold(0.0, |d: f64, h| d.max(-f64::from(h)));
+    out.push(inv("trunk_below", trunk, 0.0, 0.0, "m"));
+
+    // Pelvis on the physics body, in the body's frame, against its place at the settled stand.
+    let offset = |r: &Record| {
+        let body = r.body?;
+        Some(body.rotation.inverse() * (r.bones.get("pelvis")?.at - body.position))
+    };
+    let rest = settled(&fixed)
+        .iter()
+        .chain(fixed.iter())
+        .find_map(|r| offset(r));
+    if let Some(rest) = rest {
+        let drift = fixed
+            .iter()
+            .filter_map(|r| offset(r))
+            .map(|o| f64::from(o.distance(rest)))
+            .fold(0.0, f64::max);
+        out.push(inv("pelvis_body_offset", drift, 0.0, PELVIS_BAND_M, "m"));
+    }
+
+    let hover = on_feet
+        .iter()
+        .filter(|r| hover_state(&r.state))
+        .filter_map(|r| r.paws.values().filter_map(height).reduce(f64::min))
+        .fold(f64::NEG_INFINITY, f64::max);
+    out.push(inv(
+        "no_hover",
+        hover,
+        f64::NEG_INFINITY,
+        HOVER_BOUND_M,
+        "m",
+    ));
+
+    let (root, pelvis) = continuity(on_feet);
+    out.push(inv(
+        "root_continuity",
+        root,
+        f64::NEG_INFINITY,
+        CONTINUITY_EPS_M,
+        "m",
+    ));
+    out.push(inv(
+        "pelvis_continuity",
+        pelvis,
+        f64::NEG_INFINITY,
+        CONTINUITY_EPS_M,
+        "m",
+    ));
+    out.push(inv(
+        "pose_continuity",
+        handover_rate(frames),
+        0.0,
+        HANDOVER_BOUND_DEG_S,
+        "deg/s",
+    ));
+
+    if let Some((eye, turn)) = camera(scene, t, frames) {
+        out.push(inv(
+            "camera_eye",
+            eye,
+            f64::NEG_INFINITY,
+            CAMERA_EYE_BOUND_MPS,
+            "m/s",
+        ));
+        out.push(inv(
+            "camera_turn",
+            turn,
+            0.0,
+            CAMERA_TURN_BOUND_DEG_S,
+            "deg/s",
+        ));
+    }
+    if let Some(drift) = strafe_drift(frames) {
+        out.push(inv(
+            "strafe_drift",
+            drift,
+            0.0,
+            STRAFE_DRIFT_BOUND_DEG,
+            "deg",
+        ));
+    }
+
+    let lean = leans(on_feet)
+        .into_iter()
+        .zip(on_feet)
+        .filter(|(_, r)| grounded(&r.state))
+        .filter_map(|(lean, _)| lean)
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    out.push(inv("lean", lean, 0.0, LEAN_BOUND_DEG, "deg"));
+    let bend_limit = reference.joint_rom.other["spine"]["lateral_flexion_per_joint_deg_max"]
+        .as_f64()
+        .expect("spine lateral limit is a number");
+    out.push(
+        inv("bend", bend, 0.0, bend_limit, "deg")
+            .from("joint_rom.spine.lateral_flexion_per_joint_deg_max"),
+    );
+    out
+}
+
+/// On its feet and moving on the ground (where a paw may be planted).
+fn grounded(state: &str) -> bool {
+    matches!(
+        state,
+        "Idle" | "Prowl" | "Walk" | "Trot" | "Gallop" | "Crouch" | "Land"
+    )
+}
+
+/// Grounded states with a paw always down; trot and gallop may have a flight phase.
+fn hover_state(state: &str) -> bool {
+    matches!(state, "Idle" | "Prowl" | "Walk" | "Crouch" | "Land")
+}
+
+/// Largest step of the root and of the pelvis beyond body speed x dt between rendered frames, m.
+fn continuity(frames: &[&Record]) -> (f64, f64) {
+    let mut worst = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for w in frames.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let allowed = f64::from(speed(a).max(speed(b)) * (b.t - a.t));
+        worst.0 = worst
+            .0
+            .max(f64::from(a.root.at.distance(b.root.at)) - allowed);
+        if let (Some(pa), Some(pb)) = (a.bones.get("pelvis"), b.bones.get("pelvis")) {
+            worst.1 = worst.1.max(f64::from(pa.at.distance(pb.at)) - allowed);
+        }
+    }
+    worst
+}
+
+/// Fastest leg joint-angle change in the frames from each state hand-over, deg/s.
+fn handover_rate(frames: &[&Record]) -> f64 {
+    let mut worst = 0.0_f64;
+    for i in 1..frames.len() {
+        if frames[i].state == frames[i - 1].state {
+            continue;
+        }
+        for j in i..(i + HANDOVER_FRAMES).min(frames.len()) {
+            let (a, b) = (frames[j - 1], frames[j]);
+            let dt = b.t - a.t;
+            if dt <= 0.0 {
+                continue;
+            }
+            for (leg, rb) in &b.legs {
+                let Some(ra) = a.legs.get(leg) else { continue };
+                for (joint, vb) in &rb.joints {
+                    if let Some(va) = ra.joints.get(joint) {
+                        worst = worst.max(f64::from((vb - va).abs() / dt));
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// Camera eye speed beyond the cat's (m/s) and turn rate (deg/s), largest over frames, skipping the
+/// declared cuts: the scene's start and each scripted view of a lab scene.
+fn camera(scene: &str, t: &Telemetry, frames: &[&Record]) -> Option<(f64, f64)> {
+    let cuts: Vec<f32> = lab_scenes()
+        .into_iter()
+        .find(|s| s.name == scene)
+        .map(|s| s.views.iter().map(|v| v.at).collect())
+        .unwrap_or_default();
+    let frame_dt = 1.0 / t.render_hz.max(1.0);
+    let mut worst: Option<(f64, f64)> = None;
+    for w in frames.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (Some(ca), Some(cb)) = (a.camera, b.camera) else {
+            continue;
+        };
+        let dt = b.t - a.t;
+        if dt <= 0.0
+            || cuts
+                .iter()
+                .any(|c| *c > a.t - frame_dt && *c <= b.t + frame_dt)
+        {
+            continue;
+        }
+        let eye = f64::from(ca.eye.distance(cb.eye) / dt - speed(a).max(speed(b)));
+        let turn = f64::from(ca.aim.angle_between(cb.aim).to_degrees() / dt);
+        let (e, r) = worst.unwrap_or((f64::NEG_INFINITY, 0.0));
+        worst = Some((e.max(eye), r.max(turn)));
+    }
+    worst
+}
+
+/// Largest change in path heading over a stretch of one held stick and no look input, deg; `None`
+/// without a stretch of `STRAFE_MIN_S`.
+fn strafe_drift(frames: &[&Record]) -> Option<f64> {
+    let mut worst: Option<f64> = None;
+    let mut start = 0;
+    for i in 1..=frames.len() {
+        let same = frames.get(i).is_some_and(|r| {
+            let s = frames[start];
+            r.input.move_dir == s.input.move_dir && r.input.look == Vec2::ZERO
+        });
+        if same {
+            continue;
+        }
+        let stretch = &frames[start..i];
+        let held =
+            frames[start].input.move_dir != Vec2::ZERO && frames[start].input.look == Vec2::ZERO;
+        start = i;
+        let (Some(first), Some(last)) = (stretch.first(), stretch.last()) else {
+            continue;
+        };
+        if !held || last.t - first.t < STRAFE_MIN_S {
+            continue;
+        }
+        let from = first.t + STRAFE_SKIP_S;
+        let headings: Vec<Vec2> = (0..stretch.len())
+            .filter(|k| stretch[*k].t >= from)
+            .filter_map(|k| {
+                let ahead = stretch[k..]
+                    .iter()
+                    .find(|r| r.t >= stretch[k].t + SMOOTH_S)?;
+                (ahead.root.at - stretch[k].root.at).xz().try_normalize()
+            })
+            .collect();
+        let Some(first) = headings.first() else {
+            continue;
+        };
+        let drift = headings
+            .iter()
+            .map(|h| f64::from(first.angle_to(*h).abs().to_degrees()))
+            .fold(0.0, f64::max);
+        worst = Some(worst.map_or(drift, |w| w.max(drift)));
+    }
+    worst
+}
+
+/// RMS error of each walk joint's stride curve against `gaits.walk.joint_curves`, deg.
+fn curve_errors(reference: &CatReference, window: &[&Record]) -> Vec<Metric> {
+    let ff = footfalls(window);
+    let curves = &reference.gaits.walk.joint_curves;
+    let table: [(&str, &JointCurve, [usize; 2]); 7] = [
+        ("hip", &curves.hip, [2, 3]),
+        ("stifle", &curves.stifle, [2, 3]),
+        ("hock", &curves.hock, [2, 3]),
+        ("mtp", &curves.mtp, [2, 3]),
+        ("shoulder", &curves.shoulder, [0, 1]),
+        ("elbow", &curves.elbow, [0, 1]),
+        ("carpus", &curves.carpus, [0, 1]),
+    ];
+    table
+        .iter()
+        .map(|(joint, curve, legs)| {
+            let sides: Vec<Vec<f64>> = legs
+                .iter()
+                .filter_map(|leg| stride_curve(window, &ff, *leg, joint, &curve.pct))
+                .collect();
+            let rms = if sides.is_empty() {
+                f64::NAN
+            } else {
+                let errors = curve.deg.iter().enumerate().map(|(k, want)| {
+                    let got = mean(sides.iter().map(|s| s[k]));
+                    (got - want).powi(2)
+                });
+                mean(errors).sqrt()
+            };
+            Metric::new(
+                format!("curve_walk_{joint}"),
+                rms,
+                0.0,
+                CURVE_BAND_DEG,
+                "deg",
+            )
+            .from(format!(
+                "gaits.walk.joint_curves.{joint}, ±{CURVE_BAND_DEG}° band"
+            ))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::telemetry::record::{
+        BodyRecord, CameraRecord, HeadRecord, PawRecord, Pose, Recorder, record_step,
+    };
+
+    const HZ: f32 = 120.0;
+
+    fn record(t: f32, state: &str) -> Record {
+        Record {
+            kind: RecordKind::Frame,
+            t,
+            state: state.into(),
+            input: default(),
+            root: Pose::default(),
+            body: Some(BodyRecord::default()),
+            bones: BTreeMap::new(),
+            legs: BTreeMap::new(),
+            spine: Vec::new(),
+            head: HeadRecord::default(),
+            paws: BTreeMap::new(),
+            trunk: None,
+            centre_of_mass: None,
+            camera: None,
+        }
+    }
+
+    fn telemetry(records: Vec<Record>) -> Telemetry {
+        Telemetry {
+            render_hz: HZ,
+            fixed_hz: HZ,
+            records,
+            ..default()
+        }
+    }
+
+    /// Sets each paw's horizontal velocity from the previous record, as the recorder does.
+    fn with_paw_velocities(mut records: Vec<Record>) -> Vec<Record> {
+        for i in (1..records.len()).rev() {
+            let dt = records[i].t - records[i - 1].t;
+            let before = records[i - 1].paws.clone();
+            for (leg, paw) in &mut records[i].paws {
+                let d = (paw.contact - before[leg].contact) / dt;
+                paw.velocity = Vec2::new(d.x, d.z);
+            }
+        }
+        records
+    }
+
+    /// A walk along +X at `speed` with stride period `period`, LH first, each leg touching down at its
+    /// `phase` and standing for `duty` of the stride. `slide` moves the LF paw this far over each stance.
+    fn walk(phase: [f32; 4], duty: f32, slide: f32) -> Vec<Record> {
+        let (speed, period, seconds) = (0.6, 0.75, 6.0);
+        let stride = speed * period;
+        let records = (0..(seconds * HZ) as usize)
+            .map(|i| {
+                let t = i as f32 / HZ;
+                let mut r = record(t, "Walk");
+                r.root.at = Vec3::new(speed * t, 0.0, 0.0);
+                r.input.move_dir = Vec2::X;
+                r.body = Some(BodyRecord {
+                    velocity: Vec3::X * speed,
+                    ..default()
+                });
+                for (leg, (name, ..)) in LEGS.iter().enumerate() {
+                    let cycle = t / period - phase[leg] + 1.0;
+                    let (k, s) = (cycle.floor(), cycle.fract());
+                    let (x, y) = if s < duty {
+                        let slip = if leg == 0 { slide * s / duty } else { 0.0 };
+                        (k * stride + slip, 0.0)
+                    } else {
+                        let u = (s - duty) / (1.0 - duty);
+                        let eased = u * u * (3.0 - 2.0 * u);
+                        let slip = if leg == 0 { slide * (1.0 - eased) } else { 0.0 };
+                        (
+                            k * stride + stride * eased + slip,
+                            0.03 * (u * std::f32::consts::PI).sin(),
+                        )
+                    };
+                    let z = if leg % 2 == 0 { -0.03 } else { 0.03 };
+                    r.paws.insert(
+                        (*name).into(),
+                        PawRecord {
+                            contact: Vec3::new(x, y, z),
+                            height_m: Some(y),
+                            velocity: Vec2::ZERO,
+                        },
+                    );
+                }
+                r
+            })
+            .collect();
+        with_paw_velocities(records)
+    }
+
+    const LATERAL_SEQUENCE: [f32; 4] = [0.2, 0.7, 0.0, 0.5];
+
+    fn find<'a>(metrics: &'a [Metric], id: &str) -> &'a Metric {
+        metrics
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("no metric `{id}`"))
+    }
+
+    #[test]
+    fn footfalls_of_a_lateral_sequence_walk() {
+        let records = walk(LATERAL_SEQUENCE, 0.65, 0.0);
+        let refs: Vec<&Record> = records.iter().collect();
+        let ff = footfalls(&refs);
+        assert!(ff.strides.len() >= 6, "{}", ff.strides.len());
+        assert!((ff.period() - 0.75).abs() < 1e-3, "{}", ff.period());
+        for (leg, want) in LATERAL_SEQUENCE.iter().enumerate() {
+            assert!(
+                phase_gap(ff.phase[leg], f64::from(*want)) < 0.01,
+                "{leg}: {}",
+                ff.phase[leg]
+            );
+            assert!(
+                (ff.duty[leg] - 0.65).abs() < 0.02,
+                "{leg}: {}",
+                ff.duty[leg]
+            );
+        }
+    }
+
+    #[test]
+    fn a_perfect_walk_scores_its_phases_and_duty() {
+        let metrics = score("a-walk", &telemetry(walk(LATERAL_SEQUENCE, 0.65, 0.0)));
+        let lf = find(&metrics, "walk_LF_phase");
+        assert!((lf.value - 0.20).abs() < 0.01 && lf.pass, "{lf:?}");
+        let rh = find(&metrics, "walk_RH_phase");
+        assert!((rh.value - 0.50).abs() < 0.01 && rh.pass, "{rh:?}");
+        let duty = find(&metrics, "walk_duty_hind");
+        assert!((duty.value - 0.65).abs() < 0.02 && duty.pass, "{duty:?}");
+        let stride = find(&metrics, "walk_stride_length_at_0.6");
+        assert!(
+            (stride.value - 0.45).abs() < 0.005 && stride.pass,
+            "{stride:?}"
+        );
+        assert!(find(&metrics, "walk_frequency_at_0.6").pass);
+        let width = find(&metrics, "walk_step_width");
+        assert!((width.value - 0.06).abs() < 1e-4, "{width:?}");
+        let clearance = find(&metrics, "walk_paw_clearance");
+        assert!(
+            (clearance.value - 0.03).abs() < 0.001 && clearance.pass,
+            "{clearance:?}"
+        );
+        let slip = find(&metrics, "foot_slip_stance");
+        // Contact ends a frame into the swing (hysteresis), which moves the paw a little.
+        assert!(slip.value < 0.0005 && slip.pass, "{slip:?}");
+        assert!(find(&metrics, "inv_no_hover").pass && find(&metrics, "inv_slip").pass);
+        assert!(find(&metrics, "inv_strafe_drift").pass);
+    }
+
+    #[test]
+    fn a_sliding_paw_slips_by_its_slide() {
+        let metrics = score("a-walk", &telemetry(walk(LATERAL_SEQUENCE, 0.65, 0.005)));
+        let slip = find(&metrics, "foot_slip_stance");
+        assert!(
+            (slip.value - 0.005).abs() < 0.0005 && !slip.pass,
+            "{slip:?}"
+        );
+        let inv = find(&metrics, "inv_slip");
+        assert!((inv.value - 0.005).abs() < 0.0005 && inv.pass, "{inv:?}");
+
+        let metrics = score("a-walk", &telemetry(walk(LATERAL_SEQUENCE, 0.65, 0.02)));
+        assert!(!find(&metrics, "inv_slip").pass);
+    }
+
+    /// The camera trails the cat at 1 m/s; `snap` jumps it this far at 1 s.
+    fn followed(snap: f32) -> Telemetry {
+        let records = (0..(2.0 * HZ) as usize)
+            .map(|i| {
+                let t = i as f32 / HZ;
+                let mut r = record(t, "Trot");
+                r.root.at = Vec3::X * t;
+                r.body = Some(BodyRecord {
+                    velocity: Vec3::X,
+                    ..default()
+                });
+                let back = if t >= 1.0 { 3.0 - snap } else { 3.0 };
+                r.camera = Some(CameraRecord {
+                    eye: r.root.at + Vec3::new(-back, 1.0, 0.0),
+                    aim: Vec3::X,
+                    fov_deg: 60.0,
+                    distance_m: back,
+                });
+                r
+            })
+            .collect();
+        telemetry(records)
+    }
+
+    #[test]
+    fn a_camera_snap_fails_continuity() {
+        let smooth = score("test", &followed(0.0));
+        let eye = find(&smooth, "inv_camera_eye");
+        assert!(eye.pass && eye.value.abs() < 1e-3, "{eye:?}");
+        assert!(find(&smooth, "inv_camera_turn").pass);
+        assert!(find(&smooth, "inv_root_continuity").pass);
+
+        let snapped = score("test", &followed(2.0));
+        let eye = find(&snapped, "inv_camera_eye");
+        assert!(!eye.pass && eye.value > 100.0, "{eye:?}");
+    }
+
+    #[test]
+    fn a_scripted_view_is_a_declared_cut() {
+        // `a-walk` moves its camera to a view at 4 s.
+        let mut t = followed(0.0);
+        for r in &mut t.records {
+            if let Some(c) = r.camera.as_mut() {
+                c.eye += Vec3::Y * if r.t >= 4.0 - 0.5 / HZ { 1.0 } else { 0.0 };
+            }
+        }
+        for r in &mut t.records {
+            r.t += 3.0;
+        }
+        assert!(find(&score("a-walk", &t), "inv_camera_eye").pass);
+    }
+
+    #[test]
+    fn every_check_is_scored_by_some_lab_scene() {
+        // A rest skeleton, sampled the way a capture run samples it.
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.init_resource::<crate::input::CatInput>();
+        world.init_resource::<Recorder>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        world.init_resource::<avian3d::collider_tree::ColliderTrees>();
+        let cat = world.spawn((crate::cat::Cat, Transform::default())).id();
+        crate::cat::skeleton::spawn_skeleton(&mut world.commands(), cat);
+        world.flush();
+        world
+            .resource_mut::<Recorder>()
+            .start("a", "lab", 60.0, 60.0, 0.0);
+        record_step(&mut world, RecordKind::Frame);
+        let rest = world.resource_mut::<Recorder>().stop().unwrap().records[0].clone();
+
+        let standing: Vec<Record> = (0..60)
+            .map(|i| {
+                let mut r = Record {
+                    t: i as f32 / 60.0,
+                    state: "Idle".into(),
+                    ..rest.clone()
+                };
+                for (leg, ..) in LEGS {
+                    r.paws.insert(
+                        leg.into(),
+                        PawRecord {
+                            height_m: Some(0.0),
+                            ..default()
+                        },
+                    );
+                }
+                r
+            })
+            .collect();
+        let t = telemetry(standing);
+        let scored: BTreeSet<String> = lab_scenes()
+            .iter()
+            .flat_map(|s| score(&s.name, &t))
+            .map(|m| m.id)
+            .collect();
+        for check in &CatReference::get().checks {
+            let skipped = NOT_SCORED.iter().any(|(id, _)| *id == check.id);
+            assert!(
+                scored.contains(&check.id) != skipped,
+                "`{}` scored: {}, in NOT_SCORED: {skipped}",
+                check.id,
+                scored.contains(&check.id)
+            );
+        }
+    }
+
+    #[test]
+    fn a_hovering_stand_fails() {
+        let records: Vec<Record> = (0..60)
+            .map(|i| {
+                let mut r = record(i as f32 / 60.0, "Crouch");
+                for (leg, ..) in LEGS {
+                    r.paws.insert(
+                        leg.into(),
+                        PawRecord {
+                            contact: Vec3::Y * 0.2,
+                            height_m: Some(0.2),
+                            ..default()
+                        },
+                    );
+                }
+                r
+            })
+            .collect();
+        let metrics = score("test", &telemetry(records));
+        assert!(!find(&metrics, "inv_no_hover").pass);
+        assert!(!find(&metrics, "inv_paw_planted").pass);
+    }
+
+    /// Prints the scored table of a recorded run: `CATSIM_TELEMETRY=<file> cargo test -- --ignored`.
+    #[test]
+    #[ignore = "reads a telemetry file named by CATSIM_TELEMETRY"]
+    fn score_a_telemetry_file() {
+        let path = std::env::var("CATSIM_TELEMETRY").expect("CATSIM_TELEMETRY is set");
+        let t = Telemetry::read(std::path::Path::new(&path)).unwrap();
+        println!("{}", table(&score(&t.scene, &t)));
+    }
+}
