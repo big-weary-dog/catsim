@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::CatInput;
 use crate::movement::{MoveState, Movement};
+use crate::shots::ShotCamera;
 use crate::tuning::register_tuning;
 
 /// Camera rig tuning, `assets/tuning/camera.ron`.
@@ -200,6 +201,7 @@ fn follow_cat(
     time: Res<Time>,
     tuning: Res<CameraTuning>,
     input: Res<CatInput>,
+    shot_camera: Option<Res<ShotCamera>>,
     spatial: SpatialQuery,
     cats: Query<(Entity, &Transform, Option<&Movement>), (With<Cat>, Without<CameraRig>)>,
     children: Query<&Children>,
@@ -208,6 +210,9 @@ fn follow_cat(
         (Without<FixedCamera>, Without<Cat>),
     >,
 ) {
+    if shot_camera.is_some_and(|camera| camera.is_set()) {
+        return;
+    }
     let Ok((cat, cat_transform, movement)) = cats.single() else {
         return;
     };
@@ -306,11 +311,13 @@ fn add_scenes(app: &mut App) {
 
     app.add_capture_scene(
         CaptureScene::new("camera-run", vec![0.3, 0.9, 1.5, 2.1, 2.7, 3.3])
+            .following()
             .with_inputs(vec![ScriptedInput::at(0.0).moving(Vec2::Y).sprinting()]),
     )
     // Row B box 5 (1.2 m): the charged jump, hang and pull-up of the climb scenes.
     .add_capture_scene(
         CaptureScene::new("camera-ledge", vec![0.3, 0.7, 0.95, 1.4, 1.9, 2.4, 2.9])
+            .following()
             .starting_at(Vec3::new(-1.8, 0.3, 15.6), PI)
             .with_inputs(vec![
                 ScriptedInput::at(0.1).moving(Vec2::Y).jumping(),
@@ -322,6 +329,7 @@ fn add_scenes(app: &mut App) {
     // Row F tower 2 (4 m, front edge at z = 42): walk off the front.
     .add_capture_scene(
         CaptureScene::new("camera-drop", vec![0.3, 0.8, 1.0, 1.2, 1.4, 1.7, 2.1, 2.6])
+            .following()
             .starting_at(Vec3::new(3.0, 4.3, 43.2), 0.0)
             .with_inputs(vec![ScriptedInput::at(0.0).moving(Vec2::Y)]),
     );
