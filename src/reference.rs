@@ -1,0 +1,283 @@
+//! Cat anatomy and locomotion reference, embedded from `assets/reference/cat-reference.json`.
+//! Dossier and confidence tags ([M]easured, [D]erived, [E]stimated): `docs/reference/`.
+
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+const JSON: &str = include_str!("../assets/reference/cat-reference.json");
+
+static REFERENCE: OnceLock<CatReference> = OnceLock::new();
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct CatReference {
+    pub bones: Vec<Bone>,
+    pub rest_pose: RestPose,
+    pub joint_rom: JointRom,
+    pub gaits: Gaits,
+    pub jump: Value,
+    pub landing: Value,
+    pub righting: Value,
+    pub turning: Value,
+    pub tail: Value,
+    pub checks: Vec<Check>,
+    #[serde(skip)]
+    root: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<String>,
+    pub catsim_from: Option<String>,
+    pub catsim_to: Option<String>,
+    pub length_m: Option<f64>,
+    pub range_m: Option<[f64; 2]>,
+    pub ratio_to_shoulder_hip: Option<f64>,
+    pub conf: String,
+    pub src: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct RestPose {
+    pub joints_deg: RestJoints,
+    pub segment_angles_from_vertical_deg: SegmentAngles,
+}
+
+/// A value with its plausible range.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct RangedValue {
+    pub value: f64,
+    pub range: [f64; 2],
+    pub conf: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct RestJoints {
+    pub scapula_spine_from_vertical: RangedValue,
+    pub shoulder: RangedValue,
+    pub elbow: RangedValue,
+    pub carpus: RangedValue,
+    pub mcp: RangedValue,
+    pub hip: RangedValue,
+    pub stifle: RangedValue,
+    pub hock: RangedValue,
+    pub mtp: RangedValue,
+}
+
+/// Segment angles from vertical, keyed by segment name (`humerus`, `radius`, ...).
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct SegmentAngles {
+    pub footfall: BTreeMap<String, f64>,
+    pub midstance: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct Rom {
+    pub flexion_deg: f64,
+    pub extension_deg: f64,
+    pub sd: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct JointRom {
+    pub shoulder: Rom,
+    pub elbow: Rom,
+    pub carpus: Rom,
+    pub hip: Rom,
+    pub stifle: Rom,
+    pub tarsus: Rom,
+    pub mtp: Rom,
+    /// scapula, spine, neck, tail and landmarks, which have no flexion/extension pair.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, Value>,
+}
+
+/// Fraction of the stride cycle at which each paw touches down, LH = 0.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct FootfallPhase {
+    #[serde(rename = "LH")]
+    pub lh: f64,
+    #[serde(rename = "RH")]
+    pub rh: f64,
+    #[serde(rename = "LF")]
+    pub lf: f64,
+    #[serde(rename = "RF")]
+    pub rf: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct Gait {
+    pub footfall_phase: FootfallPhase,
+    /// Shape differs per gait: a range list, or an object with `range` and extras.
+    pub duty_factor: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct WalkDuty {
+    pub hind_formula: String,
+    pub fore_formula: String,
+    pub range: [f64; 2],
+}
+
+/// One joint's included angle (degrees) sampled at `pct` of its own limb's stride.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct JointCurve {
+    pub pct: Vec<f64>,
+    pub deg: Vec<f64>,
+    pub conf: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct JointCurves {
+    pub hip: JointCurve,
+    pub stifle: JointCurve,
+    pub hock: JointCurve,
+    pub mtp: JointCurve,
+    pub shoulder: JointCurve,
+    pub elbow: JointCurve,
+    pub carpus: JointCurve,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct Walk {
+    pub footfall_phase: FootfallPhase,
+    pub duty_factor: WalkDuty,
+    pub joint_curves: JointCurves,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks read these fields")]
+pub struct Gaits {
+    pub walk: Walk,
+    pub pace: Gait,
+    pub trot: Gait,
+    pub half_bound: Gait,
+    pub gallop_rotary: Gait,
+    pub gallop_transverse: Gait,
+    pub crouched_walk_and_stalk: Value,
+}
+
+/// A numeric acceptance band for a measurable cat quantity.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "later tasks assert against these bands")]
+pub struct Check {
+    pub id: String,
+    pub metric: String,
+    pub min: f64,
+    pub max: f64,
+    pub src: Vec<String>,
+}
+
+impl CatReference {
+    pub fn get() -> &'static CatReference {
+        REFERENCE.get_or_init(|| {
+            let root: Value = serde_json::from_str(JSON).expect("cat-reference.json is valid JSON");
+            let mut reference: CatReference =
+                serde_json::from_value(root.clone()).expect("cat-reference.json matches schema");
+            reference.root = root;
+            reference
+        })
+    }
+
+    /// The check with this id. Panics on an unknown id.
+    #[allow(dead_code, reason = "later tasks assert against checks")]
+    pub fn check(&self, id: &str) -> &Check {
+        self.checks
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("unknown reference check `{id}`"))
+    }
+
+    /// `(min, max)` at a dot-separated path from the JSON root, e.g. `jump.com_rise_m`.
+    /// Accepts an object with `range`, a two-number array, or an object with only `value`.
+    /// Panics if the path is missing or has none of those shapes.
+    #[allow(dead_code, reason = "later tasks read ranges by path")]
+    pub fn range(&self, path: &str) -> (f64, f64) {
+        let node = path
+            .split('.')
+            .try_fold(&self.root, |v, key| v.get(key))
+            .unwrap_or_else(|| panic!("no reference path `{path}`"));
+        let pair = |v: &Value| match v.as_array().map(Vec::as_slice) {
+            Some([a, b]) => a.as_f64().zip(b.as_f64()),
+            _ => None,
+        };
+        pair(node)
+            .or_else(|| node.get("range").and_then(pair))
+            .or_else(|| node.get("value").and_then(Value::as_f64).map(|v| (v, v)))
+            .unwrap_or_else(|| panic!("reference path `{path}` has no range"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn parses() {
+        let r = CatReference::get();
+        assert!(!r.bones.is_empty());
+        assert!(!r.gaits.walk.joint_curves.hip.deg.is_empty());
+    }
+
+    #[test]
+    fn checks_are_unique_and_ordered() {
+        let r = CatReference::get();
+        assert_eq!(r.checks.len(), 56);
+        let ids: HashSet<_> = r.checks.iter().map(|c| &c.id).collect();
+        assert_eq!(ids.len(), r.checks.len());
+        for c in &r.checks {
+            assert!(c.min <= c.max, "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn brachial_ratio() {
+        let c = CatReference::get().check("bone_ratio_brachial");
+        assert_eq!((c.min, c.max), (0.9, 1.0));
+    }
+
+    #[test]
+    fn ranges_by_path() {
+        let r = CatReference::get();
+        assert_eq!(r.range("jump.com_rise_m"), (0.42, 0.86));
+        assert_eq!(r.range("tail.vertebrae"), (20.0, 24.0));
+        assert_eq!(r.range("jump.launch_duration_s"), (0.15, 0.15));
+    }
+
+    #[test]
+    fn gaits_have_four_footfall_phases() {
+        let g = &CatReference::get().gaits;
+        for p in [
+            &g.walk.footfall_phase,
+            &g.pace.footfall_phase,
+            &g.trot.footfall_phase,
+            &g.half_bound.footfall_phase,
+            &g.gallop_rotary.footfall_phase,
+            &g.gallop_transverse.footfall_phase,
+        ] {
+            assert!(
+                [p.lh, p.rh, p.lf, p.rf]
+                    .iter()
+                    .all(|v| (0.0..1.0).contains(v))
+            );
+        }
+    }
+}

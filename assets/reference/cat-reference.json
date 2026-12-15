@@ -1,0 +1,2673 @@
+{
+ "schema": "catsim cat-reference v1",
+ "generated": "2026-12-15",
+ "conventions": {
+  "units": "SI (m, s, deg)",
+  "frame": "catsim: +Y up, -Z forward, left = -X",
+  "joint_angle": "included angle, 180 = straight",
+  "conf": {
+   "M": "measured in cited study",
+   "D": "derived from measured data",
+   "E": "estimate (physics, figures, footage or unverified secondary)"
+  }
+ },
+ "sources": {
+  "Poradowski2024": "Poradowski D et al. (2024) Estimation of height at withers based on long bone measurements of living cats. Vet Sci 11:522. https://www.mdpi.com/2306-7381/11/11/522",
+  "DayJayne2007": "Day LM, Jayne BC (2007) Interspecific scaling of the morphology and posture of the limbs during the locomotion of cats (Felidae). J Exp Biol 210:642-654. doi:10.1242/jeb.02703",
+  "MacphersonYe1998": "Macpherson JM, Ye Y (1998) The cat vertebral column: stance configuration and range of motion. Exp Brain Res 119:324-332. doi:10.1007/s002210050348",
+  "Rahmati2024": "Rahmati SM et al. (2024/2025) Role of forelimb morphology in muscle sensorimotor functions during locomotion in the cat. bioRxiv 10.1101/2024.07.11.603106 / J Physiol. https://pmc.ncbi.nlm.nih.gov/articles/PMC11275737",
+  "Prilutsky2022": "Prilutsky BI et al. (2022) Emergence of extreme paw accelerations during cat paw shaking. Front Integr Neurosci 16:810139",
+  "Jaeger2007": "Jaeger GH, Marcellin-Little DJ, DePuy V, Lascelles BDX (2007) Validity of goniometric joint measurements in cats. Am J Vet Res 68:822-826 (values via Grierson 2012 JFMS 14:23 Table 1, PMC11148919, and Royal Canin Academy table)",
+  "Lascelles2012": "Lascelles BDX et al. (2012) Relationship of orthopedic examination, goniometric measurements, and radiographic signs of DJD in cats. BMC Vet Res 8:10. PMC3293090",
+  "Ramos2021": "Ramos J et al. (2021) Morphometrical study of the European Shorthair cat skull using CT. Vet Sci 8:161. PMC8402625",
+  "MadrigalValverde2025": "Madrigal-Valverde M et al. (2025) Feline testicular biometry and gonadosomatic index. Animals 15:2191",
+  "Shkorbatova2019": "Shkorbatova PY et al. (2019) Prediction algorithm of the cat spinal segments lengths and positions in relation to the vertebrae. Anat Rec 302:1628. PMC6561844",
+  "Pollard2015": "Pollard RE et al. (2015) Japanese Bobtail: vertebral morphology. J Feline Med Surg 17:719-726",
+  "deSouza2020": "de Souza Junior P et al. (2020) Clavicle in carnivorans: a forgotten bone. Anat Rec 303:1831",
+  "Graf1995": "Graf W, de Waele C, Vidal PP (1995) Functional anatomy of the head-neck movement system of quadrupedal and bipedal mammals. J Anat 186:55-74",
+  "Deliagina2006": "Deliagina TG et al. (2006) Interlimb postural coordination in the standing cat. J Physiol 573:211. PMC1779703",
+  "TingMacpherson2004": "Ting LH, Macpherson JM (2004) Ratio of shear to load ground-reaction force may underlie the directional tuning of the automatic postural response to rotation and translation. J Neurophysiol 92:808",
+  "BoczekFuncke1996": "Boczek-Funcke A, Kuhtz-Buschbeck JP, Illert M (1996) Kinematic analysis of the cat shoulder girdle during treadmill locomotion: an X-ray study. Eur J Neurosci 8:261-272",
+  "English1978": "English AW (1978) Functional analysis of the shoulder girdle of cats during locomotion. J Morphol 156:279; and An electromyographic analysis of forelimb muscles during overground stepping in the cat. J Exp Biol 76:105-122",
+  "English1980": "English AW (1980) The functions of the lumbar spine during stepping in the cat. J Morphol 165:55-66",
+  "Fischer2002": "Fischer MS, Schilling N, Schmidt M, Haarhaus D, Witte H (2002) Basic limb kinematics of small therian mammals. J Exp Biol 205:1315-1338",
+  "Halbertsma1983": "Halbertsma JM (1983) The stride cycle of the cat. Acta Physiol Scand Suppl 521:1-75. https://repository.tudelft.nl/file/File_ccd28bb0-3eaa-4fed-b37d-98d758c1aa56",
+  "GalvezLopez2011": "Galvez-Lopez E, Maes LD, Abourachid A (2011) The search for stability on narrow supports: an experimental study in cats and dogs. Zoology 114:224-232",
+  "Verdugo2013": "Verdugo MR et al. (2013) Kinetic and temporospatial parameters in male and female cats walking over a pressure sensing walkway. BMC Vet Res 9:129. PMC3701551",
+  "SchnablFeichter2018": "Schnabl-Feichter E et al. (2018) Comparison of ground reaction force measurements in a population of Domestic Shorthair and Maine Coon cats. PLoS One 13:e0208085",
+  "Maas2010": "Maas H et al. (2010) feline medial gastrocnemius length and EMG during overground walking, Exp Brain Res. PMC2712217",
+  "TreadmillPressure2025": "Pressure-sensitive treadmill gait analysis in healthy cats, Front Vet Sci 2025 (10.3389/fvets.2025.1707477) and Mille MA et al. 2026 Front Vet Sci 13:1816089",
+  "Zubair2016": "Zubair HN, Beloozerova IN, Sun H, Marlinski V (2016) Head movement during walking in the cat. Neuroscience 332:101. PMC4986613",
+  "AfeltKasicki1975": "Afelt Z, Kasicki S (1975) Limb coordinations during locomotion in cats and dogs. Acta Neurobiol Exp 35:369-378",
+  "BlaszczykLoeb1993": "Blaszczyk J, Loeb GE (1993) Why cats pace on the treadmill. Physiol Behav 53:501-507",
+  "Miller1975": "Miller S, van der Burg J, van der Meche F (1975) Coordination of movements of the hindlimbs and forelimbs in different forms of locomotion in normal and decerebrate cats. Brain Res 91:217-237",
+  "vanderMeche1976": "van der Meche FGA (1976) Locomotion in the cat: a behavioural and neurophysiological study of interlimb coordination. PhD thesis, Erasmus University Rotterdam. https://repub.eur.nl/pub/26836/",
+  "Smith1993": "Smith JL, Chung SH, Zernicke RF (1993) Gait-related motor patterns and hindlimb kinetics for the cat trot and gallop. Exp Brain Res 94:308-322",
+  "Wisleder1990": "Wisleder D, Zernicke RF, Smith JL (1990) Speed-related changes in hindlimb intersegmental dynamics during the swing phase of cat locomotion. Exp Brain Res 79:651-660",
+  "Wetzel1977": "Wetzel MC et al. (1977) Kinematics of treadmill galloping by cats. Behav Biol 21 (phase values via secondary summary)",
+  "Trank1996": "Trank TV, Chen C, Smith JL (1996) Forms of forward quadrupedal locomotion. I. A comparison of posture, hindlimb kinematics, and motor patterns for normal and crouched walking. J Neurophysiol 76:2316-2326",
+  "KuhtzBuschbeck1994": "Kuhtz-Buschbeck JP et al. (1994) X-ray study of the cat hindlimb during treadmill locomotion. Eur J Neurosci 6:1187-1198",
+  "Harnie2022": "Harnie J et al. (2022) State- and condition-dependent modulation of the hindlimb locomotor pattern in intact and spinal cats across speeds. Front Syst Neurosci 16:814028. PMC8863752",
+  "Frigon2017ladder": "Frigon-lab ladder treadmill study (2017), J Neurosci methods paper. PMC6596526",
+  "Goslow1973": "Goslow GE, Reinking RM, Stuart DG (1973) The cat step cycle: hind limb joint angles and muscle lengths during unrestrained locomotion. J Morphol 141:1-41",
+  "Lascelles2007": "Lascelles BDX et al. (2007) Kinetic evaluation of normal walking and jumping in cats, using a pressure-sensitive walkway. Vet Rec 160:512-516",
+  "Corbee2014": "Corbee RJ et al. (2014) Forelimb and hindlimb ground reaction forces of walking cats: assessment and comparison with walking dogs. Vet J 202:116-127",
+  "Zomlefer1984": "Zomlefer MR et al. (1984) Electromyographic study of lumbar back muscles during locomotion in acute high decerebrate and in low spinal cats. Brain Res 290:249-260",
+  "Prilutsky1996": "Prilutsky BI, Herzog W, Allinger TL (1996) Mechanical power and work of cat soleus, gastrocnemius and plantaris muscles during locomotion. J Exp Biol 199:801; and Prilutsky BI, Herzog W, Leonard T (1996) Transfer of mechanical energy between ankle and knee joints by gastrocnemius and plantaris. J Biomech 29:391-403",
+  "Kaya2003": "Kaya M, Leonard T, Herzog W (2003) Coordination of medial gastrocnemius and soleus forces during cat locomotion. J Exp Biol 206:3645-3655",
+  "HarrisSteudel2002": "Harris MA, Steudel K (2002) The relationship between maximum jumping performance and hind limb morphology/physiology in domestic cats. J Exp Biol 205:3877-3889 (raw data: ISIwithR CatJumping.txt)",
+  "Zajac1981": "Zajac FE, Zomlefer MR, Levine WS (1981) Hindlimb muscular activity, kinetics and kinematics of cats jumping to their maximum achievable heights. J Exp Biol 91:73-86",
+  "Zajac1993": "Zajac FE (1993) Muscle coordination of movement: a perspective. J Biomech 26 Suppl 1:109-124",
+  "Wu2019": "Wu X, Pei B, Pei Y et al. (2019) Contributions of limb joints to energy absorption during landing in cats. Appl Bionics Biomech 2019:3815612. PMC6721424",
+  "Wang2019": "Wang M, Song Y, Valentin S, Baker JS, Gu Y (2019) Kinetic analysis of felines landing from different heights. PeerJ 7:e8007. PMC6857581",
+  "Zhang2014": "Zhang Z, Yang J, Yu H (2014) Effect of flexible back on energy absorption during landing in cats. J Bionic Eng 11:506-516",
+  "Prochazka1977": "Prochazka A, Schofield P, Westerman RA, Ziccone SP (1977) Reflexes in cat ankle muscles after landing from falls. J Physiol 272:705-719",
+  "McKinley1983": "McKinley PA, Smith JL, Gregor RJ (1983) Responses of elbow extensors to landing forces during jump downs in cats. Exp Brain Res 49:218-228",
+  "KaneScher1969": "Kane TR, Scher MP (1969) A dynamical explanation of the falling cat phenomenon. Int J Solids Struct 5:663-670",
+  "Jusufi2011": "Jusufi A, Zeng Y, Full RJ, Dudley R (2011) Aerial righting reflexes in flightless animals. Integr Comp Biol 51:937",
+  "Higurashi2026": "Higurashi Y et al. (2025/2026) torsional flexibility of the cat thoracic spine and falling-cat righting, Anat Rec doi:10.1002/ar.70165 (timings via press coverage)",
+  "WhitneyMehlhaff1987": "Whitney WO, Mehlhaff CJ (1987) High-rise syndrome in cats. JAVMA 191:1399-1403",
+  "Vnuk2004": "Vnuk D et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312",
+  "Rivers2014": "Rivers TJ et al. (2014) Gaze shifts and fixations dominate gaze behavior of walking cats. Neuroscience 275:477. PMC4169884",
+  "Ruhland2013": "Ruhland JL, Yin TCT, Tollin DJ (2013) Gaze shifts to auditory and visual stimuli in cats. JARO 14:731. PMC3767881",
+  "Walker1998": "Walker C, Vierck CJ, Ritz LA (1998) Balance in the cat: role of the tail and effects of sacrocaudal transection. Behav Brain Res 91:41-47",
+  "Wada1994": "Wada N et al. (1994) Anatomical structure and action of the tail muscles in the cat. J Vet Med Sci 56:1107",
+  "Patel2016": "Patel A et al. (2016) Quasi-steady state aerodynamics of the cheetah tail. Biol Open 5:1072. PMC5004610",
+  "UsherwoodWilson2005": "Usherwood JR, Wilson AM (2005) No force limit on greyhound sprint speed. Nature 438:753",
+  "WilsonJW2013": "Wilson JW et al. (2013) Cheetahs, Acinonyx jubatus, balance turn capacity with pace when chasing prey. Biol Lett 9:20130620",
+  "CafazzoNatoli2009": "Cafazzo S, Natoli E (2009) The social function of tail up in the domestic cat. Behav Processes 80:60-66",
+  "physics": "Newtonian mechanics (projectile, centripetal lean tan(theta)=v^2/(r g), free fall)"
+ },
+ "body": {
+  "mass_kg": {
+   "value": 4.0,
+   "range": [
+    3.0,
+    5.5
+   ],
+   "conf": "M",
+   "src": [
+    "HarrisSteudel2002",
+    "Poradowski2024"
+   ]
+  },
+  "withers_height_m": {
+   "value": 0.26,
+   "range": [
+    0.234,
+    0.285
+   ],
+   "conf": "M",
+   "src": [
+    "Poradowski2024"
+   ],
+   "note": "top of scapula; F 0.247, M 0.271"
+  },
+  "shoulder_joint_height_m": {
+   "value": 0.18,
+   "range": [
+    0.17,
+    0.2
+   ],
+   "conf": "D",
+   "src": [
+    "DayJayne2007"
+   ],
+   "note": "74% of forelimb length at midstance walking"
+  },
+  "hip_joint_height_m": {
+   "value": 0.24,
+   "range": [
+    0.22,
+    0.25
+   ],
+   "conf": "D",
+   "src": [
+    "DayJayne2007",
+    "Maas2010"
+   ],
+   "note": "75% of hindlimb length at footfall; Maas: 0.222 at contact, 0.215 min"
+  },
+  "shoulder_to_hip_joint_m": {
+   "value": 0.32,
+   "range": [
+    0.26,
+    0.44
+   ],
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ],
+   "note": "distance between shoulder and hip joints during walking (range across all felids sampled; domestic 0.31-0.33)"
+  },
+  "fore_to_hind_paw_stance_m": {
+   "value": 0.27,
+   "range": [
+    0.25,
+    0.3
+   ],
+   "conf": "M",
+   "src": [
+    "MacphersonYe1998",
+    "TingMacpherson2004"
+   ]
+  },
+  "paw_track_width_stance_m": {
+   "fore": {
+    "value": 0.08,
+    "conf": "M",
+    "src": [
+     "Deliagina2006"
+    ]
+   },
+   "hind": {
+    "value": 0.15,
+    "conf": "M",
+    "src": [
+     "Deliagina2006"
+    ],
+    "note": "standing on force plates; walking track is much narrower, see gaits.walk.step_width_m"
+   }
+  },
+  "head_body_length_m": {
+   "value": 0.46,
+   "range": [
+    0.43,
+    0.56
+   ],
+   "conf": "E",
+   "src": [
+    "MadrigalValverde2025"
+   ],
+   "note": "snout to tail base; 0.558+-0.015 measured stretched in recumbency on 4.5 kg toms; 0.46 is the common standing reference"
+  },
+  "tail_length_m": {
+   "value": 0.28,
+   "range": [
+    0.25,
+    0.3
+   ],
+   "conf": "E",
+   "src": [
+    "MadrigalValverde2025"
+   ],
+   "note": "Cd1-Cd15 measured 0.274+-0.046; full tail est 0.25-0.30, ~0.55-0.65 x head-body"
+  },
+  "skull_length_m": {
+   "value": 0.0894,
+   "range": [
+    0.0849,
+    0.0939
+   ],
+   "conf": "M",
+   "src": [
+    "Ramos2021"
+   ],
+   "note": "CT, n=37; width 0.0428"
+  },
+  "head_length_live_m": {
+   "value": 0.126,
+   "range": [
+    0.11,
+    0.15
+   ],
+   "conf": "M",
+   "src": [
+    "MadrigalValverde2025"
+   ],
+   "note": "snout tip to C1 incl. soft tissue"
+  },
+  "fore_hind_load_split": {
+   "value": [
+    0.58,
+    0.42
+   ],
+   "conf": "D",
+   "src": [
+    "Lascelles2007",
+    "Verdugo2013",
+    "SchnablFeichter2018"
+   ],
+   "note": "by peak vertical force / impulse while walking"
+  }
+ },
+ "vertebrae": {
+  "formula": {
+   "cervical": 7,
+   "thoracic": 13,
+   "lumbar": 7,
+   "sacral": 3,
+   "caudal": [
+    20,
+    24
+   ],
+   "conf": "M",
+   "src": [
+    "Pollard2015",
+    "MacphersonYe1998"
+   ],
+   "note": "1 of 7 cats in Macpherson had 6 lumbar; anticlinal vertebra T10-T11"
+  },
+  "region_length_m": {
+   "cervical": {
+    "value": 0.08,
+    "range": [
+     0.07,
+     0.09
+    ],
+    "conf": "E",
+    "src": [
+     "Shkorbatova2019"
+    ]
+   },
+   "thoracic": {
+    "value": 0.154,
+    "range": [
+     0.141,
+     0.167
+    ],
+    "conf": "M",
+    "src": [
+     "Higurashi2026"
+    ],
+    "note": "cadaver"
+   },
+   "lumbar": {
+    "value": 0.132,
+    "range": [
+     0.116,
+     0.148
+    ],
+    "conf": "M",
+    "src": [
+     "Higurashi2026",
+     "Shkorbatova2019"
+    ],
+    "note": "longest bodies at L5-L6"
+   },
+   "sacrum": {
+    "value": 0.03,
+    "range": [
+     0.025,
+     0.037
+    ],
+    "conf": "E",
+    "src": []
+   },
+   "tail": {
+    "value": 0.28,
+    "range": [
+     0.25,
+     0.3
+    ],
+    "conf": "E",
+    "src": [
+     "MadrigalValverde2025"
+    ]
+   }
+  },
+  "stance_curvature_deg_per_joint": {
+   "L7_S1": {
+    "value": -7,
+    "conf": "M",
+    "src": [
+     "MacphersonYe1998"
+    ],
+    "note": "negative = ventroflexion"
+   },
+   "L4_L7": {
+    "value": 3,
+    "range": [
+     0,
+     6
+    ],
+    "conf": "E",
+    "src": [
+     "MacphersonYe1998"
+    ],
+    "note": "mild dorsiflexion near the limit"
+   },
+   "T10_T13": {
+    "value": -12,
+    "range": [
+     -17,
+     -8
+    ],
+    "conf": "M",
+    "src": [
+     "MacphersonYe1998"
+    ],
+    "note": "peak -17 at T12-T13, at max ventroflexion"
+   },
+   "T9_C6": {
+    "value": 8,
+    "conf": "M",
+    "src": [
+     "MacphersonYe1998"
+    ],
+    "note": "~8 deg dorsiflexion per joint, peak at cervicothoracic junction"
+   },
+   "cervical_column_orientation": "near vertical in stance (Vidal 1986 via MacphersonYe1998, Graf1995); the visible neck slope comes from soft tissue"
+  }
+ },
+ "bones": [
+  {
+   "name": "skull",
+   "parent": "neck",
+   "catsim_from": "head",
+   "catsim_to": "nose",
+   "length_m": 0.089,
+   "range_m": [
+    0.085,
+    0.094
+   ],
+   "ratio_to_shoulder_hip": 0.278,
+   "conf": "M",
+   "src": [
+    "Ramos2021"
+   ],
+   "note": "condylobasal length; catsim head joint is not at the occipital condyle"
+  },
+  {
+   "name": "cervical_spine",
+   "parent": "thorax",
+   "catsim_from": "neck_1",
+   "catsim_to": "head",
+   "length_m": 0.08,
+   "range_m": [
+    0.07,
+    0.09
+   ],
+   "ratio_to_shoulder_hip": 0.25,
+   "conf": "E",
+   "src": [],
+   "note": "C1-C7 along the curve; column held near vertical in stance"
+  },
+  {
+   "name": "thoracic_spine",
+   "parent": "lumbar_spine",
+   "catsim_from": "chest",
+   "catsim_to": "neck_1",
+   "length_m": 0.154,
+   "range_m": [
+    0.141,
+    0.167
+   ],
+   "ratio_to_shoulder_hip": 0.481,
+   "conf": "M",
+   "src": [
+    "Higurashi2026"
+   ],
+   "note": "T1-T13; catsim splits thorax/lumbar differently, compare totals"
+  },
+  {
+   "name": "lumbar_spine",
+   "parent": "pelvis",
+   "catsim_from": "spine_1",
+   "catsim_to": "chest",
+   "length_m": 0.132,
+   "range_m": [
+    0.116,
+    0.148
+   ],
+   "ratio_to_shoulder_hip": 0.413,
+   "conf": "M",
+   "src": [
+    "Higurashi2026",
+    "Shkorbatova2019"
+   ]
+  },
+  {
+   "name": "pelvis",
+   "parent": null,
+   "catsim_from": "pelvis",
+   "catsim_to": null,
+   "length_m": 0.085,
+   "range_m": [
+    0.074,
+    0.096
+   ],
+   "ratio_to_shoulder_hip": 0.266,
+   "conf": "E",
+   "src": [],
+   "note": "os coxae greatest length; ilium inclined ~30-40 deg to the spine (E)"
+  },
+  {
+   "name": "clavicle",
+   "parent": "free",
+   "catsim_from": null,
+   "catsim_to": null,
+   "length_m": 0.023,
+   "range_m": [
+    0.016,
+    0.025
+   ],
+   "ratio_to_shoulder_hip": 0.072,
+   "conf": "M",
+   "src": [
+    "deSouza2020"
+   ],
+   "note": "free-floating in the cleidobrachialis intersection, no bony joints; values are similar-sized Leopardus spp."
+  },
+  {
+   "name": "scapula",
+   "parent": "thorax",
+   "catsim_from": "scapula_l",
+   "catsim_to": "humerus_l",
+   "length_m": 0.071,
+   "range_m": [
+    0.058,
+    0.074
+   ],
+   "ratio_to_shoulder_hip": 0.222,
+   "conf": "M",
+   "src": [
+    "Rahmati2024"
+   ],
+   "stance_segment_angle_from_vertical_deg": -20,
+   "note": "dorsal border to glenoid 7.13+-0.25 dissected; 5.77 motion-capture segment; spine tilted ~20 deg back from vertical, i.e. glenoid in front of top"
+  },
+  {
+   "name": "humerus",
+   "parent": "scapula",
+   "catsim_from": "humerus_l",
+   "catsim_to": "radius_l",
+   "length_m": 0.095,
+   "range_m": [
+    0.088,
+    0.104
+   ],
+   "ratio_to_shoulder_hip": 0.297,
+   "conf": "M",
+   "src": [
+    "Poradowski2024",
+    "Rahmati2024",
+    "DayJayne2007"
+   ],
+   "stance_segment_angle_from_vertical_deg": -45,
+   "note": "GL 10.06+-0.70; joint-centre 8.8 (DayJayne); rig 9.5"
+  },
+  {
+   "name": "radius_ulna",
+   "parent": "humerus",
+   "catsim_from": "radius_l",
+   "catsim_to": "front_paw_l",
+   "length_m": 0.092,
+   "range_m": [
+    0.082,
+    0.101
+   ],
+   "ratio_to_shoulder_hip": 0.287,
+   "conf": "M",
+   "src": [
+    "Rahmati2024",
+    "Poradowski2024"
+   ],
+   "stance_segment_angle_from_vertical_deg": 8,
+   "note": "functional forearm 9.17+-0.22; radius GL 9.74, ulna GL 11.43 incl. olecranon"
+  },
+  {
+   "name": "carpus_metacarpus",
+   "parent": "radius_ulna",
+   "catsim_from": "front_paw_l",
+   "catsim_to": "front_toes_l",
+   "length_m": 0.033,
+   "range_m": [
+    0.031,
+    0.035
+   ],
+   "ratio_to_shoulder_hip": 0.103,
+   "conf": "M",
+   "src": [
+    "Rahmati2024"
+   ],
+   "stance_segment_angle_from_vertical_deg": 11,
+   "note": "carpus + metacarpal III; metacarpal III alone ~2.2-2.6 (E)"
+  },
+  {
+   "name": "fore_digits",
+   "parent": "carpus_metacarpus",
+   "catsim_from": null,
+   "catsim_to": null,
+   "length_m": 0.034,
+   "range_m": [
+    0.03,
+    0.036
+   ],
+   "ratio_to_shoulder_hip": 0.106,
+   "conf": "D",
+   "src": [
+    "DayJayne2007"
+   ],
+   "stance_segment_angle_from_vertical_deg": 84,
+   "note": "MCP to toe tip, 14.1% of forelimb; P1 1.2-1.5, P2 0.8-1.0, P3 0.8-1.0 cm (E); digits lie near-flat, MCP 107 deg at midstance"
+  },
+  {
+   "name": "femur",
+   "parent": "pelvis",
+   "catsim_from": "femur_l",
+   "catsim_to": "tibia_l",
+   "length_m": 0.1,
+   "range_m": [
+    0.093,
+    0.115
+   ],
+   "ratio_to_shoulder_hip": 0.312,
+   "conf": "M",
+   "src": [
+    "Poradowski2024",
+    "Prilutsky2022",
+    "DayJayne2007"
+   ],
+   "stance_segment_angle_from_vertical_deg": 13,
+   "note": "GL 10.81+-0.83; thigh segment 9.66+-0.27 (3.3 kg); rig 10.0"
+  },
+  {
+   "name": "tibia_fibula",
+   "parent": "femur",
+   "catsim_from": "tibia_l",
+   "catsim_to": "tarsus_l",
+   "length_m": 0.108,
+   "range_m": [
+    0.099,
+    0.114
+   ],
+   "ratio_to_shoulder_hip": 0.337,
+   "conf": "M",
+   "src": [
+    "Poradowski2024",
+    "Prilutsky2022"
+   ],
+   "stance_segment_angle_from_vertical_deg": -51,
+   "note": "tibia GL 11.38+-0.65; shank 10.55+-0.79; fibula ~0.5 cm shorter (E)"
+  },
+  {
+   "name": "tarsus_metatarsus",
+   "parent": "tibia_fibula",
+   "catsim_from": "tarsus_l",
+   "catsim_to": "hind_paw_l",
+   "length_m": 0.067,
+   "range_m": [
+    0.06,
+    0.073
+   ],
+   "ratio_to_shoulder_hip": 0.209,
+   "conf": "M",
+   "src": [
+    "Prilutsky2022",
+    "DayJayne2007"
+   ],
+   "stance_segment_angle_from_vertical_deg": 13,
+   "note": "ankle to MTP 6.65+-0.66; calcaneus GL 2.87+-0.19, tuber lever 1.5-1.9 (E); metatarsal III ~3.5-4.2 (E)"
+  },
+  {
+   "name": "hind_digits",
+   "parent": "tarsus_metatarsus",
+   "catsim_from": "hind_paw_l",
+   "catsim_to": "hind_toes_l",
+   "length_m": 0.031,
+   "range_m": [
+    0.029,
+    0.035
+   ],
+   "ratio_to_shoulder_hip": 0.097,
+   "conf": "M",
+   "src": [
+    "Prilutsky2022"
+   ],
+   "stance_segment_angle_from_vertical_deg": 70,
+   "note": "MTP to toe tip 3.14+-0.26; MTP 112 deg at midstance"
+  },
+  {
+   "name": "tail",
+   "parent": "pelvis",
+   "catsim_from": "tail_1",
+   "catsim_to": "tail_tip",
+   "length_m": 0.28,
+   "range_m": [
+    0.25,
+    0.3
+   ],
+   "ratio_to_shoulder_hip": 0.875,
+   "conf": "E",
+   "src": [
+    "MadrigalValverde2025"
+   ],
+   "note": "20-24 caudal vertebrae, longest mid-proximal, tapering"
+  }
+ ],
+ "ratios": {
+  "brachial_index_radius_over_humerus": {
+   "value": 0.95,
+   "range": [
+    0.92,
+    0.97
+   ],
+   "conf": "M",
+   "src": [
+    "Poradowski2024",
+    "Rahmati2024",
+    "DayJayne2007"
+   ]
+  },
+  "crural_index_tibia_over_femur": {
+   "value": 1.06,
+   "range": [
+    1.03,
+    1.09
+   ],
+   "conf": "M",
+   "src": [
+    "Poradowski2024",
+    "Prilutsky2022"
+   ],
+   "note": "DayJayne joint-centre video gives 0.93 (underestimates)"
+  },
+  "metatarsus_over_femur": {
+   "value": 0.67,
+   "range": [
+    0.64,
+    0.69
+   ],
+   "conf": "M",
+   "src": [
+    "Prilutsky2022",
+    "DayJayne2007"
+   ]
+  },
+  "hindlimb_over_forelimb_excl_girdles": {
+   "value": 1.38,
+   "range": [
+    1.36,
+    1.4
+   ],
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ],
+   "note": "humerus..toe vs femur..toe"
+  },
+  "forelimb_incl_scapula_over_hindlimb": {
+   "value": 1.0,
+   "range": [
+    0.95,
+    1.05
+   ],
+   "conf": "D",
+   "src": [
+    "Rahmati2024",
+    "Poradowski2024",
+    "Fischer2002"
+   ],
+   "note": "with the scapula the limbs are equal and the scapular pivot sits level with the hip"
+  },
+  "forelimb_length_m": {
+   "value": 0.24,
+   "range": [
+    0.23,
+    0.25
+   ],
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ],
+   "note": "humerus to toe tip"
+  },
+  "hindlimb_length_m": {
+   "value": 0.33,
+   "range": [
+    0.32,
+    0.34
+   ],
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ],
+   "note": "femur to toe tip"
+  },
+  "segment_fraction_forelimb": {
+   "humerus": 0.368,
+   "radius": 0.342,
+   "metacarpus": 0.146,
+   "digits": 0.141,
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  "segment_fraction_hindlimb": {
+   "femur": 0.347,
+   "tibia": 0.324,
+   "metatarsus": 0.221,
+   "digits": 0.105,
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  "scapula_above_spinous_tips_fraction": {
+   "value": 0.23,
+   "range": [
+    0.11,
+    0.38
+   ],
+   "conf": "M",
+   "src": [
+    "MacphersonYe1998"
+   ]
+  }
+ },
+ "rest_pose": {
+  "definition": "included joint angle, 180 = straight; carpus >180 = dorsiflexed (hyperextended). Walking midstance values are the reference standing pose.",
+  "joints_deg": {
+   "scapula_spine_from_vertical": {
+    "value": 20,
+    "range": [
+     15,
+     25
+    ],
+    "conf": "M",
+    "src": [
+     "MacphersonYe1998"
+    ],
+    "note": "top behind glenoid; ~70 deg to horizontal"
+   },
+   "shoulder": {
+    "value": 105,
+    "range": [
+     95,
+     120
+    ],
+    "conf": "E",
+    "src": [
+     "Rahmati2024"
+    ],
+    "note": "scapula-humerus, midstance; walking range 87-124"
+   },
+   "elbow": {
+    "value": 127,
+    "range": [
+     123,
+     131
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007"
+    ],
+    "note": "midstance; 129 at footfall"
+   },
+   "carpus": {
+    "value": 176,
+    "range": [
+     170,
+     184
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007"
+    ],
+    "note": "midstance; 184 at footfall; loaded carpus reaches 190-198"
+   },
+   "mcp": {
+    "value": 107,
+    "range": [
+     103,
+     111
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007"
+    ]
+   },
+   "hip": {
+    "value": 100,
+    "range": [
+     95,
+     110
+    ],
+    "conf": "E",
+    "src": [
+     "DayJayne2007"
+    ],
+    "note": "femur to pelvic line; derived from femur 13 deg forward of vertical and ilium tilt"
+   },
+   "stifle": {
+    "value": 115,
+    "range": [
+     109,
+     121
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007",
+     "TingMacpherson2004"
+    ],
+    "note": "midstance 115; 130 at footfall; preserved reference posture ~100"
+   },
+   "hock": {
+    "value": 114,
+    "range": [
+     108,
+     120
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007"
+    ],
+    "note": "118 at footfall"
+   },
+   "mtp": {
+    "value": 112,
+    "range": [
+     108,
+     116
+    ],
+    "conf": "M",
+    "src": [
+     "DayJayne2007"
+    ]
+   },
+   "neck_atlanto_occipital": "head carried 10-30 deg nose-down while walking (Zubair2016); horizontal semicircular canal within 5-15 deg of horizontal (Graf1995)"
+  },
+  "segment_angles_from_vertical_deg": {
+   "definition": "+ = distal end in front of proximal end",
+   "footfall": {
+    "humerus": -7,
+    "radius": 42,
+    "metacarpus": 38,
+    "femur": 33,
+    "tibia": -15,
+    "metatarsus": 46
+   },
+   "midstance": {
+    "humerus": -45,
+    "radius": 8,
+    "metacarpus": 11,
+    "femur": 13,
+    "tibia": -51,
+    "metatarsus": 13
+   },
+   "conf": "M",
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  "derived_heights_m": {
+   "conf": "D",
+   "note": "rig lengths at midstance segment angles, plus ~0.005 m digit/pad height",
+   "shoulder_joint": 0.196,
+   "elbow": 0.129,
+   "carpus": 0.037,
+   "withers_scapula_top": 0.262,
+   "hip_joint": 0.236,
+   "stifle": 0.138,
+   "hock": 0.07
+  }
+ },
+ "joint_rom": {
+  "definition": "passive goniometry, included angle, 180 straight; healthy adult cats (n=20) awake ~= sedated",
+  "shoulder": {
+   "flexion_deg": 32,
+   "extension_deg": 165,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ],
+   "sd": 3
+  },
+  "elbow": {
+   "flexion_deg": 22,
+   "extension_deg": 163,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ],
+   "sd": 4
+  },
+  "carpus": {
+   "flexion_deg": 22,
+   "extension_deg": 198,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ]
+  },
+  "hip": {
+   "flexion_deg": 33,
+   "extension_deg": 164,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ],
+   "sd": 3
+  },
+  "stifle": {
+   "flexion_deg": 24,
+   "extension_deg": 164,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ],
+   "sd": 4
+  },
+  "tarsus": {
+   "flexion_deg": 21,
+   "extension_deg": 168,
+   "conf": "M",
+   "src": [
+    "Jaeger2007"
+   ],
+   "sd": 4
+  },
+  "mtp": {
+   "flexion_deg": 100,
+   "extension_deg": 270,
+   "conf": "E",
+   "src": [
+    "KuhtzBuschbeck1994"
+   ],
+   "note": "dorsal angle reaches ~270 at end of stance (toes bent up 90 deg)"
+  },
+  "scapula": {
+   "sagittal_rotation_deg": [
+    25,
+    35
+   ],
+   "vertical_travel_m": [
+    0.01,
+    0.02
+   ],
+   "conf": "E",
+   "src": [
+    "BoczekFuncke1996",
+    "English1978"
+   ],
+   "note": "fulcrum near vertebral border; highest at midstance, lowest at midswing; yields (drops) relative to trunk after paw contact; centre moves forward in swing, back in stance"
+  },
+  "spine": {
+   "lateral_flexion_per_joint_deg_max": 5,
+   "torsion_total_deg": 180,
+   "torsion_region": "T4-T11",
+   "sagittal_per_joint_deg": [
+    10,
+    20
+   ],
+   "max_sagittal_at": "C7-T3",
+   "min_sagittal_at": "L6-L7",
+   "peak_ventroflexion": [
+    "T11-L4",
+    "C2-C5"
+   ],
+   "peak_dorsiflexion": "C6-T7",
+   "conf": "M",
+   "src": [
+    "MacphersonYe1998"
+   ],
+   "note": "per-joint sagittal values E (figures only); torsion and lateral limit M"
+  },
+  "neck": {
+   "atlanto_occipital_total_deg": [
+    90,
+    105
+   ],
+   "cervicothoracic_total_deg": [
+    6,
+    80
+   ],
+   "conf": "M",
+   "src": [
+    "Graf1995"
+   ],
+   "note": "head raise/lower happens mainly at the atlanto-occipital and cervicothoracic junctions"
+  },
+  "tail": {
+   "per_proximal_joint_deg": [
+    15,
+    25
+   ],
+   "conf": "E",
+   "src": [
+    "Wada1994"
+   ]
+  },
+  "end_point_landmarks": [
+   "carpal flexion: pads touch forearm",
+   "elbow flexion: carpus touches shoulder",
+   "stifle flexion: tuber calcanei touches ischial tuber",
+   "hip extension: femur almost parallel to spine",
+   "thoracolumbar flexion: knees reach elbows"
+  ]
+ },
+ "gaits": {
+  "conventions": {
+   "phase": "touchdown time as a fraction of stride, LH = 0; legs LH, LF, RH, RF",
+   "duty": "stance time / stride time"
+  },
+  "walk": {
+   "sequence": "lateral (LH, LF, RH, RF)",
+   "conf": "M",
+   "src": [
+    "GalvezLopez2011",
+    "Halbertsma1983",
+    "Verdugo2013"
+   ],
+   "speed_mps": {
+    "range": [
+     0.2,
+     1.1
+    ],
+    "typical": 0.6,
+    "self_selected": [
+     0.5,
+     0.8
+    ]
+   },
+   "stride_length_m": {
+    "formula": "0.54 * v^0.41",
+    "alt_formula": "0.258 + 0.296*v (overground, 0.21-0.72 m/s)",
+    "at_0.6": 0.44,
+    "range_at_0.6": [
+     0.4,
+     0.49
+    ],
+    "src": [
+     "Halbertsma1983",
+     "GalvezLopez2011",
+     "Verdugo2013"
+    ]
+   },
+   "stride_frequency_hz": {
+    "formula": "1.85 * v^0.59",
+    "at_0.6": 1.37,
+    "range_at_0.6": [
+     1.2,
+     1.6
+    ]
+   },
+   "duty_factor": {
+    "hind_formula": "0.89 - 0.173*f",
+    "fore_formula": "0.943 - 0.172*f",
+    "hind_at_0.6": 0.65,
+    "fore_at_0.6": 0.71,
+    "range": [
+     0.55,
+     0.75
+    ],
+    "note": "forelimb duty is 0.03-0.06 above hind; overground slightly lower than treadmill"
+   },
+   "swing_s": {
+    "formula": "0.183 * v^-0.391 (fore, overground)",
+    "at_0.6": 0.22,
+    "range": [
+     0.2,
+     0.4
+    ],
+    "note": "swing shrinks far less than stance with speed"
+   },
+   "footfall_phase": {
+    "LH": 0.0,
+    "LF": 0.2,
+    "RH": 0.5,
+    "RF": 0.7,
+    "LF_range": [
+     0.17,
+     0.25
+    ],
+    "conf": "D"
+   },
+   "support_pattern": "3-2-3-2 at normal walk; 4-3-2-3 at slowest (amble-like)",
+   "step_width_m": {
+    "fore": [
+     0.032,
+     0.035
+    ],
+    "hind": [
+     0.025,
+     0.028
+    ],
+    "src": [
+     "TreadmillPressure2025"
+    ]
+   },
+   "register": {
+    "hind_ahead_of_fore_print_frac_stride": 0.068,
+    "sd": 0.073,
+    "note": "near-direct register with slight overstep (+2-3 cm) overground; hind lands behind fore print on narrow beams",
+    "src": [
+     "GalvezLopez2011"
+    ]
+   },
+   "paw_touchdown_ahead_of_hip_m": 0.1,
+   "paw_liftoff_behind_hip_m": 0.151,
+   "paw_hip_src": [
+    "Maas2010"
+   ],
+   "paw_clearance_m": {
+    "value": 0.02,
+    "range": [
+     0.01,
+     0.035
+    ],
+    "conf": "E",
+    "note": "hind toe; no direct measurement found"
+   },
+   "com_vertical_pp_m": {
+    "hindquarters": [
+     0.01,
+     0.02
+    ],
+    "shoulder": [
+     0.022,
+     0.029
+    ],
+    "cycles_per_stride": 2,
+    "src": [
+     "Halbertsma1983",
+     "Zubair2016"
+    ]
+   },
+   "com_lateral_pp_m": {
+    "value": [
+     0.005,
+     0.01
+    ],
+    "conf": "E"
+   },
+   "head": {
+    "vertical_pp_m": 0.015,
+    "lateral_pp_m": 0.01,
+    "pitch_pp_deg": 3,
+    "roll_pp_deg": [
+     1.5,
+     3
+    ],
+    "yaw": "negligible",
+    "carriage_nose_down_deg": [
+     10,
+     30
+    ],
+    "height_m": 0.23,
+    "phase": "vertical peak lags shoulder peak 20-90 deg of step cycle; nose up at end of fore swing",
+    "gaze_ahead_m": [
+     0.75,
+     0.8
+    ],
+    "src": [
+     "Zubair2016",
+     "Rivers2014"
+    ]
+   },
+   "spine": {
+    "sagittal_flex_pp_deg": [
+     0,
+     4
+    ],
+    "note": "small, unpatterned lumbar motion in walk and trot (M qualitative); epaxials fire twice per stride for stabilisation",
+    "src": [
+     "English1980",
+     "Zomlefer1984"
+    ]
+   },
+   "tail": {
+    "note": "held up/curved in relaxed walk, low in a purposeful walk; passive sway at stride frequency, amplitude not measured",
+    "conf": "E"
+   },
+   "grf_peak_bw": {
+    "fore": [
+     0.48,
+     0.58
+    ],
+    "hind": [
+     0.38,
+     0.43
+    ],
+    "fore_time_to_peak_pct_stance": 58,
+    "hind_time_to_peak_pct_stance": [
+     39,
+     48
+    ],
+    "src": [
+     "Lascelles2007",
+     "Verdugo2013",
+     "SchnablFeichter2018"
+    ]
+   },
+   "joint_curves": {
+    "definition": "included angle (180 straight); pct = % of that limb's stride from its own paw contact; hind stance ends ~62%, fore ~65% at 0.6 m/s",
+    "hip": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      100,
+      104,
+      109,
+      115,
+      121,
+      127,
+      133,
+      120,
+      103,
+      96,
+      100
+     ],
+     "conf": "E",
+     "src": [
+      "DayJayne2007",
+      "Frigon2017ladder",
+      "Halbertsma1983"
+     ],
+     "note": "excursion 38-54 deg measured; extension starts ~20 ms before contact"
+    },
+    "stifle": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      130,
+      119,
+      116,
+      118,
+      123,
+      129,
+      132,
+      98,
+      96,
+      115,
+      130
+     ],
+     "conf": "E",
+     "src": [
+      "DayJayne2007",
+      "Maas2010",
+      "Halbertsma1983"
+     ],
+     "note": "12 deg yield in early stance (M); 130/115 at contact/midstance (M); 128-133 at lift-off (M, trot)"
+    },
+    "hock": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      118,
+      110,
+      109,
+      114,
+      124,
+      135,
+      140,
+      100,
+      96,
+      110,
+      118
+     ],
+     "conf": "E",
+     "src": [
+      "DayJayne2007",
+      "Halbertsma1983",
+      "Frigon2017ladder"
+     ],
+     "note": "yields with stifle; excursion 31-48; flexes ~20 ms after knee at lift-off"
+    },
+    "mtp": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      140,
+      125,
+      112,
+      118,
+      150,
+      210,
+      260,
+      200,
+      160,
+      145,
+      140
+     ],
+     "conf": "E",
+     "src": [
+      "DayJayne2007",
+      "KuhtzBuschbeck1994"
+     ],
+     "note": "dorsal angle; 230->270 X-ray convention differs, shape is what matters"
+    },
+    "shoulder": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      122,
+      118,
+      114,
+      110,
+      106,
+      101,
+      96,
+      88,
+      95,
+      115,
+      122
+     ],
+     "conf": "E",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "min 86.8+-6.6 early-mid swing, max 124.3+-4.5 end swing (M)"
+    },
+    "elbow": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      112,
+      105,
+      106,
+      108,
+      110,
+      108,
+      100,
+      80,
+      90,
+      108,
+      112
+     ],
+     "conf": "E",
+     "src": [
+      "Rahmati2024",
+      "DayJayne2007"
+     ],
+     "note": "Rahmati convention: 78.5 min mid swing, 113.5 max end swing (M); DayJayne joint-centre convention reads ~127-129 in stance"
+    },
+    "carpus": {
+     "pct": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100
+     ],
+     "deg": [
+      184,
+      188,
+      186,
+      182,
+      180,
+      176,
+      160,
+      130,
+      140,
+      170,
+      184
+     ],
+     "conf": "E",
+     "src": [
+      "DayJayne2007",
+      "Rahmati2024",
+      "English1978"
+     ],
+     "note": "dorsiflexes under load, palmar-flexes (paw curls) rapidly at lift-off, ~50 deg curl early swing"
+    }
+   }
+  },
+  "crouched_walk_and_stalk": {
+   "conf": "M",
+   "src": [
+    "Trank1996",
+    "GalvezLopez2011"
+   ],
+   "lab_crouched_walk": {
+    "speed_mps": [
+     0.5,
+     0.6
+    ],
+    "hip_height_ratio": 0.7,
+    "cycle_s": 0.766,
+    "duty_factor": 0.7,
+    "stride_scale_vs_walk": 1.0,
+    "note": "same cycle time as normal walk; paw lands less far ahead of hip; trunk horizontal, head in line with back"
+   },
+   "joint_offsets": {
+    "stifle": -43,
+    "hock": -43,
+    "hip_at_contact": -10,
+    "conf": "M",
+    "src": [
+     "Trank1996"
+    ],
+    "note": "knee and ankle 41-45 deg more flexed through stance; hip/MTP start more flexed but extend to normal by lift-off"
+   },
+   "stalk": {
+    "speed_mps": [
+     0.05,
+     0.3
+    ],
+    "cycle_s": [
+     1.5,
+     3.0
+    ],
+    "duty_factor": [
+     0.8,
+     0.9
+    ],
+    "height_ratio": [
+     0.5,
+     0.7
+    ],
+    "conf": "E",
+    "note": "lateral sequence; freezes with a paw held mid-swing; head low, level and fixed on target; tail low with tip twitching; near-direct register"
+   }
+  },
+  "pace": {
+   "conf": "M",
+   "src": [
+    "BlaszczykLoeb1993",
+    "Miller1975",
+    "vanderMeche1976"
+   ],
+   "footfall_phase": {
+    "LH": 0.0,
+    "LF": 0.05,
+    "RH": 0.5,
+    "RF": 0.55
+   },
+   "speed_mps": [
+    0.5,
+    1.2
+   ],
+   "duty_factor": [
+    0.55,
+    0.65
+   ],
+   "note": "mostly on treadmills and below 1.0-1.4 m/s; rare overground. Optional variety only."
+  },
+  "trot": {
+   "conf": "M",
+   "src": [
+    "AfeltKasicki1975",
+    "Halbertsma1983",
+    "Wisleder1990"
+   ],
+   "speed_mps": {
+    "range": [
+     1.0,
+     2.2
+    ],
+    "typical": 1.5,
+    "walk_trot_transition": [
+     1.0,
+     1.1
+    ]
+   },
+   "stride_frequency_hz": [
+    2.2,
+    2.9
+   ],
+   "stride_length_m": {
+    "at_1.5": 0.64,
+    "at_2.0": 0.72,
+    "conf": "D"
+   },
+   "swing_s": {
+    "fore": [
+     0.2,
+     0.24
+    ],
+    "hind": [
+     0.18,
+     0.25
+    ]
+   },
+   "stance_s": [
+    0.13,
+    0.23
+   ],
+   "duty_factor": {
+    "range": [
+     0.35,
+     0.5
+    ],
+    "at_1.5": {
+     "hind": 0.49,
+     "fore": 0.54
+    }
+   },
+   "footfall_phase": {
+    "LH": 0.0,
+    "RF": 0.02,
+    "RH": 0.5,
+    "LF": 0.52,
+    "note": "diagonal pairs near-synchronous, fore of the pair can trail by 0-5%"
+   },
+   "support_pattern": "2-1-0-1 or 2-0-2-0 (short float at fast trot)",
+   "com_vertical_pp_m": [
+    0.01,
+    0.02
+   ],
+   "cycles_per_stride": 2,
+   "stifle_at_liftoff_deg": [
+    128,
+    133
+   ]
+  },
+  "half_bound": {
+   "conf": "M",
+   "src": [
+    "Wetzel1977",
+    "English1980",
+    "vanderMeche1976"
+   ],
+   "speed_mps": [
+    1.8,
+    3.5
+   ],
+   "footfall_phase": {
+    "LH": 0.0,
+    "RH": 0.0,
+    "LF": 0.5,
+    "RF": 0.75,
+    "hind_sep": [
+     0.0,
+     0.03
+    ],
+    "fore_sep": 0.25,
+    "lead_fore_first_range": [
+     0.45,
+     0.55
+    ],
+    "conf_phase": "D"
+   },
+   "duty_factor": [
+    0.25,
+    0.4
+   ],
+   "note": "used for acceleration from rest and short dashes; single epaxial burst per stride; lumbar spine flexes in the gathered phase and extends at hind push-off"
+  },
+  "gallop_rotary": {
+   "conf": "M",
+   "src": [
+    "vanderMeche1976",
+    "Wetzel1977",
+    "Halbertsma1983",
+    "AfeltKasicki1975",
+    "Smith1993"
+   ],
+   "speed_mps": {
+    "range": [
+     2.5,
+     6.0
+    ],
+    "trot_gallop_transition": [
+     1.8,
+     3.5
+    ],
+    "typical_transition": 2.5,
+    "top_unverified": 13
+   },
+   "cycle_s": [
+    0.25,
+    0.4
+   ],
+   "stride_frequency_hz": [
+    2.5,
+    4.0
+   ],
+   "halbertsma_cycle_s": 0.308,
+   "stride_length_m": {
+    "at_4": [
+     1.0,
+     1.4
+    ],
+    "conf": "D",
+    "note": "v * cycle"
+   },
+   "duty_factor": {
+    "range": [
+     0.2,
+     0.35
+    ],
+    "at_2.2": 0.3,
+    "stance_s_at_2.2": [
+     0.12,
+     0.14
+    ],
+    "swing_s": [
+     0.18,
+     0.3
+    ]
+   },
+   "footfall_phase": {
+    "LH": 0.0,
+    "RH": 0.11,
+    "RF": 0.5,
+    "LF": 0.75,
+    "hind_sep": 0.11,
+    "fore_sep": 0.25,
+    "note": "rotary: order goes round the body; lead fore on the side opposite the lead hind. Most common gallop in cats; transverse appears at lead changes"
+   },
+   "com_vertical_pp_m": 0.06,
+   "cycles_per_stride": 1,
+   "spine": {
+    "lumbar_sagittal_excursion_total_deg": [
+     20,
+     40
+    ],
+    "conf": "E",
+    "note": "substantial contribution to step length (English1980, M qualitative); single epaxial burst ~200 ms starting ~75 ms before vastus lateralis (M)"
+   },
+   "flexion_durations_ms": {
+    "scapula": 152,
+    "elbow": 109,
+    "hip": 110,
+    "knee": 71,
+    "src": [
+     "Halbertsma1983"
+    ]
+   },
+   "note_lead": "leading limb has longer flexion, shorter extension than trailing limb; leading forelimb lifts the rib cage so the trailing forelimb retracts further",
+   "respiration": "1:1 with stride"
+  },
+  "gallop_transverse": {
+   "conf": "M",
+   "src": [
+    "Wetzel1977",
+    "vanderMeche1976"
+   ],
+   "footfall_phase": {
+    "LH": 0.0,
+    "RH": 0.11,
+    "LF": 0.5,
+    "RF": 0.75
+   },
+   "note": "same timing as rotary, fore lead on same side as trailing hind (order LH, RH, LF, RF)"
+  }
+ },
+ "jump": {
+  "takeoff_velocity_mps": {
+   "value": 3.43,
+   "range": [
+    2.86,
+    4.11
+   ],
+   "conf": "M",
+   "src": [
+    "HarrisSteudel2002"
+   ],
+   "note": "max effort, 18 cats, SD 0.33; best cat 4.11"
+  },
+  "com_rise_m": {
+   "value": 0.61,
+   "range": [
+    0.42,
+    0.86
+   ],
+   "conf": "D",
+   "src": [
+    "HarrisSteudel2002",
+    "physics"
+   ],
+   "note": "v^2/2g"
+  },
+  "reachable_ledge_m": {
+   "value": 1.3,
+   "range": [
+    1.2,
+    1.5
+   ],
+   "conf": "E",
+   "src": [
+    "HarrisSteudel2002",
+    "physics"
+   ],
+   "note": "COM rise + stretched COM height + fore reach/hook-on"
+  },
+  "launch_duration_s": {
+   "value": 0.15,
+   "conf": "M",
+   "src": [
+    "Zajac1981"
+   ],
+   "note": "stereotyped launching phase; preparatory phase variable"
+  },
+  "mean_launch_accel_mps2": {
+   "value": 23,
+   "conf": "D",
+   "src": [
+    "Zajac1981",
+    "HarrisSteudel2002"
+   ]
+  },
+  "mean_hind_grf_bw": {
+   "value": 3.3,
+   "conf": "D",
+   "src": [
+    "Zajac1981"
+   ],
+   "note": "peak likely 5-6 BW (E)"
+  },
+  "mean_power_w_per_kg": {
+   "value": 50,
+   "conf": "D",
+   "src": [
+    "Zajac1981",
+    "HarrisSteudel2002"
+   ]
+  },
+  "extension_sequence": {
+   "order": [
+    "hip",
+    "knee",
+    "ankle"
+   ],
+   "note": "proximal extensors activated before distal; ankle finishes last; uniarticular extensors max after heel-off; hind limbs push together",
+   "conf": "M",
+   "src": [
+    "Zajac1981",
+    "Zajac1993"
+   ]
+  },
+  "joint_angles_deg": {
+   "crouch": {
+    "hip": 90,
+    "knee": 45,
+    "ankle": 80
+   },
+   "takeoff": {
+    "hip": 175,
+    "knee": 160,
+    "ankle": 150
+   },
+   "conf": "E",
+   "note": "secondary summary of Zomlefer/Zajac; ankle dips ~20 deg early in launch then extends"
+  },
+  "forelimbs": "leave the ground first in a vertical jump, trunk pitches nose-up; no measured forelimb push",
+  "crouch_prep_s": {
+   "value": 0.4,
+   "range": [
+    0.2,
+    1.5
+   ],
+   "conf": "E",
+   "src": [],
+   "note": "considered jump; near zero for a reflex hop"
+  },
+  "pre_jump": {
+   "head_bob": "lateral/vertical head bobs consistent with motion-parallax depth estimation (E, mouse data)",
+   "butt_wiggle_s": [
+    0.5,
+    2.0
+   ],
+   "butt_wiggle_note": "hind paws tread alternately, rump sways side to side; no controlled study (E)",
+   "gaze": "head leads eyes by 45-58 ms; head supplies ~78% of gaze shift (M, Ruhland2013)",
+   "conf": "E"
+  },
+  "takeoff_angle_deg": {
+   "high_ledge": [
+    70,
+    85
+   ],
+   "long_jump": [
+    30,
+    45
+   ],
+   "conf": "E",
+   "src": [
+    "physics"
+   ]
+  }
+ },
+ "landing": {
+  "contact_order": "forelimbs first at heights <= 1.8 m; at 2.0 m hind can land first",
+  "fore_to_hind_delay_ms": {
+   "by_height_m": {
+    "1.0": 60,
+    "1.2": 30,
+    "1.4": 28,
+    "1.6": 23,
+    "1.8": 17,
+    "2.0": -10
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ],
+   "low_drop_estimate_ms": [
+    40,
+    80
+   ]
+  },
+  "buffer_time_ms": {
+   "fore": 47,
+   "hind_by_height": {
+    "1.0": 34,
+    "1.6": 54,
+    "2.0": 59
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ]
+  },
+  "peak_vgrf_pct_bw_per_limb": {
+   "30cm": {
+    "fore": 76,
+    "hind": 61
+   },
+   "50cm": {
+    "fore": 100,
+    "hind": 83
+   },
+   "70cm": {
+    "fore": 112,
+    "hind": 101
+   },
+   "90cm": {
+    "fore": 138,
+    "hind": 119
+   },
+   "conf": "M",
+   "src": [
+    "Wang2019"
+   ]
+  },
+  "joint_excursion_deg": {
+   "1.0m": {
+    "elbow": 68,
+    "wrist": 50,
+    "knee": 37,
+    "ankle": 31
+   },
+   "1.6m": {
+    "elbow": 89,
+    "wrist": 30,
+    "knee": 74,
+    "ankle": 43
+   },
+   "2.0m": {
+    "elbow": 98,
+    "wrist": 46,
+    "knee": 120,
+    "ankle": 71
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ]
+  },
+  "energy_absorption": {
+   "elbow_j_per_kg": [
+    7.8,
+    11.4
+   ],
+   "wrist": [
+    1.7,
+    2.6
+   ],
+   "shoulder": [
+    0.8,
+    1.8
+   ],
+   "hip": [
+    0.6,
+    7.0
+   ],
+   "ankle": [
+    0.3,
+    4.7
+   ],
+   "knee": [
+    0.1,
+    1.9
+   ],
+   "hind_share_by_height": {
+    "1.0": 0.08,
+    "1.4": 0.21,
+    "1.6": 0.4,
+    "2.0": 0.47
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ]
+  },
+  "back": "back flexes and stores energy elastically during landing (Zhang2014, M qualitative)",
+  "pre_activation_ms": {
+   "value": -60,
+   "range": [
+    -100,
+    -50
+   ],
+   "conf": "E",
+   "src": [
+    "Prochazka1977"
+   ],
+   "note": "extensor EMG starts before contact; ankle stretch reflex 16-19 ms after contact (M)"
+  },
+  "fore_paw_to_ground_deg": {
+   "1.0m": 52,
+   "2.0m": 36
+  },
+  "hind_paw_to_ground_deg": {
+   "1.0m": 16,
+   "2.0m": 47
+  },
+  "style": "stick low-horizontal-speed landings; run out high-speed ones into the next stride; shoulder-rolls are not cat behaviour"
+ },
+ "righting": {
+  "sequence": [
+   "head rotates first (vestibular/visual)",
+   "front half rotates with forelimbs tucked, hind extended",
+   "rear half rotates with forelimbs extended, hind tucked",
+   "back arches, all limbs reach, forelimbs slightly ahead"
+  ],
+  "front_before_rear_ms": {
+   "value": 83,
+   "range": [
+    72,
+    94
+   ],
+   "conf": "M",
+   "src": [
+    "Higurashi2026"
+   ],
+   "note": "anterior trunk finishes rotating this long before posterior trunk"
+  },
+  "drop_to_land_from_1m_s": {
+   "value": 0.333,
+   "range": [
+    0.324,
+    0.342
+   ],
+   "conf": "M",
+   "src": [
+    "Higurashi2026"
+   ]
+  },
+  "righting_complete_s": {
+   "value": 0.25,
+   "range": [
+    0.2,
+    0.3
+   ],
+   "conf": "D",
+   "src": [
+    "Higurashi2026",
+    "physics"
+   ]
+  },
+  "min_height_m": {
+   "value": 0.3,
+   "range": [
+    0.3,
+    1.0
+   ],
+   "conf": "E",
+   "src": [],
+   "note": "commonly quoted; no accessible primary measurement"
+  },
+  "spine": "thoracic segment twists (ROM ~3x lumbar, low stiffness); lumbar stiff, follows",
+  "tail_required": false,
+  "tail_note": "tailless and tailed cats right equally (McDonald 1960, Fredrickson 1989)",
+  "terminal_posture": "after ~5+ storeys: limbs spread horizontally, body flattened; terminal velocity ~27 m/s (E)",
+  "src": [
+   "KaneScher1969",
+   "Jusufi2011",
+   "Higurashi2026",
+   "WhitneyMehlhaff1987",
+   "Vnuk2004"
+  ]
+ },
+ "turning": {
+  "lean_deg": {
+   "formula": "atan(v^2/(r g)) = atan(v*omega/g)",
+   "friction_limit_deg": 45,
+   "conf": "D",
+   "src": [
+    "physics"
+   ]
+  },
+  "speed_vs_turn": "fast animals slow before tight turns; total (fore-aft + lateral) force stays ~constant (cheetah, M); peak limb force rises >50% in bends (greyhound, M)",
+  "spine": "lateral flexion <5 deg per joint; most visible bend is torsion in T4-T11 plus scapular protraction on the outside; C-curve in tight pivots",
+  "head_lead": {
+   "head_before_eyes_ms": [
+    45,
+    58
+   ],
+   "head_before_trunk_s": [
+    0.05,
+    0.2
+   ],
+   "conf": "E",
+   "note": "head-before-eyes M (Ruhland2013); head-before-trunk is transferred from human/footage"
+  },
+  "tail": "counter-swings to the outside of turns and in roll; cheetah tail flicks ~17 rad/s (Patel2016)",
+  "src": [
+   "physics",
+   "WilsonJW2013",
+   "UsherwoodWilson2005",
+   "Ruhland2013",
+   "MacphersonYe1998",
+   "Patel2016"
+  ]
+ },
+ "tail": {
+  "vertebrae": [
+   20,
+   24
+  ],
+  "length_m": [
+   0.25,
+   0.3
+  ],
+  "mass_fraction": {
+   "value": 0.02,
+   "range": [
+    0.015,
+    0.025
+   ],
+   "conf": "E",
+   "src": []
+  },
+  "muscles": "six paired muscles (sacrocaudalis dorsalis medialis/lateralis, coccygeus medialis/lateralis, sacrocaudalis ventralis medialis/lateralis); lateral pairs act via long tendons for fast strong moves",
+  "balance": "swings opposite to beam displacement to recentre hips; falls 4.6% intact vs 16.1% after transection at 2.5 cm perturbation",
+  "posture": {
+   "relaxed_walk": "raised, tip curved (tail-up = affiliative signal)",
+   "trot_gallop": "near horizontal, following spine wave",
+   "stalk": "low, still, tip twitching",
+   "beam": "raised"
+  },
+  "src": [
+   "Wada1994",
+   "Walker1998",
+   "CafazzoNatoli2009"
+  ]
+ },
+ "checks": [
+  {
+   "id": "bone_ratio_brachial",
+   "metric": "radius length / humerus length",
+   "min": 0.9,
+   "max": 1.0,
+   "src": [
+    "Poradowski2024",
+    "Rahmati2024"
+   ]
+  },
+  {
+   "id": "bone_ratio_crural",
+   "metric": "tibia length / femur length",
+   "min": 1.0,
+   "max": 1.1,
+   "src": [
+    "Poradowski2024",
+    "Prilutsky2022"
+   ]
+  },
+  {
+   "id": "bone_ratio_hind_fore",
+   "metric": "(femur+tibia+metatarsus+hind digits) / (humerus+radius+metacarpus+fore digits)",
+   "min": 1.3,
+   "max": 1.45,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "humerus_over_shoulder_hip",
+   "metric": "humerus / shoulder-hip joint distance",
+   "min": 0.27,
+   "max": 0.33,
+   "src": [
+    "Poradowski2024",
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "femur_over_shoulder_hip",
+   "metric": "femur / shoulder-hip joint distance",
+   "min": 0.29,
+   "max": 0.35,
+   "src": [
+    "Poradowski2024",
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_withers_height",
+   "metric": "scapula top height standing, m",
+   "min": 0.234,
+   "max": 0.285,
+   "src": [
+    "Poradowski2024"
+   ]
+  },
+  {
+   "id": "stance_hip_height",
+   "metric": "hip joint height standing, m",
+   "min": 0.22,
+   "max": 0.25,
+   "src": [
+    "DayJayne2007",
+    "Maas2010"
+   ]
+  },
+  {
+   "id": "stance_shoulder_joint_height",
+   "metric": "shoulder joint height standing, m",
+   "min": 0.17,
+   "max": 0.2,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_elbow_deg",
+   "metric": "elbow included angle at rest",
+   "min": 120,
+   "max": 135,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_carpus_deg",
+   "metric": "carpus angle at rest (180 straight)",
+   "min": 170,
+   "max": 195,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_stifle_deg",
+   "metric": "stifle included angle at rest",
+   "min": 108,
+   "max": 130,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_hock_deg",
+   "metric": "hock included angle at rest",
+   "min": 108,
+   "max": 122,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_humerus_seg_deg",
+   "metric": "humerus angle from vertical at rest (+ distal forward)",
+   "min": -50,
+   "max": -35,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_femur_seg_deg",
+   "metric": "femur angle from vertical at rest (+ distal forward)",
+   "min": 5,
+   "max": 25,
+   "src": [
+    "DayJayne2007"
+   ]
+  },
+  {
+   "id": "stance_scapula_tilt_deg",
+   "metric": "scapular spine from vertical, top behind glenoid",
+   "min": 15,
+   "max": 30,
+   "src": [
+    "MacphersonYe1998"
+   ]
+  },
+  {
+   "id": "rom_all_joints",
+   "metric": "every sampled joint angle within passive ROM (joint_rom) across all gait frames",
+   "min": 0,
+   "max": 0,
+   "unit": "violations",
+   "src": [
+    "Jaeger2007"
+   ]
+  },
+  {
+   "id": "walk_stride_length_at_0.6",
+   "metric": "stride length at 0.6 m/s, m",
+   "min": 0.4,
+   "max": 0.49,
+   "src": [
+    "Halbertsma1983",
+    "GalvezLopez2011",
+    "Verdugo2013"
+   ]
+  },
+  {
+   "id": "walk_frequency_at_0.6",
+   "metric": "stride frequency at 0.6 m/s, Hz",
+   "min": 1.2,
+   "max": 1.6,
+   "src": [
+    "Halbertsma1983",
+    "GalvezLopez2011"
+   ]
+  },
+  {
+   "id": "walk_swing_s",
+   "metric": "swing duration at 0.6 m/s, s",
+   "min": 0.2,
+   "max": 0.4,
+   "src": [
+    "GalvezLopez2011",
+    "Verdugo2013"
+   ]
+  },
+  {
+   "id": "walk_duty_hind",
+   "metric": "hind duty factor at 0.6 m/s",
+   "min": 0.55,
+   "max": 0.7,
+   "src": [
+    "Halbertsma1983",
+    "Verdugo2013",
+    "Maas2010"
+   ]
+  },
+  {
+   "id": "walk_duty_fore_minus_hind",
+   "metric": "fore duty - hind duty at walk",
+   "min": 0.0,
+   "max": 0.08,
+   "src": [
+    "Halbertsma1983",
+    "TreadmillPressure2025"
+   ]
+  },
+  {
+   "id": "walk_LF_phase",
+   "metric": "LF touchdown phase relative to LH",
+   "min": 0.15,
+   "max": 0.27,
+   "src": [
+    "GalvezLopez2011"
+   ]
+  },
+  {
+   "id": "walk_RH_phase",
+   "metric": "RH touchdown phase",
+   "min": 0.45,
+   "max": 0.55,
+   "src": [
+    "GalvezLopez2011"
+   ]
+  },
+  {
+   "id": "walk_step_width",
+   "metric": "lateral distance between left and right paw prints, m",
+   "min": 0.02,
+   "max": 0.05,
+   "src": [
+    "TreadmillPressure2025"
+   ]
+  },
+  {
+   "id": "walk_register",
+   "metric": "hind print minus ipsilateral fore print, fore-aft, fraction of stride (+ = hind ahead)",
+   "min": -0.05,
+   "max": 0.15,
+   "src": [
+    "GalvezLopez2011"
+   ]
+  },
+  {
+   "id": "foot_slip_stance",
+   "metric": "max horizontal displacement of a planted paw during stance, m",
+   "min": 0.0,
+   "max": 0.003,
+   "src": []
+  },
+  {
+   "id": "walk_paw_clearance",
+   "metric": "peak toe height during swing at walk, m",
+   "min": 0.01,
+   "max": 0.04,
+   "conf": "E",
+   "src": []
+  },
+  {
+   "id": "walk_com_bob_pp",
+   "metric": "pelvis vertical peak-to-peak at walk, m",
+   "min": 0.008,
+   "max": 0.025,
+   "src": [
+    "Halbertsma1983"
+   ]
+  },
+  {
+   "id": "walk_shoulder_bob_pp",
+   "metric": "withers vertical peak-to-peak at walk, m",
+   "min": 0.015,
+   "max": 0.03,
+   "src": [
+    "Zubair2016"
+   ]
+  },
+  {
+   "id": "walk_head_vertical_pp",
+   "metric": "head vertical peak-to-peak at walk, m (must be < withers p-p)",
+   "min": 0.005,
+   "max": 0.02,
+   "src": [
+    "Zubair2016"
+   ]
+  },
+  {
+   "id": "walk_head_pitch_pp",
+   "metric": "head pitch peak-to-peak at walk, deg",
+   "min": 1,
+   "max": 5,
+   "src": [
+    "Zubair2016"
+   ]
+  },
+  {
+   "id": "walk_spine_pitch_pp",
+   "metric": "pelvis-to-chest sagittal flex peak-to-peak at walk/trot, deg",
+   "min": 0,
+   "max": 5,
+   "src": [
+    "English1980"
+   ]
+  },
+  {
+   "id": "walk_trot_transition",
+   "metric": "speed of walk->trot switch, m/s",
+   "min": 0.9,
+   "max": 1.2,
+   "src": [
+    "AfeltKasicki1975",
+    "vanderMeche1976"
+   ]
+  },
+  {
+   "id": "trot_duty",
+   "metric": "duty factor at 1.5 m/s",
+   "min": 0.38,
+   "max": 0.55,
+   "src": [
+    "AfeltKasicki1975",
+    "Halbertsma1983"
+   ]
+  },
+  {
+   "id": "trot_diagonal_sync",
+   "metric": "|phase(RF) - phase(LH)| at trot",
+   "min": 0.0,
+   "max": 0.06,
+   "src": [
+    "AfeltKasicki1975"
+   ]
+  },
+  {
+   "id": "trot_frequency",
+   "metric": "stride frequency at 1.5-2 m/s, Hz",
+   "min": 2.2,
+   "max": 2.9,
+   "src": [
+    "AfeltKasicki1975"
+   ]
+  },
+  {
+   "id": "trot_gallop_transition",
+   "metric": "speed of trot->gallop switch, m/s",
+   "min": 1.8,
+   "max": 3.5,
+   "src": [
+    "vanderMeche1976",
+    "Wisleder1990"
+   ]
+  },
+  {
+   "id": "gallop_frequency",
+   "metric": "stride frequency in gallop, Hz",
+   "min": 2.5,
+   "max": 4.0,
+   "src": [
+    "vanderMeche1976",
+    "Halbertsma1983"
+   ]
+  },
+  {
+   "id": "gallop_duty",
+   "metric": "duty factor in gallop",
+   "min": 0.2,
+   "max": 0.35,
+   "src": [
+    "AfeltKasicki1975"
+   ]
+  },
+  {
+   "id": "gallop_hind_sep",
+   "metric": "phase separation of the two hind touchdowns (rotary)",
+   "min": 0.06,
+   "max": 0.16,
+   "src": [
+    "Wetzel1977"
+   ]
+  },
+  {
+   "id": "gallop_fore_sep",
+   "metric": "phase separation of the two fore touchdowns",
+   "min": 0.18,
+   "max": 0.3,
+   "src": [
+    "Wetzel1977"
+   ]
+  },
+  {
+   "id": "halfbound_hind_sep",
+   "metric": "phase separation of hind touchdowns in half-bound",
+   "min": 0.0,
+   "max": 0.04,
+   "src": [
+    "Wetzel1977"
+   ]
+  },
+  {
+   "id": "gallop_com_bob_pp",
+   "metric": "pelvis vertical peak-to-peak in gallop, m",
+   "min": 0.04,
+   "max": 0.08,
+   "src": [
+    "Halbertsma1983"
+   ]
+  },
+  {
+   "id": "gallop_spine_pitch_pp",
+   "metric": "pelvis-to-chest sagittal excursion in gallop, deg",
+   "min": 20,
+   "max": 45,
+   "conf": "E",
+   "src": [
+    "English1980"
+   ]
+  },
+  {
+   "id": "crouch_hip_height_ratio",
+   "metric": "hip height in crouched walk / standing",
+   "min": 0.5,
+   "max": 0.75,
+   "src": [
+    "Trank1996"
+   ]
+  },
+  {
+   "id": "crouch_stride_scale",
+   "metric": "crouched-walk stride / normal stride at same speed",
+   "min": 0.85,
+   "max": 1.05,
+   "src": [
+    "Trank1996"
+   ]
+  },
+  {
+   "id": "stalk_speed",
+   "metric": "stalk speed, m/s",
+   "min": 0.05,
+   "max": 0.3,
+   "conf": "E",
+   "src": []
+  },
+  {
+   "id": "jump_takeoff_speed",
+   "metric": "max take-off speed, m/s",
+   "min": 2.9,
+   "max": 4.1,
+   "src": [
+    "HarrisSteudel2002"
+   ]
+  },
+  {
+   "id": "jump_launch_duration",
+   "metric": "hind extension (launch) duration, s",
+   "min": 0.1,
+   "max": 0.2,
+   "src": [
+    "Zajac1981"
+   ]
+  },
+  {
+   "id": "jump_gravity",
+   "metric": "vertical acceleration in flight, m/s^2 (ballistic)",
+   "min": 9.3,
+   "max": 10.3,
+   "src": [
+    "physics"
+   ],
+   "note": "non-physical gravity multipliers make arcs read as game-y"
+  },
+  {
+   "id": "landing_fore_first",
+   "metric": "fore touchdown precedes hind (s) for drops <= 1.5 m",
+   "min": 0.015,
+   "max": 0.08,
+   "src": [
+    "Wu2019"
+   ]
+  },
+  {
+   "id": "landing_fore_buffer",
+   "metric": "fore buffering duration, s",
+   "min": 0.035,
+   "max": 0.06,
+   "src": [
+    "Wu2019"
+   ]
+  },
+  {
+   "id": "righting_front_before_rear",
+   "metric": "front-half rotation completes before rear, s",
+   "min": 0.06,
+   "max": 0.1,
+   "src": [
+    "Higurashi2026"
+   ]
+  },
+  {
+   "id": "righting_total",
+   "metric": "time to complete righting from inverted drop, s",
+   "min": 0.2,
+   "max": 0.33,
+   "src": [
+    "Higurashi2026"
+   ]
+  },
+  {
+   "id": "turn_lean",
+   "metric": "|lean - atan(v*omega/g)| deg",
+   "min": 0,
+   "max": 5,
+   "src": [
+    "physics"
+   ]
+  },
+  {
+   "id": "spine_lateral_per_joint",
+   "metric": "lateral bend per spine joint, deg (more = torsion should carry it)",
+   "min": 0,
+   "max": 5,
+   "src": [
+    "MacphersonYe1998"
+   ]
+  }
+ ]
+}
