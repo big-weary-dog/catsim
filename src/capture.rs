@@ -1,30 +1,33 @@
-//! Motion capture scenes: `cargo run -- --scene <name|all> --out <dir>` puts the cat at a scene's start,
-//! feeds its scripted inputs, saves the frames the scene asks for as `<dir>/<scene>-<NN>.png` plus a contact
-//! sheet `<dir>/<scene>-sheet.png` (frames tiled left to right), then exits (status 0, or 2 for bad
-//! arguments or an unknown scene). `all` runs every registered scene in turn.
+//! Scripted scenes: `cargo run -- --scene <name|all> --out <dir>` puts the cat at a scene's start,
+//! feeds its scripted inputs, saves the frames the scene asks for as `<dir>/<scene>-<NN>.png` (snaps) and
+//! `<dir>/<scene>-<view>.png` (views) plus a contact sheet `<dir>/<scene>-sheet.png` (frames tiled left to
+//! right), then exits (status 0, or 2 for bad arguments or an unknown scene). `all` runs every registered
+//! scene in turn. Any command-line arguments make the run headless (`default_plugins`).
 //!
 //! Plugins register scenes from their own files: `app.add_capture_scene(CaptureScene::new("run-turn", ..))`.
-//! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`; the others keep
-//! the camera where it was, unless they ask for the camera rig with `CaptureScene::following`.
+//! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`, and moves the
+//! camera during the scene with `CaptureScene::with_views`; the others keep the camera where it was, unless
+//! they ask for the camera rig with `CaptureScene::following`.
 //! A scene's inputs write `CatInput` while `InputSource::Scripted` keeps `movement::input` from reading
 //! devices, so the cat sees exactly what a player would send.
 //!
 //! Runs are repeatable: game time advances `1 / CAPTURE_HZ` per frame with one fixed (physics) step per
-//! frame, and the first scene starts only once render pipelines are compiled. This is separate from the
-//! `--shot` mode in `shots`, which `main` leaves out of capture runs.
+//! frame, and the first scene starts only once render pipelines are compiled.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
+use bevy::app::{PluginGroupBuilder, ScheduleRunnerPlugin};
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, PipelineCache, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
+use bevy::window::ExitCondition;
+use bevy::winit::WinitPlugin;
 
 use crate::camera_rig::FixedCamera;
 use crate::cat::{CAT_SPAWN, Cat};
@@ -32,7 +35,7 @@ use crate::input::{CatInput, InputSource, InputSystems};
 
 /// Frames (and fixed steps) per second of game time in capture mode.
 pub const CAPTURE_HZ: u32 = 60;
-/// Window size in capture mode, so every run saves the same size of picture.
+/// Picture size in capture mode, so every run saves the same size of picture.
 const CAPTURE_RESOLUTION: (u32, u32) = (1280, 720);
 /// Consecutive frames with every pipeline compiled before the first scene starts.
 const READY_FRAMES: u32 = 10;
@@ -94,6 +97,16 @@ impl ScriptedInput {
     }
 }
 
+/// A camera move during a scene: from `at` seconds the camera sits at `eye` looking at `target`, and that
+/// frame is saved as `<scene>-<name>.png`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureView {
+    pub at: f32,
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub name: String,
+}
+
 /// One scripted scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptureScene {
@@ -101,12 +114,14 @@ pub struct CaptureScene {
     pub name: String,
     /// Where the cat starts (world space).
     pub start: Vec3,
-    /// Which way the cat faces, in radians about +Y; 0 faces -Z, positive turns left.
-    pub heading: f32,
+    /// How the cat is turned at the start; identity faces -Z, upright.
+    pub rotation: Quat,
     /// Input changes over time; before the first entry nothing is held.
     pub inputs: Vec<ScriptedInput>,
     /// Seconds into the scene at which to save a frame, each used once.
     pub snaps: Vec<f32>,
+    /// Camera moves, each saving the frame it happens on.
+    pub views: Vec<CaptureView>,
     /// Where the camera sits and what it looks at, as (eye, target); `None` keeps the game's camera.
     pub camera: Option<(Vec3, Vec3)>,
     /// Whether the camera rig follows the cat (`camera_rig`); otherwise the camera stays where it was put.
@@ -118,18 +133,24 @@ impl CaptureScene {
         Self {
             name: name.into(),
             start: CAT_SPAWN,
-            heading: 0.0,
+            rotation: Quat::IDENTITY,
             inputs: Vec::new(),
             snaps,
+            views: Vec::new(),
             camera: None,
             follow: false,
         }
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
-    pub fn starting_at(mut self, start: Vec3, heading: f32) -> Self {
+    /// Starts the cat at `start` facing `heading` radians about +Y; 0 faces -Z, positive turns left.
+    pub fn starting_at(self, start: Vec3, heading: f32) -> Self {
+        self.starting_rotated(start, Quat::from_rotation_y(heading))
+    }
+
+    /// Starts the cat at `start` turned by `rotation`, which need not be upright.
+    pub fn starting_rotated(mut self, start: Vec3, rotation: Quat) -> Self {
         self.start = start;
-        self.heading = heading;
+        self.rotation = rotation;
         self
     }
 
@@ -151,6 +172,21 @@ impl CaptureScene {
         self
     }
 
+    /// Moves the camera during the scene: each `(at, eye, target, name)` puts the camera at `eye` looking
+    /// at `target` from `at` seconds and saves that frame as `<scene>-<name>.png`, also on the sheet.
+    pub fn with_views(mut self, views: Vec<(f32, Vec3, Vec3, &str)>) -> Self {
+        self.views = views
+            .into_iter()
+            .map(|(at, eye, target, name)| CaptureView {
+                at,
+                eye,
+                target,
+                name: name.into(),
+            })
+            .collect();
+        self
+    }
+
     /// Where the camera goes for this scene: its own view, or `home` (the game camera's).
     fn camera_transform(&self, home: Transform) -> Transform {
         self.camera.map_or(home, |(eye, target)| {
@@ -158,43 +194,95 @@ impl CaptureScene {
         })
     }
 
-    /// Checks the name is a plain file stem, times are finite and not negative, inputs are in time order
-    /// and there is at least one snap, each at its own frame.
+    /// Checks the name and view names are plain file stems, times are finite and not negative, inputs are
+    /// in time order and there is at least one snap or view, each at its own frame.
     pub fn validate(&self) -> Result<(), String> {
-        let plain = !self.name.is_empty()
-            && self
-                .name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if !plain || self.name == "all" {
+        if !plain_stem(&self.name) || self.name == "all" {
             return Err(format!(
                 "name `{}` must be letters, digits, `-` or `_`, and not `all`",
                 self.name
             ));
         }
-        if self.snaps.is_empty() {
-            return Err("needs at least one snap".into());
+        if self.snaps.is_empty() && self.views.is_empty() {
+            return Err("needs at least one snap or view".into());
         }
-        let camera_finite = self
-            .camera
-            .is_none_or(|(eye, target)| eye.is_finite() && target.is_finite() && eye != target);
-        if !self.heading.is_finite() || !self.start.is_finite() || !camera_finite {
-            return Err("start, heading or camera is not finite".into());
+        let look_ok =
+            |eye: Vec3, target: Vec3| eye.is_finite() && target.is_finite() && eye != target;
+        let cameras_ok = self.camera.is_none_or(|(eye, target)| look_ok(eye, target))
+            && self.views.iter().all(|v| look_ok(v.eye, v.target));
+        if !self.rotation.is_finite() || !self.start.is_finite() || !cameras_ok {
+            return Err("start, rotation or a camera is not finite".into());
         }
-        let times = self.snaps.iter().chain(self.inputs.iter().map(|i| &i.at));
+        let mut names: Vec<&str> = Vec::new();
+        for view in &self.views {
+            // A number would clash with a snap's `<NN>`, and `sheet` with the contact sheet.
+            let numeric = view.name.chars().all(|c| c.is_ascii_digit());
+            if !plain_stem(&view.name) || numeric || view.name == "sheet" {
+                return Err(format!(
+                    "view name `{}` must be letters, digits, `-` or `_`, not a number or `sheet`",
+                    view.name
+                ));
+            }
+            if names.contains(&view.name.as_str()) {
+                return Err(format!("view `{}` appears twice", view.name));
+            }
+            names.push(&view.name);
+        }
+        let times = self
+            .snaps
+            .iter()
+            .chain(self.inputs.iter().map(|i| &i.at))
+            .chain(self.views.iter().map(|v| &v.at));
         if let Some(t) = times.into_iter().find(|t| !t.is_finite() || **t < 0.0) {
             return Err(format!("bad time {t}"));
         }
         if self.inputs.windows(2).any(|w| w[0].at > w[1].at) {
             return Err("inputs are not in time order".into());
         }
-        let mut frames: Vec<u32> = self.snaps.iter().map(|t| frame_of(*t)).collect();
+        let mut frames: Vec<u32> = self
+            .snaps
+            .iter()
+            .chain(self.views.iter().map(|v| &v.at))
+            .map(|t| frame_of(*t))
+            .collect();
         frames.sort_unstable();
         if frames.windows(2).any(|w| w[0] == w[1]) {
-            return Err("two snaps land on the same frame".into());
+            return Err("two snaps or views land on the same frame".into());
         }
         Ok(())
     }
+
+    /// Every frame the scene saves, in time order: snaps numbered `<NN>` in time order, views by name.
+    fn shots(&self) -> Vec<Shot> {
+        let mut snaps: Vec<u32> = self.snaps.iter().map(|t| frame_of(*t)).collect();
+        snaps.sort_unstable();
+        let mut shots: Vec<Shot> = snaps
+            .into_iter()
+            .enumerate()
+            .map(|(i, frame)| Shot {
+                frame,
+                stem: format!("{}-{i:02}", self.name),
+                camera: None,
+                image: None,
+            })
+            .collect();
+        shots.extend(self.views.iter().map(|v| Shot {
+            frame: frame_of(v.at),
+            stem: format!("{}-{}", self.name, v.name),
+            camera: Some(Transform::from_translation(v.eye).looking_at(v.target, Vec3::Y)),
+            image: None,
+        }));
+        shots.sort_by_key(|s| s.frame);
+        shots
+    }
+}
+
+/// Whether `name` is a plain file stem: letters, digits, `-` or `_`.
+fn plain_stem(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// The frame a time falls on.
@@ -272,9 +360,33 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
     }
 }
 
-/// Whether the command line asks for a capture run, so `main` can leave `--shot` mode out.
+/// Whether the command line asks for a capture run.
 pub fn requested() -> bool {
     std::env::args().skip(1).any(|a| a == "--scene")
+}
+
+/// Whether this run is the scene `name` alone, for scenes that need something switched on from the start
+/// (a debug view, an open panel). An `all` run does not count, so it shows the game as it is.
+pub fn running(name: &str) -> bool {
+    matches!(parse_args(std::env::args().skip(1)), Ok(Some(args)) if args.scene == name)
+}
+
+/// `DefaultPlugins`, made headless for scripted runs. With any command-line arguments (a `--scene` run, or
+/// bad arguments) there is no window and no winit: Bevy's schedule runner drives the frames and the camera
+/// renders to an image (see `render_off_screen`), so nothing ever shows on screen. A hidden window is not
+/// enough: Wayland ignores `Window::visible`.
+pub fn default_plugins() -> PluginGroupBuilder {
+    if matches!(parse_args(std::env::args().skip(1)), Ok(None)) {
+        return DefaultPlugins.build();
+    }
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .disable::<WinitPlugin>()
+        .add(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
 }
 
 /// A decoded picture: tightly packed RGBA8.
@@ -349,13 +461,13 @@ pub struct CapturePlugin;
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CaptureScenes>()
-            .add_capture_scene(CaptureScene::new("idle", vec![0.0, 0.5, 1.0, 1.5]));
+            .add_capture_scene(CaptureScene::new("idle", vec![0.0, 0.5, 1.0, 1.5]))
+            // The game as a player first sees it, through the camera rig.
+            .add_capture_scene(CaptureScene::new("overview", vec![0.5]).following());
 
         let args = match parse_args(std::env::args().skip(1)) {
             Ok(Some(args)) => args,
-            // `--shot` runs and normal runs are not ours (and `--shot` args are not an error here).
             Ok(None) => return,
-            Err(_) if !requested() => return,
             Err(err) => {
                 eprintln!("{err}\nusage: catsim [--scene <name|all> --out <dir>]");
                 std::process::exit(2);
@@ -377,7 +489,6 @@ impl Plugin for CapturePlugin {
                 home_camera: None,
             })
             .init_resource::<PipelinesReady>()
-            .add_systems(Startup, size_window)
             .add_systems(PostStartup, render_off_screen)
             .add_systems(PreUpdate, run_capture.in_set(InputSystems::Read));
         app.sub_app_mut(RenderApp)
@@ -442,8 +553,20 @@ struct Active {
     scene: CaptureScene,
     /// Frames since the scene started.
     frame: u32,
-    /// Snap frames in order, each with the picture once saved.
-    snaps: Vec<(u32, Option<Rgba>)>,
+    /// The frames to save, in order, each with the picture once saved.
+    shots: Vec<Shot>,
+}
+
+/// One frame a scene saves.
+#[derive(Debug)]
+struct Shot {
+    /// Frames since the scene started.
+    frame: u32,
+    /// The file stem it is saved under.
+    stem: String,
+    /// Where a view puts the camera on this frame.
+    camera: Option<Transform>,
+    image: Option<Rgba>,
 }
 
 /// Whether the render world has compiled every pipeline it has been asked for.
@@ -456,14 +579,7 @@ fn update_pipelines_ready(mut main_world: ResMut<MainWorld>, pipelines: Res<Pipe
     }
 }
 
-fn size_window(mut window: Single<&mut Window, With<PrimaryWindow>>) {
-    window.resolution = WindowResolution::new(CAPTURE_RESOLUTION.0, CAPTURE_RESOLUTION.1);
-    window.present_mode = PresentMode::AutoNoVsync;
-    // Never put a window on the owner's desktop.
-    window.visible = false;
-}
-
-/// The image every capture renders to. A hidden window renders nothing, so the camera draws here instead.
+/// The image every capture renders to, in place of a window.
 #[derive(Resource)]
 struct CaptureTarget(Handle<Image>);
 
@@ -534,7 +650,7 @@ fn run_capture(
         Phase::Draining { frames } => {
             *frames += 1;
             let active = run.current.as_ref().expect("draining a scene");
-            if active.snaps.iter().all(|(_, shot)| shot.is_some()) {
+            if active.shots.iter().all(|shot| shot.image.is_some()) {
                 finish_scene(run, &mut exit);
             } else if *frames > MAX_DRAIN_FRAMES {
                 error!("scene `{}`: frames never arrived", active.scene.name);
@@ -552,8 +668,7 @@ fn run_capture(
         };
         info!("capture scene `{}` starting", scene.name);
         for (mut transform, linear, angular) in &mut cats {
-            *transform = Transform::from_translation(scene.start)
-                .with_rotation(Quat::from_rotation_y(scene.heading));
+            *transform = Transform::from_translation(scene.start).with_rotation(scene.rotation);
             if let Some(mut v) = linear {
                 v.0 = Vec3::ZERO;
             }
@@ -571,10 +686,8 @@ fn run_capture(
                 commands.entity(entity).remove::<FixedCamera>();
             }
         }
-        let mut frames: Vec<u32> = scene.snaps.iter().map(|t| frame_of(*t)).collect();
-        frames.sort_unstable();
         run.current = Some(Active {
-            snaps: frames.into_iter().map(|f| (f, None)).collect(),
+            shots: scene.shots(),
             scene,
             frame: 0,
         });
@@ -589,8 +702,14 @@ fn run_capture(
     input.jump = held.jump;
     input.look = Vec2::ZERO;
 
-    if let Some(index) = active.snaps.iter().position(|(f, _)| *f == active.frame) {
-        let path = out.join(format!("{}-{:02}.png", active.scene.name, index));
+    if let Some(index) = active.shots.iter().position(|s| s.frame == active.frame) {
+        let shot = &active.shots[index];
+        if let Some(pose) = shot.camera {
+            for (_, mut camera) in &mut cameras {
+                *camera = pose;
+            }
+        }
+        let path = out.join(format!("{}.png", shot.stem));
         info!("capturing {}", path.display());
         commands.spawn(Screenshot::image(target.0.clone())).observe(
             move |captured: On<ScreenshotCaptured>,
@@ -601,7 +720,7 @@ fn run_capture(
                 match (saved, decoded) {
                     (Ok(()), Some(frame)) => {
                         if let Some(active) = run.current.as_mut() {
-                            active.snaps[index].1 = Some(frame);
+                            active.shots[index].image = Some(frame);
                         }
                     }
                     (saved, _) => {
@@ -614,7 +733,7 @@ fn run_capture(
         );
     }
     active.frame += 1;
-    if active.snaps.last().is_some_and(|(f, _)| *f < active.frame) {
+    if active.shots.last().is_some_and(|s| s.frame < active.frame) {
         run.phase = Phase::Draining { frames: 0 };
     }
 }
@@ -622,7 +741,7 @@ fn run_capture(
 /// Saves the finished scene's contact sheet and moves on to the next scene.
 fn finish_scene(run: &mut CaptureRun, exit: &mut MessageWriter<AppExit>) {
     let active = run.current.take().expect("finishing a scene");
-    let frames: Vec<Rgba> = active.snaps.into_iter().filter_map(|(_, s)| s).collect();
+    let frames: Vec<Rgba> = active.shots.into_iter().filter_map(|s| s.image).collect();
     let sheet = contact_sheet(&frames);
     let path = run
         .args
@@ -671,7 +790,9 @@ mod tests {
         assert!(args(&["--out", "d"]).is_err());
         assert!(args(&["--scene", "--out", "d"]).is_err());
         assert!(args(&["--scene", "a", "--scene", "b", "--out", "d"]).is_err());
+        assert!(args(&["--scene"]).is_err());
         assert!(args(&["--shot", "overview"]).is_err());
+        assert!(args(&["--frobnicate"]).is_err());
     }
 
     #[test]
@@ -687,6 +808,48 @@ mod tests {
         let unordered = CaptureScene::new("a", vec![1.0])
             .with_inputs(vec![ScriptedInput::at(1.0), ScriptedInput::at(0.5)]);
         assert!(unordered.validate().is_err());
+        let flipped = CaptureScene::new("a", vec![0.0]).starting_rotated(Vec3::Y, Quat::NAN);
+        assert!(flipped.validate().is_err());
+    }
+
+    #[test]
+    fn views_move_the_camera_and_save_by_name() {
+        let (eye, target) = (Vec3::new(0.0, 1.0, 5.0), Vec3::ZERO);
+        let scene = CaptureScene::new("a", vec![1.0, 0.0])
+            .with_views(vec![(0.5, eye, target, "high"), (2.0, eye, target, "low")]);
+        assert!(scene.validate().is_ok());
+        let shots = scene.shots();
+        let stems: Vec<_> = shots.iter().map(|s| (s.frame, s.stem.as_str())).collect();
+        assert_eq!(
+            stems,
+            [(0, "a-00"), (30, "a-high"), (60, "a-01"), (120, "a-low")]
+        );
+        assert!(shots[0].camera.is_none());
+        let camera = shots[1].camera.expect("a view moves the camera");
+        assert_eq!(camera.translation, eye);
+        assert!(
+            camera
+                .forward()
+                .as_vec3()
+                .abs_diff_eq(-eye.normalize(), 1e-6)
+        );
+
+        let only_views = CaptureScene::new("a", vec![]).with_views(vec![(0.0, eye, target, "v")]);
+        assert!(only_views.validate().is_ok());
+        let view =
+            |at, name| CaptureScene::new("a", vec![1.0]).with_views(vec![(at, eye, target, name)]);
+        assert!(view(1.0, "v").validate().is_err(), "same frame as a snap");
+        assert!(
+            view(0.0, "07").validate().is_err(),
+            "clashes with snap names"
+        );
+        assert!(view(0.0, "sheet").validate().is_err());
+        assert!(view(0.0, "../x").validate().is_err());
+        let twice = CaptureScene::new("a", vec![])
+            .with_views(vec![(0.0, eye, target, "v"), (1.0, eye, target, "v")]);
+        assert!(twice.validate().is_err());
+        let blind = CaptureScene::new("a", vec![]).with_views(vec![(0.0, eye, eye, "v")]);
+        assert!(blind.validate().is_err());
     }
 
     #[test]

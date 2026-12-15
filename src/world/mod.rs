@@ -7,7 +7,7 @@ use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::pbr::DistanceFog;
 use bevy::prelude::*;
 
-use crate::shots::{AddShotScene, Step};
+use crate::capture::{AddCaptureScene, CaptureScene};
 use course::{COURSE, GROUND_HALF, GROUND_THICKNESS, Tone};
 
 const SKY: Color = Color::srgb(0.80, 0.88, 0.96);
@@ -25,21 +25,13 @@ impl Plugin for WorldPlugin {
             .insert_resource(DirectionalLightShadowMap { size: 4096 })
             .add_systems(Startup, spawn_world)
             .add_systems(Update, add_camera_fog)
-            .add_shot_scene(
-                "course-wide",
-                vec![
-                    Step::camera(Vec3::new(2.0, 30.0, 22.0), Vec3::new(0.0, 0.0, -11.0)),
-                    Step::wait(0.5),
-                    Step::capture("course-wide"),
-                ],
+            .add_capture_scene(
+                CaptureScene::new("course-wide", vec![0.5])
+                    .with_camera(Vec3::new(2.0, 30.0, 22.0), Vec3::new(0.0, 0.0, -11.0)),
             )
-            .add_shot_scene(
-                "course-eye",
-                vec![
-                    Step::camera(Vec3::new(1.5, 0.6, 3.5), Vec3::new(0.0, 0.8, -8.0)),
-                    Step::wait(0.5),
-                    Step::capture("course-eye"),
-                ],
+            .add_capture_scene(
+                CaptureScene::new("course-eye", vec![0.5])
+                    .with_camera(Vec3::new(1.5, 0.6, 3.5), Vec3::new(0.0, 0.8, -8.0)),
             );
     }
 }

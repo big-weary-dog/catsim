@@ -23,9 +23,8 @@ use avian3d::prelude::{AngularVelocity, Rotation};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{self, AddCaptureScene, CaptureScene, ScriptedInput};
+use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::{Cat, CatBones, bone_def};
-use crate::input::InputSystems;
 use crate::movement::{Landing, MoveSet, MoveState, Movement};
 use crate::tuning::register_tuning;
 
@@ -293,9 +292,6 @@ impl Plugin for LandingPosePlugin {
                 right_body.after(MoveSet::Decide).before(MoveSet::Act),
             )
             .add_systems(PostUpdate, pose_landing.in_set(PoseSet::Landing));
-        if capture::requested() {
-            app.add_systems(PreUpdate, flip_for_drop.after(InputSystems::Read));
-        }
         // Dropped upside down from 3 m with no input: righting in the first quarter second, then feet
         // first onto the pad. Seen from in front and to the side.
         let x = RIGHTING_DROP_START.x;
@@ -305,7 +301,7 @@ impl Plugin for LandingPosePlugin {
                 "righting-drop",
                 vec![0.0, 0.04, 0.08, 0.12, 0.16, 0.2, 0.28, 0.4, 0.55, 0.7, 0.9],
             )
-            .starting_at(RIGHTING_DROP_START, 0.0)
+            .starting_rotated(RIGHTING_DROP_START, Quat::from_rotation_z(PI))
             .with_camera(Vec3::new(x + 4.5, 2.0, z - 3.0), Vec3::new(x, 1.6, z)),
         );
         // The drop towers of `movement::landing`'s drop scenes, close up on the touch-down: a 1 m drop
@@ -348,17 +344,6 @@ fn add_landing_pose(add: On<Add<Cat>>, mut commands: Commands) {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// The capture places the cat upright; the righting drop then turns it upside down, once, right where
-/// it was put.
-fn flip_for_drop(mut cats: Query<&mut Transform, With<Cat>>) {
-    let placed = Transform::from_translation(RIGHTING_DROP_START);
-    for mut transform in &mut cats {
-        if *transform == placed {
-            transform.rotation = Quat::from_rotation_z(PI);
-        }
-    }
 }
 
 /// The world axis that turns a body at `rotation` most directly towards upright: horizontal, and along
