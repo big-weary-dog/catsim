@@ -6,6 +6,8 @@ mod cat;
 mod input;
 mod movement;
 mod pose;
+#[allow(dead_code, reason = "reference data is consumed by later tasks")]
+mod reference;
 mod tuning;
 mod world;
 
