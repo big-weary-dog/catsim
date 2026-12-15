@@ -1,5 +1,6 @@
 //! The cat: one root entity with the skeleton and its skinned mesh, that later tasks hang physics on.
 
+pub mod gallery;
 pub mod mesh;
 pub mod skeleton;
 
@@ -19,8 +20,12 @@ pub struct CatPlugin;
 
 impl Plugin for CatPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((skeleton::SkeletonPlugin, mesh::MeshPlugin))
-            .add_systems(Startup, spawn_cat);
+        app.add_plugins((
+            skeleton::SkeletonPlugin,
+            mesh::MeshPlugin,
+            gallery::GalleryPlugin,
+        ))
+        .add_systems(Startup, spawn_cat);
     }
 }
 
