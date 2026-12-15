@@ -55,7 +55,7 @@ const WALL_NORMAL_Y: f32 = 0.3;
 /// The down cast lands this far in from the wall's face, past the probe's radius, m.
 const TOP_INSET_M: f32 = 0.03;
 /// Room on a top for the crouched cat: width, height and depth, m.
-const ROOM: Vec3 = Vec3::new(0.2, 0.18, 0.4);
+pub(crate) const ROOM: Vec3 = Vec3::new(0.2, 0.18, 0.4);
 /// Gap kept between the body's nose and a wall it hangs or scrambles on, m.
 const WALL_GAP_M: f32 = 0.02;
 /// Obstacles are only vaulted if they stand this much above a step the controller walks up, m.

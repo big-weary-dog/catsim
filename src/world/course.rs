@@ -61,7 +61,8 @@ pub struct CourseFile {
     pub blocks: Vec<BlockDef>,
     #[serde(default)]
     pub marks: Vec<MarkDef>,
-    /// Ids of the boxes along the course's route, in order; the reach check fills it.
+    /// Ids of the boxes along the course's route, in order, from the ground at `start`; the reach check
+    /// (`reach.rs`) proves the cat can follow it.
     #[serde(default)]
     pub route: Vec<String>,
 }
