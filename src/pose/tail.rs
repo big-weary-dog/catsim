@@ -9,9 +9,9 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
 use crate::movement::Movement;
-use crate::shots::{AddShotScene, Step};
 use crate::tuning::register_tuning;
 
 use super::PoseSet;
@@ -129,8 +129,8 @@ impl Plugin for TailPosePlugin {
         register_tuning::<TailTuning>(app, "tail");
         app.add_observer(add_tail_state)
             .add_systems(PostUpdate, pose_tail.in_set(PoseSet::Tail))
-            .add_shot_scene("tail-turn", turn_scene())
-            .add_shot_scene("tail-prowl", prowl_scene());
+            .add_capture_scene(turn_scene())
+            .add_capture_scene(prowl_scene());
     }
 }
 
@@ -249,31 +249,25 @@ fn step_chain(state: &mut TailState, tuning: &TailTuning, drive: &Drive, dt: f32
 
 /// Run to the right across the view, then veer away from the camera. The camera looks along -Z, so the
 /// controller's camera-relative "right" is +X.
-fn turn_scene() -> Vec<Step> {
+fn turn_scene() -> CaptureScene {
     let at = crate::cat::CAT_SPAWN;
-    vec![
-        Step::camera(at + Vec3::new(1.2, 0.5, 2.0), at + Vec3::new(1.2, 0.0, 0.0)),
-        Step::Move(Vec2::X),
-        Step::wait(0.5),
-        Step::Move(Vec2::new(0.3, -1.0)),
-        Step::wait(0.2),
-        Step::capture("tail-turn"),
-    ]
+    CaptureScene::new("tail-turn", vec![0.7])
+        .with_camera(at + Vec3::new(1.2, 0.5, 2.0), at + Vec3::new(1.2, 0.0, 0.0))
+        .with_inputs(vec![
+            ScriptedInput::at(0.0).moving(Vec2::X),
+            ScriptedInput::at(0.5).moving(Vec2::new(0.3, -1.0)),
+        ])
 }
 
 /// Prowl slowly to the right across the view, side on.
-fn prowl_scene() -> Vec<Step> {
+fn prowl_scene() -> CaptureScene {
     let at = crate::cat::CAT_SPAWN;
-    vec![
-        Step::camera(
+    CaptureScene::new("tail-prowl", vec![1.0])
+        .with_camera(
             at + Vec3::new(0.3, 0.3, 1.0),
             at + Vec3::new(0.3, 0.12, 0.0),
-        ),
-        Step::Hold(crate::shots::InputField::Prowl),
-        Step::Move(Vec2::X),
-        Step::wait(1.0),
-        Step::capture("tail-prowl"),
-    ]
+        )
+        .with_inputs(vec![ScriptedInput::at(0.0).moving(Vec2::X).prowling()])
 }
 
 #[cfg(test)]

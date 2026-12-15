@@ -29,7 +29,8 @@ and say why.
 This machine is the owner's desktop and they are using it. Agents must never put a window on their screen
 or take focus.
 
-- Never run the game interactively (`cargo run` with no `--shot`).
-- The `--shot` mode renders off screen: no visible window (render to an image target, or a primary window
-  with `visible: false`), saves the PNG and exits. If you touch `src/shots.rs` or `src/main.rs`, keep it that way.
+- Never run the game interactively (`cargo run` with no `--scene`).
+- `cargo run -- --scene <name|all> --out <dir>` renders off screen: no window at all (the camera renders to an
+  image target), saves the scene's PNGs and contact sheet, and exits. If you touch `src/capture.rs` or
+  `src/main.rs`, keep it that way.
 - Save shots where your brief says and upload them with `fleetx put-shots`; `shots/` is git-ignored.

@@ -8,7 +8,7 @@
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-use crate::shots::{AddShotScene, Step};
+use crate::capture::{AddCaptureScene, CaptureScene};
 
 /// Which row an item belongs to; sets the tint of its floor stripes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,43 +260,37 @@ pub struct PlaygroundPlugin;
 impl Plugin for PlaygroundPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_playground)
-            .add_shot_scene("playground-overview", overview_steps());
+            .add_capture_scene(overview_scene());
     }
 }
 
-fn overview_steps() -> Vec<Step> {
-    let view = |eye: Vec3, target: Vec3, name: &str| {
-        [
-            Step::camera(eye, target),
-            Step::wait(0.5),
-            Step::capture(name),
-        ]
-    };
-    [
-        view(
+fn overview_scene() -> CaptureScene {
+    CaptureScene::new("playground-overview", vec![]).with_views(vec![
+        (
+            0.5,
             Vec3::new(0.0, 45.0, 75.0),
             Vec3::new(0.0, 0.0, 28.0),
-            "playground-overview-high",
+            "high",
         ),
-        view(
+        (
+            1.0,
             Vec3::new(-32.0, 12.0, 12.0),
             Vec3::new(2.0, 1.0, 30.0),
-            "playground-overview-west",
+            "west",
         ),
-        view(
+        (
+            1.5,
             Vec3::new(30.0, 14.0, 55.0),
             Vec3::new(-4.0, 1.0, 30.0),
-            "playground-overview-southeast",
+            "southeast",
         ),
-        view(
+        (
+            2.0,
             Vec3::new(-14.0, 7.0, 62.0),
             Vec3::new(-2.0, 3.0, 40.0),
-            "playground-overview-drops",
+            "drops",
         ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    ])
 }
 
 fn spawn_playground(

@@ -13,7 +13,7 @@ use bevy_inspector_egui::bevy_egui::{
 use bevy_inspector_egui::bevy_inspector::by_type_id;
 
 use super::{TuningEntry, TuningRegistry, tuning_dir};
-use crate::capture::{AddCaptureScene, CaptureScene};
+use crate::capture::{self, AddCaptureScene, CaptureScene};
 use crate::cat::Cat;
 use crate::movement::state::Movement;
 
@@ -37,7 +37,7 @@ pub struct TuningPanelPlugin;
 impl Plugin for TuningPanelPlugin {
     fn build(&self, app: &mut App) {
         // The scene needs the panel open, and a capture run has no keyboard to press F1 on.
-        let open = std::env::args().any(|a| a == SCENE);
+        let open = capture::running(SCENE);
         app.add_plugins((EguiPlugin::default(), DefaultInspectorConfigPlugin))
             .init_resource::<TuningRegistry>()
             .insert_resource(PanelState { open, ..default() })

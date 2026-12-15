@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::CatInput;
 use crate::movement::{MoveState, Movement};
-use crate::shots::ShotCamera;
 use crate::tuning::register_tuning;
 
 /// Camera rig tuning, `assets/tuning/camera.ron`.
@@ -196,12 +195,11 @@ fn orientation(yaw: f32, pitch: f32) -> Quat {
     Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.0)
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 fn follow_cat(
     time: Res<Time>,
     tuning: Res<CameraTuning>,
     input: Res<CatInput>,
-    shot_camera: Option<Res<ShotCamera>>,
     spatial: SpatialQuery,
     cats: Query<(Entity, &Transform, Option<&Movement>), (With<Cat>, Without<CameraRig>)>,
     children: Query<&Children>,
@@ -210,9 +208,6 @@ fn follow_cat(
         (Without<FixedCamera>, Without<Cat>),
     >,
 ) {
-    if shot_camera.is_some_and(|camera| camera.is_set()) {
-        return;
-    }
     let Ok((cat, cat_transform, movement)) = cats.single() else {
         return;
     };
