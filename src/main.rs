@@ -1,5 +1,6 @@
 //! catsim: registers each area's plugin. New features go in their own module's plugin, not here.
 
+mod analysis;
 mod camera_rig;
 mod capture;
 mod cat;
@@ -28,6 +29,7 @@ fn main() -> AppExit {
             camera_rig::CameraRigPlugin,
             capture::CapturePlugin,
             telemetry::TelemetryPlugin,
+            analysis::AnalysisPlugin,
         ))
         .run()
 }
