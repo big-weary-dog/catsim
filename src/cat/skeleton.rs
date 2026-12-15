@@ -21,11 +21,9 @@ use crate::shots::{AddShotScene, Step};
 pub struct Bone(pub &'static str);
 
 /// On the `Cat` root: each bone's entity, by name.
-#[allow(dead_code, reason = "read by the pose and mesh tasks")]
 #[derive(Component, Debug, Clone, Default)]
 pub struct CatBones(HashMap<&'static str, Entity>);
 
-#[allow(dead_code, reason = "read by the pose and mesh tasks")]
 impl CatBones {
     /// The bone named `name`, if the skeleton has one.
     pub fn get(&self, name: &str) -> Option<Entity> {
@@ -33,6 +31,7 @@ impl CatBones {
     }
 
     /// Every bone, by name.
+    #[allow(dead_code, reason = "read by the mesh task")]
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, Entity)> + '_ {
         self.0.iter().map(|(name, entity)| (*name, *entity))
     }
@@ -186,13 +185,11 @@ pub const BONES: &[BoneDef] = &[
 ];
 
 /// The rest definition of the bone named `name`.
-#[allow(dead_code, reason = "read by the pose tasks")]
 pub fn bone_def(name: &str) -> Option<&'static BoneDef> {
     BONES.iter().find(|b| b.name == name)
 }
 
 /// Each bone's rest transform in the `Cat` root's space.
-#[allow(dead_code, reason = "read by the pose tasks and tests")]
 pub fn rest_root_space() -> HashMap<&'static str, Transform> {
     let mut out: HashMap<&'static str, Transform> = HashMap::new();
     for def in BONES {

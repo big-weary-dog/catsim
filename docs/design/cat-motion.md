@@ -233,6 +233,8 @@ the section above it came from. Change a value here, in the same PR, whenever a 
   staggered. Used for starts and short dashes.
 - Gallop (rotary): 2.5–5.0 m/s, default 3.5 m/s. Stride 0.93 m at 3.8 Hz. Duty factor 0.35.
 - Max sprint: 5.0 m/s.
+- The body runs lower than standing: 4 cm at a walk, 4.5 cm at a trot, 5 cm at a gallop. catsim's legs need
+  this to reach the ends of these strides without the planted paws sliding.
 - Gait transitions: walk → trot at 1.0 m/s, trot → gallop at 2.5 m/s. Add about 0.1 m/s of hysteresis
   so the gait doesn't flicker at the boundary.
 - Stride frequency formula: `λ = 2.3·h·(v²/gh)^0.3`, frequency = `v / λ`. Keep swing time roughly
