@@ -299,21 +299,26 @@ Defaults are a starting point for a real-size cat; ranges are what the inspector
 
 | Field | Default | Range | Meaning |
 |---|---|---|---|
-| `gravity_mps2` | 9.81 | 9.81–30 | Base gravity (keep real unless jumps feel floaty). |
-| `gravity_rise_mult` | 1.6 | 1.0–3.0 | Gravity multiplier while rising. |
+| `gravity_rise_mult` | 1.6 | 1.0–3.0 | Gravity multiplier while rising (base gravity is the world's, 9.81). |
 | `gravity_fall_mult` | 2.4 | 1.0–4.0 | Gravity multiplier while falling. |
 | `apex_gravity_mult` | 0.6 | 0.3–1.0 | Gravity multiplier near apex. |
 | `apex_speed_threshold_mps` | 0.6 | 0–2 | Absolute vertical speed below which apex gravity applies. |
 | `max_fall_speed_mps` | 18.0 | 8–40 | Terminal fall speed. |
-| `hop_height_m` | 0.35 | 0.15–0.6 | Tap jump height. |
-| `max_height_m` | 1.5 | 0.8–2.2 | Fully charged jump height. |
-| `run_leap_height_m` | 0.8 | 0.4–1.4 | Tap jump height at gallop. |
-| `charge_time_s` | 0.45 | 0.2–1.0 | Hold time to reach `max_height_m`. |
+| `hop_height_m` | 0.3 | 0.15–0.6 | Tap jump height (body rise). |
+| `max_height_m` | 0.86 | 0.6–1.5 | Fully charged jump height: the cat's centre-of-mass rise (`cat-motion.md` § 4). |
+| `hop_reach_m` | 0.4 | 0–1.0 | Flat-ground reach of a tap with the stick held, on top of the carried run speed. |
+| `max_reach_m` | 1.7 | 1.0–2.5 | Flat-ground reach of a full charge with the stick held (`cat-motion.md` § 4). |
+| `run_leap_height_m` | 0.5 | 0.3–1.4 | Jump height of a press at gallop (leaps at once, no charge). |
+| `tap_time_s` | 0.1 | 0.05–0.2 | A press released within this is a tap: a hop, no slow-down. |
+| `charge_time_s` | 0.45 | 0.2–1.0 | Hold time after the tap to reach `max_height_m`. |
 | `charge_move_speed_mps` | 0.4 | 0–1.0 | Creep speed while charging. |
+| `run_carry` | 1.0 | 0–1 | Share of the run speed carried into a jump. |
 | `coyote_time_s` | 0.10 | 0.05–0.20 | 100 ms; jump allowed after walking off an edge. |
 | `buffer_time_s` | 0.12 | 0.05–0.20 | 120 ms; early action press fires on landing. |
 | `air_accel_mps2` | 4.0 | 0–15 | Air steering acceleration. |
 | `air_max_steer_mps` | 1.2 | 0–4 | Max change from take-off velocity in air. |
+| `aim_assist_strength` | 0.5 | 0–1 | Pull of a jump's take-off towards a platform top near its landing; 0 disables. |
+| `aim_assist_radius_m` | 0.5 | 0–1.5 | How far from the predicted landing aim assist looks for a top. |
 | `corner_correct_m` | 0.04 | 0–0.1 | Nudge round a ceiling/ledge corner clipped by a few cm. |
 
 ### climb.ron
