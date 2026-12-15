@@ -14,6 +14,6 @@ serde = { version = "1", features = ["derive"] }
 bevy-inspector-egui = "0.38"
 
 [features]
-# Dev runs only (`cargo dev`, scripts/play.sh): Bevy as one shared library, so a rebuild relinks a small
-# binary instead of all of Bevy. Release builds and the gate's builds leave it off.
+# Dev runs only (the `play` profile: `cargo play`, scripts/play.sh): Bevy as one shared library, so a
+# rebuild relinks a small binary instead of all of Bevy. Release builds and the gate's builds leave it off.
 dev = ["bevy/dynamic_linking"]

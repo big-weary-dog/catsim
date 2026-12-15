@@ -10,7 +10,7 @@ It builds that checkout's code and opens the game in a window on emperor's deskt
 terminal is free straight away. Arguments go to the game. The game's log is `/tmp/catsim-play.log`, and
 tuning saved in game goes to that checkout's `assets/tuning`.
 
-Agents never run this: they stay headless (`--shot`, see AGENTS.md).
+Agents never run this: they stay headless (`--scene`, see AGENTS.md).
 
 ## Why it is fast
 
@@ -23,8 +23,8 @@ itself (about 0.75 s) and linking it (about 0.5 s).
   binary instead of all of Bevy, and it drops debug info from catsim's own code.
 - The `play` profile builds into its own folder of the shared target dir, so worker trees' and the gate's
   debug builds never overwrite it, and Cargo's per-crate locks mean it doesn't wait for theirs.
-- Rust links with `rust-lld` by default on this machine (rustc 1.90 and later), the fastest linker
-  available without installing one.
+- Rust links with `rust-lld` by default on x86-64 Linux since rustc 1.90 (this machine has 1.100), the
+  fastest linker available without installing one.
 - Release builds, `cargo build`, `cargo test` and the gate never use the `dev` feature or the `play`
   profile.
 
