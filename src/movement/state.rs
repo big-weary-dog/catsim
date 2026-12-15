@@ -1,5 +1,5 @@
-//! The controller's state machine: which move the cat is in, for how long, and its ground contact and
-//! velocity. Every cat gets a `Movement` when it spawns.
+//! The controller's state machine: which move the cat is in, for how long, its ground contact and
+//! velocity, and how low it crouches. Every cat gets a `Movement` when it spawns.
 
 use bevy::prelude::*;
 
@@ -58,6 +58,10 @@ pub struct Movement {
     pub grounded: bool,
     /// World-space velocity, m/s.
     pub velocity: Vec3,
+    /// Horizontal speed, m/s.
+    pub ground_speed: f32,
+    /// How low the body is held: 0 standing, 1 fully low (prowl). Eases in and out over time.
+    pub crouch: f32,
 }
 
 impl Movement {
