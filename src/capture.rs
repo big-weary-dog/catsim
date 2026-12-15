@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
+use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, PipelineCache, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -345,6 +346,7 @@ impl Plugin for CapturePlugin {
             })
             .init_resource::<PipelinesReady>()
             .add_systems(Startup, size_window)
+            .add_systems(PostStartup, render_off_screen)
             .add_systems(PreUpdate, run_capture.in_set(InputSystems::Read));
         app.sub_app_mut(RenderApp)
             .add_systems(ExtractSchedule, update_pipelines_ready);
@@ -423,6 +425,32 @@ fn update_pipelines_ready(mut main_world: ResMut<MainWorld>, pipelines: Res<Pipe
 fn size_window(mut window: Single<&mut Window, With<PrimaryWindow>>) {
     window.resolution = WindowResolution::new(CAPTURE_RESOLUTION.0, CAPTURE_RESOLUTION.1);
     window.present_mode = PresentMode::AutoNoVsync;
+    // Never put a window on the owner's desktop.
+    window.visible = false;
+}
+
+/// The image every capture renders to. A hidden window renders nothing, so the camera draws here instead.
+#[derive(Resource)]
+struct CaptureTarget(Handle<Image>);
+
+fn render_off_screen(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    cameras: Query<Entity, With<Camera3d>>,
+) {
+    let image = Image::new_target_texture(
+        CAPTURE_RESOLUTION.0,
+        CAPTURE_RESOLUTION.1,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    );
+    let handle = images.add(image);
+    for camera in &cameras {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(ImageRenderTarget::from(handle.clone())));
+    }
+    commands.insert_resource(CaptureTarget(handle));
 }
 
 /// The input state a scene holds at `frame`.
@@ -443,6 +471,7 @@ fn run_capture(
     mut input: ResMut<CatInput>,
     mut time: ResMut<Time<Virtual>>,
     pipelines_ready: Res<PipelinesReady>,
+    target: Res<CaptureTarget>,
     mut cats: Query<
         (
             &mut Transform,
@@ -518,7 +547,7 @@ fn run_capture(
     if let Some(index) = active.snaps.iter().position(|(f, _)| *f == active.frame) {
         let path = out.join(format!("{}-{:02}.png", active.scene.name, index));
         info!("capturing {}", path.display());
-        commands.spawn(Screenshot::primary_window()).observe(
+        commands.spawn(Screenshot::image(target.0.clone())).observe(
             move |captured: On<ScreenshotCaptured>, mut run: ResMut<CaptureRun>| {
                 if let Err(err) = save_png(&path, captured.image.clone()) {
                     error!("cannot save {}: {err}", path.display());
