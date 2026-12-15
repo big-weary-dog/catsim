@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use serde::Serialize;
 
 use crate::cat::bone_def;
-use crate::reference::{CatReference, JointCurve};
+use crate::reference::{CatReference, JointCurve, Rom};
 use crate::telemetry::joints::{LEGS, Side, Skeleton, bone_of};
 use crate::telemetry::record::{Record, RecordKind, Telemetry};
 use crate::telemetry::scenes::lab_scenes;
@@ -85,7 +85,7 @@ const SMOOTH_S: f32 = 0.25;
 /// A settled stand: body slower than this, m/s.
 const SETTLED_MPS: f32 = 0.05;
 /// A trunk half is upright when its dorsal axis is within this of vertical, deg.
-const UPRIGHT_DEG: f32 = 30.0;
+pub const UPRIGHT_DEG: f32 = 30.0;
 /// How long after fore touchdown the fore cushioning is looked for, s.
 const BUFFER_WINDOW_S: f32 = 0.3;
 
@@ -267,24 +267,35 @@ pub fn stride_curve(
     joint: &str,
     pct: &[f64],
 ) -> Option<Vec<f64>> {
+    let curves = stride_curves(records, ff, leg, joint, pct);
+    let n = curves.len() as f64;
+    (n > 0.0).then(|| {
+        (0..pct.len())
+            .map(|k| curves.iter().map(|c| c[k]).sum::<f64>() / n)
+            .collect()
+    })
+}
+
+/// A joint angle of one leg sampled at `pct` (0..100) of each of that leg's own strides, one curve per
+/// stride that has the joint throughout.
+pub fn stride_curves(
+    records: &[&Record],
+    ff: &Footfalls,
+    leg: usize,
+    joint: &str,
+    pct: &[f64],
+) -> Vec<Vec<f64>> {
     let name = LEGS[leg].0;
     let angle = |r: &Record| r.legs.get(name)?.joints.get(joint).copied();
-    let mut sums = vec![0.0; pct.len()];
-    let mut n = 0;
-    for w in ff.stances[leg].windows(2) {
-        let (t0, t1) = (f64::from(w[0].t_on), f64::from(w[1].t_on));
-        let samples: Option<Vec<f64>> = pct
-            .iter()
-            .map(|p| sample(records, (t0 + p / 100.0 * (t1 - t0)) as f32, angle))
-            .collect();
-        if let Some(samples) = samples {
-            for (s, v) in sums.iter_mut().zip(samples) {
-                *s += v;
-            }
-            n += 1;
-        }
-    }
-    (n > 0).then(|| sums.iter().map(|s| s / f64::from(n)).collect())
+    ff.stances[leg]
+        .windows(2)
+        .filter_map(|w| {
+            let (t0, t1) = (f64::from(w[0].t_on), f64::from(w[1].t_on));
+            pct.iter()
+                .map(|p| sample(records, (t0 + p / 100.0 * (t1 - t0)) as f32, angle))
+                .collect()
+        })
+        .collect()
 }
 
 /// Every metric measurable from `scene` in `t`.
@@ -376,6 +387,22 @@ enum Gait {
     Prowl,
 }
 
+/// The movement state a gait scene measures, by name (`MoveState`).
+pub fn gait_state(scene: &str) -> Option<&'static str> {
+    gait_of(scene).map(Gait::state)
+}
+
+impl Gait {
+    fn state(self) -> &'static str {
+        match self {
+            Gait::Walk => "Walk",
+            Gait::Trot => "Trot",
+            Gait::Gallop => "Gallop",
+            Gait::Prowl => "Prowl",
+        }
+    }
+}
+
 fn gait_of(scene: &str) -> Option<Gait> {
     match scene {
         "a-walk" => Some(Gait::Walk),
@@ -400,7 +427,7 @@ fn placed(frames: &[&Record]) -> usize {
         .unwrap_or(0)
 }
 
-fn by_kind(t: &Telemetry, kind: RecordKind) -> Vec<&Record> {
+pub fn by_kind(t: &Telemetry, kind: RecordKind) -> Vec<&Record> {
     let of_kind: Vec<&Record> = t.records.iter().filter(|r| r.kind == kind).collect();
     if of_kind.is_empty() {
         t.records.iter().collect()
@@ -456,7 +483,7 @@ fn sample(records: &[&Record], t: f32, f: impl Fn(&Record) -> Option<f32>) -> Op
     Some(f64::from(va + (vb - va) * k))
 }
 
-fn skeleton_map(r: &Record) -> BTreeMap<String, Transform> {
+pub fn skeleton_map(r: &Record) -> BTreeMap<String, Transform> {
     r.bones
         .iter()
         .map(|(name, pose)| {
@@ -601,10 +628,10 @@ fn stance(standing: &[&Record]) -> Vec<(&'static str, f64, &'static str)> {
     ]
 }
 
-/// The largest excursion of any recorded leg joint past its passive range, deg (0 when inside).
-fn rom_violation(reference: &CatReference, records: &[&Record]) -> f64 {
+/// Each recorded leg joint with a passive range, by its telemetry name.
+pub fn rom_limits(reference: &CatReference) -> [(&'static str, &Rom); 7] {
     let rom = &reference.joint_rom;
-    let limits = [
+    [
         ("shoulder", &rom.shoulder),
         ("elbow", &rom.elbow),
         ("carpus", &rom.carpus),
@@ -612,7 +639,12 @@ fn rom_violation(reference: &CatReference, records: &[&Record]) -> f64 {
         ("stifle", &rom.stifle),
         ("hock", &rom.tarsus),
         ("mtp", &rom.mtp),
-    ];
+    ]
+}
+
+/// The largest excursion of any recorded leg joint past its passive range, deg (0 when inside).
+fn rom_violation(reference: &CatReference, records: &[&Record]) -> f64 {
+    let limits = rom_limits(reference);
     let mut worst = 0.0_f64;
     for r in records {
         for leg in r.legs.values() {
@@ -647,7 +679,7 @@ fn longest_run<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
 }
 
 /// The steady part of a gait: its longest run of records, from the end of its first stride.
-fn gait_window<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
+pub fn gait_window<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
     let run = longest_run(records, state);
     let ff = footfalls(&run);
     match ff.strides.first() {
@@ -661,13 +693,7 @@ fn gait_metrics(
     frames: &[&Record],
     standing: &[&Record],
 ) -> Vec<(&'static str, f64, &'static str)> {
-    let state = match gait {
-        Gait::Walk => "Walk",
-        Gait::Trot => "Trot",
-        Gait::Gallop => "Gallop",
-        Gait::Prowl => "Prowl",
-    };
-    let window = gait_window(frames, state);
+    let window = gait_window(frames, gait.state());
     let ff = footfalls(&window);
     let period = ff.period();
     let frequency = 1.0 / period;
@@ -948,7 +974,7 @@ fn landing(frames: &[&Record]) -> (f64, f64) {
 
 /// The dorsal axis of the front (chest) or rear (pelvis) half of the trunk: the girdle bone's world
 /// rotation away from its rest orientation under the root, applied to up.
-fn trunk_up(sk: &Skeleton, front: bool) -> Option<Vec3> {
+pub fn trunk_up(sk: &Skeleton, front: bool) -> Option<Vec3> {
     let girdle = if front { "fore_girdle" } else { "hind_girdle" };
     let (name, _) = bone_of(girdle, Side::Left)?;
     let mut rest = Quat::IDENTITY;
@@ -1353,11 +1379,10 @@ fn strafe_drift(frames: &[&Record]) -> Option<f64> {
     worst
 }
 
-/// RMS error of each walk joint's stride curve against `gaits.walk.joint_curves`, deg.
-fn curve_errors(reference: &CatReference, window: &[&Record]) -> Vec<Metric> {
-    let ff = footfalls(window);
+/// Each `gaits.walk.joint_curves` curve by joint, with the legs (`LEGS` indices) it describes.
+pub fn walk_curves(reference: &CatReference) -> [(&'static str, &JointCurve, [usize; 2]); 7] {
     let curves = &reference.gaits.walk.joint_curves;
-    let table: [(&str, &JointCurve, [usize; 2]); 7] = [
+    [
         ("hip", &curves.hip, [2, 3]),
         ("stifle", &curves.stifle, [2, 3]),
         ("hock", &curves.hock, [2, 3]),
@@ -1365,8 +1390,13 @@ fn curve_errors(reference: &CatReference, window: &[&Record]) -> Vec<Metric> {
         ("shoulder", &curves.shoulder, [0, 1]),
         ("elbow", &curves.elbow, [0, 1]),
         ("carpus", &curves.carpus, [0, 1]),
-    ];
-    table
+    ]
+}
+
+/// RMS error of each walk joint's stride curve against `gaits.walk.joint_curves`, deg.
+fn curve_errors(reference: &CatReference, window: &[&Record]) -> Vec<Metric> {
+    let ff = footfalls(window);
+    walk_curves(reference)
         .iter()
         .map(|(joint, curve, legs)| {
             let sides: Vec<Vec<f64>> = legs
