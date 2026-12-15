@@ -1,6 +1,6 @@
 //! The cat: one root entity that later tasks hang the skeleton, mesh and physics on.
 
-mod skeleton;
+pub mod skeleton;
 
 use bevy::prelude::*;
 
