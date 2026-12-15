@@ -14,7 +14,12 @@
 //! devices, so the cat sees exactly what a player would send.
 //!
 //! Runs are repeatable: game time advances `1 / CAPTURE_HZ` per frame with one fixed (physics) step per
-//! frame, and the first scene starts only once render pipelines are compiled.
+//! frame, and the first scene starts only once render pipelines are compiled. `--fixed-hz <n>` runs physics
+//! at `n` steps per second instead, while frames stay at `CAPTURE_HZ`, as in real play where the two differ.
+//! `--telemetry` records each scene and writes `<dir>/<scene>-telemetry.json` (see `telemetry`).
+//!
+//! Each scene's span is announced: `SceneStarted` the frame the cat is placed at its start, `SceneEnded`
+//! the frame after its last snap or view is taken (before the frames are saved).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -63,7 +68,6 @@ pub struct ScriptedInput {
 
 impl ScriptedInput {
     /// Everything released, from `at` seconds.
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn at(at: f32) -> Self {
         Self {
             at,
@@ -74,25 +78,21 @@ impl ScriptedInput {
         }
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn moving(mut self, dir: Vec2) -> Self {
         self.move_dir = dir;
         self
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn prowling(mut self) -> Self {
         self.prowl = true;
         self
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn sprinting(mut self) -> Self {
         self.sprint = true;
         self
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn jumping(mut self) -> Self {
         self.jump = true;
         self
@@ -157,13 +157,11 @@ impl CaptureScene {
     }
 
     /// Runs the scene on course `stem` (a file in `assets/courses`) instead of home.
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn on_course(mut self, stem: impl Into<String>) -> Self {
         self.course = stem.into();
         self
     }
 
-    #[allow(dead_code, reason = "used by scenes that later tasks register")]
     pub fn with_inputs(mut self, inputs: Vec<ScriptedInput>) -> Self {
         self.inputs = inputs;
         self
@@ -336,24 +334,41 @@ impl AddCaptureScene for App {
     }
 }
 
-/// The command line of a capture run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How to run capture, shown on bad arguments.
+const USAGE: &str = "usage: catsim [--scene <name|all> --out <dir> [--telemetry] [--fixed-hz <n>]]";
+
+/// The command line of a capture run; a resource during one.
+#[derive(Resource, Debug, Clone, PartialEq)]
 pub struct CaptureArgs {
     /// A scene name, or `all`.
     pub scene: String,
     pub out: PathBuf,
+    /// Record each scene and write `<out>/<scene>-telemetry.json`.
+    pub telemetry: bool,
+    /// Fixed (physics) steps per second; `None` steps once per frame.
+    pub fixed_hz: Option<f64>,
 }
 
-/// Reads `--scene <name|all> --out <dir>` from the arguments after the program name.
-/// No `--scene` and no `--out` means this is not a capture run (`Ok(None)`).
+/// Reads `--scene <name|all> --out <dir> [--telemetry] [--fixed-hz <n>]` from the arguments after the
+/// program name. No arguments means this is not a capture run (`Ok(None)`).
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CaptureArgs>, String> {
     let mut scene = None;
     let mut out = None;
+    let mut fixed_hz = None;
+    let mut telemetry = false;
+    let mut any = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        any = true;
         let slot = match arg.as_str() {
             "--scene" => &mut scene,
             "--out" => &mut out,
+            "--fixed-hz" => &mut fixed_hz,
+            "--telemetry" if telemetry => return Err("`--telemetry` given twice".into()),
+            "--telemetry" => {
+                telemetry = true;
+                continue;
+            }
             _ => return Err(format!("unknown argument `{arg}`")),
         };
         let value = args
@@ -364,11 +379,25 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
             return Err(format!("`{arg}` given twice"));
         }
     }
+    let fixed_hz = match fixed_hz {
+        None => None,
+        Some(text) => match text.parse::<f64>() {
+            Ok(hz) if hz.is_finite() && hz > 0.0 => Some(hz),
+            _ => {
+                return Err(format!(
+                    "`--fixed-hz` needs a positive number, not `{text}`"
+                ));
+            }
+        },
+    };
     match (scene, out) {
-        (None, None) => Ok(None),
+        (None, None) if !any => Ok(None),
+        (None, None) => Err("`--telemetry` and `--fixed-hz` need `--scene` and `--out`".into()),
         (Some(scene), Some(out)) => Ok(Some(CaptureArgs {
             scene,
             out: out.into(),
+            telemetry,
+            fixed_hz,
         })),
         (Some(_), None) => Err("`--scene` needs `--out <dir>`".into()),
         (None, Some(_)) => Err("`--out` needs `--scene <name|all>`".into()),
@@ -402,6 +431,19 @@ pub fn default_plugins() -> PluginGroupBuilder {
         })
         .disable::<WinitPlugin>()
         .add(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+}
+
+/// A capture scene has started: the cat has been placed at its start this frame.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct SceneStarted {
+    pub name: String,
+    pub course: String,
+}
+
+/// A capture scene's last frame has run; this frame is the last of it.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct SceneEnded {
+    pub name: String,
 }
 
 /// A decoded picture: tightly packed RGBA8.
@@ -476,6 +518,8 @@ pub struct CapturePlugin;
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CaptureScenes>()
+            .add_message::<SceneStarted>()
+            .add_message::<SceneEnded>()
             .add_capture_scene(CaptureScene::new("idle", vec![0.0, 0.5, 1.0, 1.5]))
             // The game as a player first sees it, through the camera rig.
             .add_capture_scene(CaptureScene::new("overview", vec![0.5]).following());
@@ -484,15 +528,19 @@ impl Plugin for CapturePlugin {
             Ok(Some(args)) => args,
             Ok(None) => return,
             Err(err) => {
-                eprintln!("{err}\nusage: catsim [--scene <name|all> --out <dir>]");
+                eprintln!("{err}\n{USAGE}");
                 std::process::exit(2);
             }
         };
 
         let frame = Duration::from_secs_f64(1.0 / f64::from(CAPTURE_HZ));
+        let fixed = args
+            .fixed_hz
+            .map_or(Time::<Fixed>::from_duration(frame), Time::<Fixed>::from_hz);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(frame))
-            .insert_resource(Time::<Fixed>::from_duration(frame))
+            .insert_resource(fixed)
             .insert_resource(InputSource::Scripted)
+            .insert_resource(args.clone())
             .insert_resource(CaptureRun {
                 args,
                 queue: Vec::new(),
@@ -643,6 +691,8 @@ fn run_capture(
     mut active_course: ResMut<ActiveCourse>,
     loaded: Res<LoadedCourse>,
     mut cameras: Query<(Entity, &mut Transform), With<Camera3d>>,
+    mut started: MessageWriter<SceneStarted>,
+    mut ended: MessageWriter<SceneEnded>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -690,6 +740,10 @@ fn run_capture(
             Quat::from_rotation_y(loaded.file.start.heading),
         ));
         commands.queue(move |world: &mut World| place_cat(world, at, rotation));
+        started.write(SceneStarted {
+            name: scene.name.clone(),
+            course: scene.course.clone(),
+        });
         for (entity, mut camera) in &mut cameras {
             let home = *run.home_camera.get_or_insert(*camera);
             *camera = scene.camera_transform(home);
@@ -748,6 +802,9 @@ fn run_capture(
     }
     active.frame += 1;
     if active.shots.last().is_some_and(|s| s.frame < active.frame) {
+        ended.write(SceneEnded {
+            name: active.scene.name.clone(),
+        });
         run.phase = Phase::Draining { frames: 0 };
     }
 }
@@ -793,13 +850,39 @@ mod tests {
     #[test]
     fn args_parse() {
         assert_eq!(args(&[]), Ok(None));
+        let all = CaptureArgs {
+            scene: "all".into(),
+            out: "d".into(),
+            telemetry: false,
+            fixed_hz: None,
+        };
         assert_eq!(
             args(&["--out", "d", "--scene", "all"]),
+            Ok(Some(all.clone()))
+        );
+        assert_eq!(
+            args(&[
+                "--telemetry",
+                "--scene",
+                "all",
+                "--out",
+                "d",
+                "--fixed-hz",
+                "64"
+            ]),
             Ok(Some(CaptureArgs {
-                scene: "all".into(),
-                out: "d".into()
+                telemetry: true,
+                fixed_hz: Some(64.0),
+                ..all
             }))
         );
+        assert!(args(&["--scene", "a", "--out", "d", "--telemetry", "--telemetry"]).is_err());
+        for bad in ["0", "-5", "fast", "inf", "NaN"] {
+            assert!(args(&["--scene", "a", "--out", "d", "--fixed-hz", bad]).is_err());
+        }
+        assert!(args(&["--scene", "a", "--out", "d", "--fixed-hz"]).is_err());
+        assert!(args(&["--telemetry"]).is_err());
+        assert!(args(&["--fixed-hz", "64"]).is_err());
         assert!(args(&["--scene", "idle"]).is_err());
         assert!(args(&["--out", "d"]).is_err());
         assert!(args(&["--scene", "--out", "d"]).is_err());

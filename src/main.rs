@@ -8,6 +8,7 @@ mod movement;
 mod pose;
 #[allow(dead_code, reason = "reference data is consumed by later tasks")]
 mod reference;
+mod telemetry;
 mod tuning;
 mod world;
 
@@ -26,6 +27,7 @@ fn main() -> AppExit {
             tuning::TuningPlugin,
             camera_rig::CameraRigPlugin,
             capture::CapturePlugin,
+            telemetry::TelemetryPlugin,
         ))
         .run()
 }
