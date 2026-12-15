@@ -548,17 +548,22 @@ fn run_capture(
         let path = out.join(format!("{}-{:02}.png", active.scene.name, index));
         info!("capturing {}", path.display());
         commands.spawn(Screenshot::image(target.0.clone())).observe(
-            move |captured: On<ScreenshotCaptured>, mut run: ResMut<CaptureRun>| {
-                if let Err(err) = save_png(&path, captured.image.clone()) {
-                    error!("cannot save {}: {err}", path.display());
-                }
+            move |captured: On<ScreenshotCaptured>,
+                  mut run: ResMut<CaptureRun>,
+                  mut exit: MessageWriter<AppExit>| {
                 let decoded = decode(&captured.image);
-                if let Some(active) = run.current.as_mut() {
-                    active.snaps[index].1 = Some(decoded.unwrap_or(Rgba {
-                        width: 1,
-                        height: 1,
-                        data: vec![0; 4],
-                    }));
+                let saved = save_png(&path, captured.image.clone());
+                match (saved, decoded) {
+                    (Ok(()), Some(frame)) => {
+                        if let Some(active) = run.current.as_mut() {
+                            active.snaps[index].1 = Some(frame);
+                        }
+                    }
+                    (saved, _) => {
+                        let why = saved.err().unwrap_or_else(|| "cannot decode".into());
+                        error!("frame {}: {why}", path.display());
+                        exit.write(AppExit::error());
+                    }
                 }
             },
         );
