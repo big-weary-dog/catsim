@@ -26,5 +26,25 @@ and say why.
 
 ## Pictures
 
-The machine has a GPU and a display. For screenshots, give the game a way to run a scripted scene,
-save a PNG and exit, then save the PNGs where your brief says.
+The machine has a GPU and a display. Take pictures with a scripted scene, then save the PNGs where your
+brief says:
+
+    HEAVY_NOBROWSER=1 heavy cargo run -- --shot <scene> --out <dir>
+
+This runs the scene's steps, saves each capture as `<dir>/<name>.png` and exits with status 0 (2 for bad
+arguments or an unknown scene). Runs repeat exactly: one 1/60 s game frame and one physics step per frame,
+the keyboard and gamepad are ignored, and the scene starts once shaders are compiled. `overview` captures
+the starting view.
+
+Register scenes from your own module's plugin (never edit `src/shots.rs` to add one):
+
+    use crate::shots::{AddShotScene, InputField, Step};
+    app.add_shot_scene("jump", vec![
+        Step::camera(eye, target),          // camera pose, kept for the rest of the scene
+        Step::Move(Vec2::Y),                // CatInput::move_dir, camera-relative
+        Step::Hold(InputField::Jump),       // or Release; fields: Prowl, Jump
+        Step::wait(0.2),                    // seconds of game time
+        Step::capture("jump-takeoff"),      // saves jump-takeoff.png
+    ]);
+
+Game code reads the `CatInput` resource (`src/input.rs`), never raw keys, so scenes drive the cat.
