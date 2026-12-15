@@ -1,0 +1,13 @@
+(
+    land_min_impact_mps: 4.0,
+    roll_min_impact_mps: 9.0,
+    stumble_impact_mps: 15.0,
+    roll_angle_deg: 60.0,
+    roll_min_speed_mps: 0.5,
+    land_time_s: 0.2,
+    land_slow: 0.6,
+    roll_time_s: 0.45,
+    roll_speed_keep: 0.85,
+    stumble_time_s: 0.6,
+    stumble_speed_keep: 0.15,
+)
