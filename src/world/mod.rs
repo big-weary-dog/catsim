@@ -303,6 +303,9 @@ mod tests {
         let loaded = app.world().resource::<LoadedCourse>();
         assert_eq!(loaded.stem, "no-such-course");
         let start = loaded.file.start.at;
-        assert_eq!(app.world().get::<Transform>(cat).unwrap().translation, start);
+        assert_eq!(
+            app.world().get::<Transform>(cat).unwrap().translation,
+            start
+        );
     }
 }
