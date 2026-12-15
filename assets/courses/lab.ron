@@ -1,0 +1,40 @@
+// Lab: a measuring ground for the telemetry scenes (src/telemetry/scenes.rs), not a course to play.
+// A long flat lane along x at z = 0 for gait runs, an open pad for turn circles and strafes, ledges of
+// 0.5 and 1.0 m, drop platforms of 0.5, 1.0 and 1.5 m, and a wall corridor with box edges after it for a
+// camera pass. Rules: src/world/course.rs.
+(
+    name: "Lab",
+    start: (at: (0.0, 0.5, 0.0), heading: -1.5707964),
+    blocks: [
+        // Ledges, approached along +x at z = -15.
+        (id: Some("ledge-05"), at: (-5.0, 0.0, -15.0), size: (3.0, 0.5, 3.0), tone: Main),
+        (id: Some("ledge-10"), at: (5.0, 0.0, -15.0), size: (3.0, 1.0, 3.0), tone: Main),
+        // Drop platforms, walked off their +x edge at z = -30.
+        (id: Some("drop-05"), at: (-10.0, 0.0, -30.0), size: (3.0, 0.5, 3.0), tone: Accent),
+        (id: Some("drop-10"), at: (0.0, 0.0, -30.0), size: (3.0, 1.0, 3.0), tone: Accent),
+        (id: Some("drop-15"), at: (10.0, 0.0, -30.0), size: (3.0, 1.5, 3.0), tone: Accent),
+        // A corridor 1.6 m wide and 14 m long along +x at z = 30.
+        (id: Some("wall-n"), at: (0.0, 0.0, 28.8), size: (14.0, 2.5, 0.4), tone: Main),
+        (id: Some("wall-s"), at: (0.0, 0.0, 31.2), size: (14.0, 2.5, 0.4), tone: Main),
+        // Box edges either side of the line z = 30 after the corridor.
+        (id: Some("edge-1"), at: (10.0, 0.0, 28.6), size: (1.0, 1.0, 1.0), tone: Accent),
+        (id: Some("edge-2"), at: (13.0, 0.0, 31.4), size: (1.0, 1.0, 1.0), tone: Accent),
+        (id: Some("edge-3"), at: (16.0, 0.0, 28.7), size: (1.0, 1.5, 1.0), tone: Accent),
+        (id: Some("edge-4"), at: (19.0, 0.0, 31.3), size: (1.0, 1.5, 1.0), tone: Accent),
+    ],
+    // Up each ledge and off each drop platform. Checked by src/world/reach.rs.
+    route: [
+        "ledge-05", "ground", "ledge-10", "ground",
+        "drop-05", "ground", "drop-10", "ground", "drop-15", "ground",
+    ],
+    marks: [
+        // Ticks every 5 m along the gait lane, behind it as the side-on camera sees it.
+        (at: (-20.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (-15.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (-10.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (-5.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (5.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (10.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+        (at: (15.0, -1.0), size: (0.05, 0.6), tint: (0.6, 0.6, 0.6)),
+    ],
+)
