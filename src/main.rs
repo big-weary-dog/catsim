@@ -15,8 +15,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((DefaultPlugins, PhysicsPlugins::default()))
+    let mut app = App::new();
+    app.add_plugins((DefaultPlugins, PhysicsPlugins::default()))
         .add_plugins((
             world::WorldPlugin,
             playground::PlaygroundPlugin,
@@ -27,7 +27,10 @@ fn main() -> AppExit {
             tuning::TuningPlugin,
             camera_rig::CameraRigPlugin,
             capture::CapturePlugin,
-            shots::ShotsPlugin,
-        ))
-        .run()
+        ));
+    // `--scene` runs (capture) and `--shot` runs both script the game, so only one may take over.
+    if !capture::requested() {
+        app.add_plugins(shots::ShotsPlugin);
+    }
+    app.run()
 }
