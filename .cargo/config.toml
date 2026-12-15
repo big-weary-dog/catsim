@@ -1,0 +1,14 @@
+# One build folder for every checkout on this machine (main, worker trees, the merge train), so Bevy
+# compiles once instead of once per worktree. Cargo locks it, so parallel builds wait their turn.
+[build]
+target-dir = "/var/tmp/dog/catsim-target"
+# A cold Bevy build at full width filled emperor's memory (owner got alerts, 15 Dec): 4 jobs and light debug info.
+jobs = 4
+
+# Bevy's recommended dev profile: our code unoptimised for fast rebuilds, dependencies optimised so the game runs.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
