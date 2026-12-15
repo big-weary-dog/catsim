@@ -1,9 +1,682 @@
-//! Capture tooling beyond `shots` (recordings, frame sequences). A stub until the capture task fills it.
+//! Motion capture scenes: `cargo run -- --scene <name|all> --out <dir>` puts the cat at a scene's start,
+//! feeds its scripted inputs, saves the frames the scene asks for as `<dir>/<scene>-<NN>.png` plus a contact
+//! sheet `<dir>/<scene>-sheet.png` (frames tiled left to right), then exits (status 0, or 2 for bad
+//! arguments or an unknown scene). `all` runs every registered scene in turn.
+//!
+//! Plugins register scenes from their own files: `app.add_capture_scene(CaptureScene::new("run-turn", ..))`.
+//! A scene's inputs write `CatInput` while `InputSource::Scripted` keeps `movement::input` from reading
+//! devices, so the cat sees exactly what a player would send.
+//!
+//! Runs are repeatable: game time advances `1 / CAPTURE_HZ` per frame with one fixed (physics) step per
+//! frame, and the first scene starts only once render pipelines are compiled. This is separate from the
+//! `--shot` mode in `shots`, which `main` leaves out of capture runs.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use avian3d::prelude::{AngularVelocity, LinearVelocity};
+use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, PipelineCache, TextureDimension, TextureFormat};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
+use bevy::time::TimeUpdateStrategy;
+use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
+
+use crate::cat::{CAT_SPAWN, Cat};
+use crate::input::{CatInput, InputSource, InputSystems};
+
+/// Frames (and fixed steps) per second of game time in capture mode.
+pub const CAPTURE_HZ: u32 = 60;
+/// Window size in capture mode, so every run saves the same size of picture.
+const CAPTURE_RESOLUTION: (u32, u32) = (1280, 720);
+/// Consecutive frames with every pipeline compiled before the first scene starts.
+const READY_FRAMES: u32 = 10;
+/// Give up waiting for pipelines after this many frames and start anyway.
+const MAX_WARMUP_FRAMES: u32 = 3000;
+/// Fail if frames are still unsaved this many frames after a scene's last snap.
+const MAX_DRAIN_FRAMES: u32 = 600;
+/// Widest a contact sheet may get, in pixels; tiles shrink to fit.
+const SHEET_MAX_WIDTH: u32 = 4096;
+/// Tile width limits on a contact sheet, in pixels.
+const TILE_WIDTH_RANGE: (u32, u32) = (160, 480);
+
+/// The held inputs from `at` seconds into a scene until the next entry replaces them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScriptedInput {
+    pub at: f32,
+    /// Camera-relative move direction, +y forward (`CatInput::move_dir`).
+    pub move_dir: Vec2,
+    pub prowl: bool,
+    pub sprint: bool,
+    pub jump: bool,
+}
+
+impl ScriptedInput {
+    /// Everything released, from `at` seconds.
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn at(at: f32) -> Self {
+        Self {
+            at,
+            move_dir: Vec2::ZERO,
+            prowl: false,
+            sprint: false,
+            jump: false,
+        }
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn moving(mut self, dir: Vec2) -> Self {
+        self.move_dir = dir;
+        self
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn prowling(mut self) -> Self {
+        self.prowl = true;
+        self
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn sprinting(mut self) -> Self {
+        self.sprint = true;
+        self
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn jumping(mut self) -> Self {
+        self.jump = true;
+        self
+    }
+}
+
+/// One scripted scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureScene {
+    /// File stem of the output and the name given to `--scene`.
+    pub name: String,
+    /// Where the cat starts (world space).
+    pub start: Vec3,
+    /// Which way the cat faces, in radians about +Y; 0 faces -Z, positive turns left.
+    pub heading: f32,
+    /// Input changes over time; before the first entry nothing is held.
+    pub inputs: Vec<ScriptedInput>,
+    /// Seconds into the scene at which to save a frame, each used once.
+    pub snaps: Vec<f32>,
+}
+
+impl CaptureScene {
+    pub fn new(name: impl Into<String>, snaps: Vec<f32>) -> Self {
+        Self {
+            name: name.into(),
+            start: CAT_SPAWN,
+            heading: 0.0,
+            inputs: Vec::new(),
+            snaps,
+        }
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn starting_at(mut self, start: Vec3, heading: f32) -> Self {
+        self.start = start;
+        self.heading = heading;
+        self
+    }
+
+    #[allow(dead_code, reason = "used by scenes that later tasks register")]
+    pub fn with_inputs(mut self, inputs: Vec<ScriptedInput>) -> Self {
+        self.inputs = inputs;
+        self
+    }
+
+    /// Checks the name is a plain file stem, times are finite and not negative, inputs are in time order
+    /// and there is at least one snap, each at its own frame.
+    pub fn validate(&self) -> Result<(), String> {
+        let plain = !self.name.is_empty()
+            && self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !plain || self.name == "all" {
+            return Err(format!(
+                "name `{}` must be letters, digits, `-` or `_`, and not `all`",
+                self.name
+            ));
+        }
+        if self.snaps.is_empty() {
+            return Err("needs at least one snap".into());
+        }
+        if !self.heading.is_finite() || !self.start.is_finite() {
+            return Err("start or heading is not finite".into());
+        }
+        let times = self.snaps.iter().chain(self.inputs.iter().map(|i| &i.at));
+        if let Some(t) = times.into_iter().find(|t| !t.is_finite() || **t < 0.0) {
+            return Err(format!("bad time {t}"));
+        }
+        if self.inputs.windows(2).any(|w| w[0].at > w[1].at) {
+            return Err("inputs are not in time order".into());
+        }
+        let mut frames: Vec<u32> = self.snaps.iter().map(|t| frame_of(*t)).collect();
+        frames.sort_unstable();
+        if frames.windows(2).any(|w| w[0] == w[1]) {
+            return Err("two snaps land on the same frame".into());
+        }
+        Ok(())
+    }
+}
+
+/// The frame a time falls on.
+fn frame_of(secs: f32) -> u32 {
+    (secs * CAPTURE_HZ as f32).round() as u32
+}
+
+/// Every registered scene by name. Add to it from a plugin's `build`, or with `AddCaptureScene`.
+#[derive(Resource, Default)]
+pub struct CaptureScenes(BTreeMap<String, CaptureScene>);
+
+impl CaptureScenes {
+    /// Panics if the scene is invalid or its name is taken, so mistakes show up on any run.
+    pub fn add(&mut self, scene: CaptureScene) {
+        if let Err(err) = scene.validate() {
+            panic!("capture scene `{}`: {err}", scene.name);
+        }
+        let name = scene.name.clone();
+        if self.0.insert(name.clone(), scene).is_some() {
+            panic!("capture scene `{name}` is registered twice");
+        }
+    }
+}
+
+/// `app.add_capture_scene(..)` from any plugin, whatever order the plugins build in.
+pub trait AddCaptureScene {
+    fn add_capture_scene(&mut self, scene: CaptureScene) -> &mut Self;
+}
+
+impl AddCaptureScene for App {
+    fn add_capture_scene(&mut self, scene: CaptureScene) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<CaptureScenes>()
+            .add(scene);
+        self
+    }
+}
+
+/// The command line of a capture run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureArgs {
+    /// A scene name, or `all`.
+    pub scene: String,
+    pub out: PathBuf,
+}
+
+/// Reads `--scene <name|all> --out <dir>` from the arguments after the program name.
+/// No `--scene` and no `--out` means this is not a capture run (`Ok(None)`).
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CaptureArgs>, String> {
+    let mut scene = None;
+    let mut out = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--scene" => &mut scene,
+            "--out" => &mut out,
+            _ => return Err(format!("unknown argument `{arg}`")),
+        };
+        let value = args
+            .next()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(|| format!("`{arg}` needs a value"))?;
+        if slot.replace(value).is_some() {
+            return Err(format!("`{arg}` given twice"));
+        }
+    }
+    match (scene, out) {
+        (None, None) => Ok(None),
+        (Some(scene), Some(out)) => Ok(Some(CaptureArgs {
+            scene,
+            out: out.into(),
+        })),
+        (Some(_), None) => Err("`--scene` needs `--out <dir>`".into()),
+        (None, Some(_)) => Err("`--out` needs `--scene <name|all>`".into()),
+    }
+}
+
+/// Whether the command line asks for a capture run, so `main` can leave `--shot` mode out.
+pub fn requested() -> bool {
+    std::env::args().skip(1).any(|a| a == "--scene")
+}
+
+/// A decoded picture: tightly packed RGBA8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rgba {
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+}
+
+/// Tiles frames left to right in one row, each shrunk (box filter) to a common tile width that keeps
+/// the sheet within `SHEET_MAX_WIDTH`. Frames must share a size.
+fn contact_sheet(frames: &[Rgba]) -> Rgba {
+    let first = &frames[0];
+    let count = frames.len() as u32;
+    let tile_w = (SHEET_MAX_WIDTH / count)
+        .clamp(TILE_WIDTH_RANGE.0, TILE_WIDTH_RANGE.1)
+        .min(first.width)
+        .max(1);
+    let tile_h = (first.height * tile_w / first.width).max(1);
+    let width = tile_w * count;
+    let mut data = vec![0u8; (width * tile_h * 4) as usize];
+    for (i, frame) in frames.iter().enumerate() {
+        for ty in 0..tile_h {
+            let sy = (ty * frame.height / tile_h)..((ty + 1) * frame.height / tile_h).max(ty + 1);
+            for tx in 0..tile_w {
+                let sx = (tx * frame.width / tile_w)..((tx + 1) * frame.width / tile_w).max(tx + 1);
+                let mut sum = [0u32; 4];
+                let mut n = 0;
+                for y in sy.clone().filter(|y| *y < frame.height) {
+                    for x in sx.clone().filter(|x| *x < frame.width) {
+                        let at = ((y * frame.width + x) * 4) as usize;
+                        for c in 0..4 {
+                            sum[c] += u32::from(frame.data[at + c]);
+                        }
+                        n += 1;
+                    }
+                }
+                let out = ((ty * width + i as u32 * tile_w + tx) * 4) as usize;
+                for c in 0..4 {
+                    data[out + c] = (sum[c] / n.max(1)) as u8;
+                }
+            }
+        }
+    }
+    Rgba {
+        width,
+        height: tile_h,
+        data,
+    }
+}
+
+fn save_png(path: &std::path::Path, image: Image) -> Result<(), String> {
+    image
+        .try_into_dynamic()
+        .map_err(|e| e.to_string())?
+        .save(path)
+        .map_err(|e| e.to_string())
+}
+
+fn decode(image: &Image) -> Option<Rgba> {
+    let rgba = image.clone().try_into_dynamic().ok()?.to_rgba8();
+    Some(Rgba {
+        width: rgba.width(),
+        height: rgba.height(),
+        data: rgba.into_raw(),
+    })
+}
 
 pub struct CapturePlugin;
 
 impl Plugin for CapturePlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CaptureScenes>()
+            .add_capture_scene(CaptureScene::new("idle", vec![0.0, 0.5, 1.0, 1.5]));
+
+        let args = match parse_args(std::env::args().skip(1)) {
+            Ok(Some(args)) => args,
+            // `--shot` runs and normal runs are not ours (and `--shot` args are not an error here).
+            Ok(None) => return,
+            Err(_) if !requested() => return,
+            Err(err) => {
+                eprintln!("{err}\nusage: catsim [--scene <name|all> --out <dir>]");
+                std::process::exit(2);
+            }
+        };
+
+        let frame = Duration::from_secs_f64(1.0 / f64::from(CAPTURE_HZ));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame))
+            .insert_resource(Time::<Fixed>::from_duration(frame))
+            .insert_resource(InputSource::Scripted)
+            .insert_resource(CaptureRun {
+                args,
+                queue: Vec::new(),
+                phase: Phase::Warmup {
+                    frames: 0,
+                    ready: 0,
+                },
+                current: None,
+            })
+            .init_resource::<PipelinesReady>()
+            .add_systems(Startup, size_window)
+            .add_systems(PostStartup, render_off_screen)
+            .add_systems(PreUpdate, run_capture.in_set(InputSystems::Read));
+        app.sub_app_mut(RenderApp)
+            .add_systems(ExtractSchedule, update_pipelines_ready);
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(run) = app.world().get_resource::<CaptureRun>() else {
+            return;
+        };
+        let scenes = &app.world().resource::<CaptureScenes>().0;
+        let queue: Vec<CaptureScene> = if run.args.scene == "all" {
+            scenes.values().cloned().collect()
+        } else if let Some(scene) = scenes.get(&run.args.scene) {
+            vec![scene.clone()]
+        } else {
+            let known: Vec<_> = scenes.keys().map(String::as_str).collect();
+            eprintln!(
+                "unknown scene `{}`; known scenes: all, {}",
+                run.args.scene,
+                known.join(", ")
+            );
+            std::process::exit(2);
+        };
+        if let Err(err) = std::fs::create_dir_all(&run.args.out) {
+            eprintln!("cannot create {}: {err}", run.args.out.display());
+            std::process::exit(2);
+        }
+        let mut queue = queue;
+        queue.reverse();
+        app.world_mut().resource_mut::<CaptureRun>().queue = queue;
+        // Game time stands still until the first scene starts.
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    }
+}
+
+#[derive(Resource)]
+struct CaptureRun {
+    args: CaptureArgs,
+    /// Scenes still to run, the next one last.
+    queue: Vec<CaptureScene>,
+    phase: Phase,
+    current: Option<Active>,
+}
+
+enum Phase {
+    Warmup {
+        frames: u32,
+        ready: u32,
+    },
+    Running,
+    /// The current scene has asked for all its frames; waiting for them to arrive.
+    Draining {
+        frames: u32,
+    },
+}
+
+/// The scene being run.
+struct Active {
+    scene: CaptureScene,
+    /// Frames since the scene started.
+    frame: u32,
+    /// Snap frames in order, each with the picture once saved.
+    snaps: Vec<(u32, Option<Rgba>)>,
+}
+
+/// Whether the render world has compiled every pipeline it has been asked for.
+#[derive(Resource, Default)]
+struct PipelinesReady(bool);
+
+fn update_pipelines_ready(mut main_world: ResMut<MainWorld>, pipelines: Res<PipelineCache>) {
+    if let Some(mut ready) = main_world.get_resource_mut::<PipelinesReady>() {
+        ready.0 = pipelines.waiting_pipelines().count() == 0;
+    }
+}
+
+fn size_window(mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    window.resolution = WindowResolution::new(CAPTURE_RESOLUTION.0, CAPTURE_RESOLUTION.1);
+    window.present_mode = PresentMode::AutoNoVsync;
+    // Never put a window on the owner's desktop.
+    window.visible = false;
+}
+
+/// The image every capture renders to. A hidden window renders nothing, so the camera draws here instead.
+#[derive(Resource)]
+struct CaptureTarget(Handle<Image>);
+
+fn render_off_screen(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    cameras: Query<Entity, With<Camera3d>>,
+) {
+    let image = Image::new_target_texture(
+        CAPTURE_RESOLUTION.0,
+        CAPTURE_RESOLUTION.1,
+        TextureFormat::Rgba8UnormSrgb,
+        None,
+    );
+    let handle = images.add(image);
+    for camera in &cameras {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(ImageRenderTarget::from(handle.clone())));
+    }
+    commands.insert_resource(CaptureTarget(handle));
+}
+
+/// The input state a scene holds at `frame`.
+fn input_at(scene: &CaptureScene, frame: u32) -> ScriptedInput {
+    scene
+        .inputs
+        .iter()
+        .rev()
+        .find(|i| frame_of(i.at) <= frame)
+        .copied()
+        .unwrap_or(ScriptedInput::at(0.0))
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run_capture(
+    mut commands: Commands,
+    mut run: ResMut<CaptureRun>,
+    mut input: ResMut<CatInput>,
+    mut time: ResMut<Time<Virtual>>,
+    pipelines_ready: Res<PipelinesReady>,
+    target: Res<CaptureTarget>,
+    mut cats: Query<
+        (
+            &mut Transform,
+            Option<&mut LinearVelocity>,
+            Option<&mut AngularVelocity>,
+        ),
+        With<Cat>,
+    >,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let run = &mut *run;
+    match &mut run.phase {
+        Phase::Warmup { frames, ready } => {
+            *frames += 1;
+            *ready = if pipelines_ready.0 { *ready + 1 } else { 0 };
+            if *ready < READY_FRAMES && *frames < MAX_WARMUP_FRAMES {
+                return;
+            }
+            if *ready < READY_FRAMES {
+                warn!("pipelines still compiling after {frames} frames; starting anyway");
+            }
+            time.unpause();
+            run.phase = Phase::Running;
+        }
+        Phase::Draining { frames } => {
+            *frames += 1;
+            let active = run.current.as_ref().expect("draining a scene");
+            if active.snaps.iter().all(|(_, shot)| shot.is_some()) {
+                finish_scene(run, &mut exit);
+            } else if *frames > MAX_DRAIN_FRAMES {
+                error!("scene `{}`: frames never arrived", active.scene.name);
+                exit.write(AppExit::error());
+            }
+            return;
+        }
+        Phase::Running => {}
+    }
+
+    if run.current.is_none() {
+        let Some(scene) = run.queue.pop() else {
+            exit.write(AppExit::Success);
+            return;
+        };
+        info!("capture scene `{}` starting", scene.name);
+        for (mut transform, linear, angular) in &mut cats {
+            *transform = Transform::from_translation(scene.start)
+                .with_rotation(Quat::from_rotation_y(scene.heading));
+            if let Some(mut v) = linear {
+                v.0 = Vec3::ZERO;
+            }
+            if let Some(mut v) = angular {
+                v.0 = Vec3::ZERO;
+            }
+        }
+        let mut frames: Vec<u32> = scene.snaps.iter().map(|t| frame_of(*t)).collect();
+        frames.sort_unstable();
+        run.current = Some(Active {
+            snaps: frames.into_iter().map(|f| (f, None)).collect(),
+            scene,
+            frame: 0,
+        });
+    }
+
+    let out = run.args.out.clone();
+    let active = run.current.as_mut().expect("scene is active");
+    let held = input_at(&active.scene, active.frame);
+    input.move_dir = held.move_dir.clamp_length_max(1.0);
+    input.prowl = held.prowl;
+    input.sprint = held.sprint;
+    input.jump = held.jump;
+    input.look = Vec2::ZERO;
+
+    if let Some(index) = active.snaps.iter().position(|(f, _)| *f == active.frame) {
+        let path = out.join(format!("{}-{:02}.png", active.scene.name, index));
+        info!("capturing {}", path.display());
+        commands.spawn(Screenshot::image(target.0.clone())).observe(
+            move |captured: On<ScreenshotCaptured>,
+                  mut run: ResMut<CaptureRun>,
+                  mut exit: MessageWriter<AppExit>| {
+                let decoded = decode(&captured.image);
+                let saved = save_png(&path, captured.image.clone());
+                match (saved, decoded) {
+                    (Ok(()), Some(frame)) => {
+                        if let Some(active) = run.current.as_mut() {
+                            active.snaps[index].1 = Some(frame);
+                        }
+                    }
+                    (saved, _) => {
+                        let why = saved.err().unwrap_or_else(|| "cannot decode".into());
+                        error!("frame {}: {why}", path.display());
+                        exit.write(AppExit::error());
+                    }
+                }
+            },
+        );
+    }
+    active.frame += 1;
+    if active.snaps.last().is_some_and(|(f, _)| *f < active.frame) {
+        run.phase = Phase::Draining { frames: 0 };
+    }
+}
+
+/// Saves the finished scene's contact sheet and moves on to the next scene.
+fn finish_scene(run: &mut CaptureRun, exit: &mut MessageWriter<AppExit>) {
+    let active = run.current.take().expect("finishing a scene");
+    let frames: Vec<Rgba> = active.snaps.into_iter().filter_map(|(_, s)| s).collect();
+    let sheet = contact_sheet(&frames);
+    let path = run
+        .args
+        .out
+        .join(format!("{}-sheet.png", active.scene.name));
+    let image = Image::new(
+        Extent3d {
+            width: sheet.width,
+            height: sheet.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        sheet.data,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
+    match save_png(&path, image) {
+        Ok(()) => info!("saved {}", path.display()),
+        Err(err) => {
+            error!("cannot save {}: {err}", path.display());
+            exit.write(AppExit::error());
+        }
+    }
+    run.phase = Phase::Running;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Option<CaptureArgs>, String> {
+        parse_args(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn args_parse() {
+        assert_eq!(args(&[]), Ok(None));
+        assert_eq!(
+            args(&["--out", "d", "--scene", "all"]),
+            Ok(Some(CaptureArgs {
+                scene: "all".into(),
+                out: "d".into()
+            }))
+        );
+        assert!(args(&["--scene", "idle"]).is_err());
+        assert!(args(&["--out", "d"]).is_err());
+        assert!(args(&["--scene", "--out", "d"]).is_err());
+        assert!(args(&["--scene", "a", "--scene", "b", "--out", "d"]).is_err());
+        assert!(args(&["--shot", "overview"]).is_err());
+    }
+
+    #[test]
+    fn validation_rejects_bad_scenes() {
+        assert!(CaptureScene::new("ok_1", vec![0.0, 1.0]).validate().is_ok());
+        assert!(CaptureScene::new("", vec![0.0]).validate().is_err());
+        assert!(CaptureScene::new("all", vec![0.0]).validate().is_err());
+        assert!(CaptureScene::new("../x", vec![0.0]).validate().is_err());
+        assert!(CaptureScene::new("a", vec![]).validate().is_err());
+        assert!(CaptureScene::new("a", vec![-1.0]).validate().is_err());
+        assert!(CaptureScene::new("a", vec![f32::NAN]).validate().is_err());
+        assert!(CaptureScene::new("a", vec![1.0, 1.0]).validate().is_err());
+        let unordered = CaptureScene::new("a", vec![1.0])
+            .with_inputs(vec![ScriptedInput::at(1.0), ScriptedInput::at(0.5)]);
+        assert!(unordered.validate().is_err());
+    }
+
+    #[test]
+    fn registering_twice_panics() {
+        let mut app = App::new();
+        app.add_capture_scene(CaptureScene::new("x", vec![0.0]));
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.add_capture_scene(CaptureScene::new("x", vec![0.0]));
+        }));
+        assert!(again.is_err());
+    }
+
+    #[test]
+    fn inputs_hold_until_replaced() {
+        let scene = CaptureScene::new("a", vec![1.0]).with_inputs(vec![
+            ScriptedInput::at(0.5).moving(Vec2::Y).sprinting(),
+            ScriptedInput::at(1.0).jumping(),
+        ]);
+        assert_eq!(input_at(&scene, 0), ScriptedInput::at(0.0));
+        let held = input_at(&scene, 30);
+        assert!(held.sprint && held.move_dir == Vec2::Y && !held.jump);
+        let held = input_at(&scene, 60);
+        assert!(held.jump && !held.sprint);
+    }
+
+    #[test]
+    fn contact_sheet_tiles_left_to_right() {
+        let solid = |v: u8| Rgba {
+            width: 320,
+            height: 180,
+            data: vec![v; 320 * 180 * 4],
+        };
+        let sheet = contact_sheet(&[solid(10), solid(200)]);
+        assert_eq!((sheet.width, sheet.height), (320 * 2, 180));
+        let px = |x: u32| sheet.data[(x * 4) as usize];
+        assert_eq!((px(0), px(319), px(320), px(639)), (10, 10, 200, 200));
+    }
 }

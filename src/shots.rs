@@ -218,10 +218,10 @@ impl ShotRunner {
     }
 }
 
-/// `DefaultPlugins`, made headless for a shot run. With any command-line arguments (a shot run, or bad
-/// arguments that `ShotsPlugin` rejects) there is no window and no winit: Bevy's schedule runner drives
-/// the frames and the scene renders to an image (see `target_image`), so shot mode never puts anything on
-/// screen. A hidden window is not enough: Wayland ignores `Window::visible`.
+/// `DefaultPlugins`, made headless for scripted runs. With any command-line arguments (a `--shot` or
+/// `--scene` run, or bad arguments) there is no window and no winit: Bevy's schedule runner drives the
+/// frames and the camera renders to an image (see `target_image`), so nothing ever shows on screen. A
+/// hidden window is not enough: Wayland ignores `Window::visible`.
 pub fn default_plugins() -> PluginGroupBuilder {
     if matches!(parse_args(std::env::args().skip(1)), Ok(None)) {
         return DefaultPlugins.build();
