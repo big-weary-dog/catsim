@@ -1,0 +1,32 @@
+# Playing catsim
+
+The owner's play command, from any catsim checkout:
+
+```sh
+scripts/play.sh
+```
+
+It builds that checkout's code and opens the game in a window on emperor's desktop, detached, so the
+terminal is free straight away. Arguments go to the game. The game's log is `/tmp/catsim-play.log`, and
+tuning saved in game goes to that checkout's `assets/tuning`.
+
+Agents never run this: they stay headless (`--shot`, see AGENTS.md).
+
+## Why it is fast
+
+After a one-line change in `src/` the rebuild takes about 1.5 s and the window is up about 1 s later; with
+nothing changed the build check takes a quarter of a second. Most of the rebuild is compiling catsim
+itself (about 0.75 s) and linking it (about 0.5 s).
+
+- It builds the `play` profile (`cargo play`, an alias in `.cargo/config.toml`). It turns on the `dev`
+  feature, which links Bevy as one shared library (`bevy/dynamic_linking`), so a change relinks a small
+  binary instead of all of Bevy, and it drops debug info from catsim's own code.
+- The `play` profile builds into its own folder of the shared target dir, so worker trees' and the gate's
+  debug builds never overwrite it, and Cargo's per-crate locks mean it doesn't wait for theirs.
+- Rust links with `rust-lld` by default on this machine (rustc 1.90 and later), the fastest linker
+  available without installing one.
+- Release builds, `cargo build`, `cargo test` and the gate never use the `dev` feature or the `play`
+  profile.
+
+The first play build in a fresh target dir compiles all of Bevy again (about 4 minutes at 4 jobs),
+because shared-library Bevy is built differently from the debug builds.
