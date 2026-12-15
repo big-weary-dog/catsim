@@ -18,6 +18,9 @@
 //! at `n` steps per second instead, while frames stay at `CAPTURE_HZ`, as in real play where the two differ.
 //! `--telemetry` records each scene and writes `<dir>/<scene>-telemetry.json` (see `telemetry`).
 //!
+//! `SceneStage` puts a scene on stage and plays its inputs; `analysis::run` uses it too, to run scenes
+//! in-process for the checks with no window and no GPU (`gpu_free_plugins`).
+//!
 //! Each scene's span is announced: `SceneStarted` the frame the cat is placed at its start, `SceneEnded`
 //! the frame after its last snap or view is taken (before the frames are saved).
 
@@ -27,6 +30,7 @@ use std::time::Duration;
 
 use bevy::app::{PluginGroupBuilder, ScheduleRunnerPlugin};
 use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, PipelineCache, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -107,6 +111,13 @@ pub struct CaptureView {
     pub eye: Vec3,
     pub target: Vec3,
     pub name: String,
+}
+
+impl CaptureView {
+    /// Where the camera is during this view.
+    fn camera(&self) -> Transform {
+        Transform::from_translation(self.eye).looking_at(self.target, Vec3::Y)
+    }
 }
 
 /// One scripted scene.
@@ -275,14 +286,12 @@ impl CaptureScene {
             .map(|(i, frame)| Shot {
                 frame,
                 stem: format!("{}-{i:02}", self.name),
-                camera: None,
                 image: None,
             })
             .collect();
         shots.extend(self.views.iter().map(|v| Shot {
             frame: frame_of(v.at),
             stem: format!("{}-{}", self.name, v.name),
-            camera: Some(Transform::from_translation(v.eye).looking_at(v.target, Vec3::Y)),
             image: None,
         }));
         shots.sort_by_key(|s| s.frame);
@@ -300,7 +309,12 @@ fn plain_stem(name: &str) -> bool {
 
 /// The frame a time falls on.
 fn frame_of(secs: f32) -> u32 {
-    (secs * CAPTURE_HZ as f32).round() as u32
+    frame_at(secs, CAPTURE_HZ as f32)
+}
+
+/// The frame a time falls on at `hz` frames per second.
+fn frame_at(secs: f32, hz: f32) -> u32 {
+    (secs * hz).round() as u32
 }
 
 /// Every registered scene by name. Add to it from a plugin's `build`, or with `AddCaptureScene`.
@@ -431,6 +445,29 @@ pub fn default_plugins() -> PluginGroupBuilder {
         })
         .disable::<WinitPlugin>()
         .add(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+}
+
+/// `DefaultPlugins` for in-process runs (`analysis::run`): no window, no winit and no GPU, so there is no
+/// render world and meshes stay readable in the main world. The caller steps the app with `App::update`.
+/// No logger either: a test binary builds many apps, and only one may install it.
+#[cfg(test)]
+pub fn gpu_free_plugins() -> PluginGroupBuilder {
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .set(bevy::render::RenderPlugin {
+            render_creation: bevy::render::settings::WgpuSettings {
+                backends: None,
+                ..default()
+            }
+            .into(),
+            ..default()
+        })
+        .disable::<WinitPlugin>()
+        .disable::<bevy::log::LogPlugin>()
 }
 
 /// A capture scene has started: the cat has been placed at its start this frame.
@@ -630,8 +667,6 @@ struct Shot {
     frame: u32,
     /// The file stem it is saved under.
     stem: String,
-    /// Where a view puts the camera on this frame.
-    camera: Option<Transform>,
     image: Option<Rgba>,
 }
 
@@ -669,29 +704,88 @@ fn render_off_screen(
     commands.insert_resource(CaptureTarget(handle));
 }
 
-/// The input state a scene holds at `frame`.
-fn input_at(scene: &CaptureScene, frame: u32) -> ScriptedInput {
+/// The input state a scene holds at `frame` of a run at `hz` frames per second.
+fn input_at(scene: &CaptureScene, frame: u32, hz: f32) -> ScriptedInput {
     scene
         .inputs
         .iter()
         .rev()
-        .find(|i| frame_of(i.at) <= frame)
+        .find(|i| frame_at(i.at, hz) <= frame)
         .copied()
         .unwrap_or(ScriptedInput::at(0.0))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What puts a scene on stage and plays it: the course, the cat's start, the camera and the scripted
+/// inputs. Capture and `analysis::run` both run scenes through it, in `InputSystems::Read` after
+/// `sync_course`.
+#[derive(SystemParam)]
+pub struct SceneStage<'w, 's> {
+    pub commands: Commands<'w, 's>,
+    input: ResMut<'w, CatInput>,
+    active_course: ResMut<'w, ActiveCourse>,
+    loaded: Res<'w, LoadedCourse>,
+    cameras: Query<'w, 's, (Entity, &'static mut Transform), With<Camera3d>>,
+    started: MessageWriter<'w, SceneStarted>,
+}
+
+impl SceneStage<'_, '_> {
+    /// Starts `scene`: places the cat at its start, puts the camera where the scene wants it (`home` is
+    /// the game camera's place before the first scene, saved on the first call) and sends `SceneStarted`.
+    /// Returns false, starting nothing, while its course is not yet loaded; `sync_course` swaps it in
+    /// before this runs next frame.
+    pub fn start(&mut self, scene: &CaptureScene, home: &mut Option<Transform>) -> bool {
+        if self.loaded.stem != scene.course {
+            self.active_course
+                .set_if_neq(ActiveCourse(scene.course.clone()));
+            return false;
+        }
+        info!("capture scene `{}` starting", scene.name);
+        let (at, rotation) = scene.start.unwrap_or((
+            self.loaded.file.start.at,
+            Quat::from_rotation_y(self.loaded.file.start.heading),
+        ));
+        self.commands
+            .queue(move |world: &mut World| place_cat(world, at, rotation));
+        self.started.write(SceneStarted {
+            name: scene.name.clone(),
+            course: scene.course.clone(),
+        });
+        for (entity, mut camera) in &mut self.cameras {
+            let home = *home.get_or_insert(*camera);
+            *camera = scene.camera_transform(home);
+            // Only a scene that asks for it gets the camera rig; the others keep their fixed camera.
+            if !scene.follow {
+                self.commands.entity(entity).insert(FixedCamera);
+            } else {
+                self.commands.entity(entity).remove::<FixedCamera>();
+            }
+        }
+        true
+    }
+
+    /// Plays `frame` (counted from the start, at `hz` frames per second) of `scene`: holds its inputs
+    /// and moves the camera for a view that falls on this frame.
+    pub fn play(&mut self, scene: &CaptureScene, frame: u32, hz: f32) {
+        let held = input_at(scene, frame, hz);
+        self.input.move_dir = held.move_dir.clamp_length_max(1.0);
+        self.input.prowl = held.prowl;
+        self.input.sprint = held.sprint;
+        self.input.jump = held.jump;
+        self.input.look = Vec2::ZERO;
+        if let Some(view) = scene.views.iter().find(|v| frame_at(v.at, hz) == frame) {
+            for (_, mut camera) in &mut self.cameras {
+                *camera = view.camera();
+            }
+        }
+    }
+}
+
 fn run_capture(
-    mut commands: Commands,
+    mut stage: SceneStage,
     mut run: ResMut<CaptureRun>,
-    mut input: ResMut<CatInput>,
     mut time: ResMut<Time<Virtual>>,
     pipelines_ready: Res<PipelinesReady>,
     target: Res<CaptureTarget>,
-    mut active_course: ResMut<ActiveCourse>,
-    loaded: Res<LoadedCourse>,
-    mut cameras: Query<(Entity, &mut Transform), With<Camera3d>>,
-    mut started: MessageWriter<SceneStarted>,
     mut ended: MessageWriter<SceneEnded>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -728,32 +822,10 @@ fn run_capture(
             exit.write(AppExit::Success);
             return;
         };
-        if loaded.stem != next.course {
-            // `sync_course` swaps the course before this runs next frame; the scene starts then.
-            active_course.set_if_neq(ActiveCourse(next.course.clone()));
+        if !stage.start(next, &mut run.home_camera) {
             return;
         }
         let scene = run.queue.pop().expect("scene is queued");
-        info!("capture scene `{}` starting", scene.name);
-        let (at, rotation) = scene.start.unwrap_or((
-            loaded.file.start.at,
-            Quat::from_rotation_y(loaded.file.start.heading),
-        ));
-        commands.queue(move |world: &mut World| place_cat(world, at, rotation));
-        started.write(SceneStarted {
-            name: scene.name.clone(),
-            course: scene.course.clone(),
-        });
-        for (entity, mut camera) in &mut cameras {
-            let home = *run.home_camera.get_or_insert(*camera);
-            *camera = scene.camera_transform(home);
-            // Only a scene that asks for it gets the camera rig; the others keep their fixed camera.
-            if !scene.follow {
-                commands.entity(entity).insert(FixedCamera);
-            } else {
-                commands.entity(entity).remove::<FixedCamera>();
-            }
-        }
         run.current = Some(Active {
             shots: scene.shots(),
             scene,
@@ -763,42 +835,35 @@ fn run_capture(
 
     let out = run.args.out.clone();
     let active = run.current.as_mut().expect("scene is active");
-    let held = input_at(&active.scene, active.frame);
-    input.move_dir = held.move_dir.clamp_length_max(1.0);
-    input.prowl = held.prowl;
-    input.sprint = held.sprint;
-    input.jump = held.jump;
-    input.look = Vec2::ZERO;
+    stage.play(&active.scene, active.frame, CAPTURE_HZ as f32);
 
     if let Some(index) = active.shots.iter().position(|s| s.frame == active.frame) {
         let shot = &active.shots[index];
-        if let Some(pose) = shot.camera {
-            for (_, mut camera) in &mut cameras {
-                *camera = pose;
-            }
-        }
         let path = out.join(format!("{}.png", shot.stem));
         info!("capturing {}", path.display());
-        commands.spawn(Screenshot::image(target.0.clone())).observe(
-            move |captured: On<ScreenshotCaptured>,
-                  mut run: ResMut<CaptureRun>,
-                  mut exit: MessageWriter<AppExit>| {
-                let decoded = decode(&captured.image);
-                let saved = save_png(&path, captured.image.clone());
-                match (saved, decoded) {
-                    (Ok(()), Some(frame)) => {
-                        if let Some(active) = run.current.as_mut() {
-                            active.shots[index].image = Some(frame);
+        stage
+            .commands
+            .spawn(Screenshot::image(target.0.clone()))
+            .observe(
+                move |captured: On<ScreenshotCaptured>,
+                      mut run: ResMut<CaptureRun>,
+                      mut exit: MessageWriter<AppExit>| {
+                    let decoded = decode(&captured.image);
+                    let saved = save_png(&path, captured.image.clone());
+                    match (saved, decoded) {
+                        (Ok(()), Some(frame)) => {
+                            if let Some(active) = run.current.as_mut() {
+                                active.shots[index].image = Some(frame);
+                            }
+                        }
+                        (saved, _) => {
+                            let why = saved.err().unwrap_or_else(|| "cannot decode".into());
+                            error!("frame {}: {why}", path.display());
+                            exit.write(AppExit::error());
                         }
                     }
-                    (saved, _) => {
-                        let why = saved.err().unwrap_or_else(|| "cannot decode".into());
-                        error!("frame {}: {why}", path.display());
-                        exit.write(AppExit::error());
-                    }
-                }
-            },
-        );
+                },
+            );
     }
     active.frame += 1;
     if active.shots.last().is_some_and(|s| s.frame < active.frame) {
@@ -921,8 +986,7 @@ mod tests {
             stems,
             [(0, "a-00"), (30, "a-high"), (60, "a-01"), (120, "a-low")]
         );
-        assert!(shots[0].camera.is_none());
-        let camera = shots[1].camera.expect("a view moves the camera");
+        let camera = scene.views[0].camera();
         assert_eq!(camera.translation, eye);
         assert!(
             camera
@@ -981,10 +1045,10 @@ mod tests {
             ScriptedInput::at(0.5).moving(Vec2::Y).sprinting(),
             ScriptedInput::at(1.0).jumping(),
         ]);
-        assert_eq!(input_at(&scene, 0), ScriptedInput::at(0.0));
-        let held = input_at(&scene, 30);
+        assert_eq!(input_at(&scene, 0, 60.0), ScriptedInput::at(0.0));
+        let held = input_at(&scene, 30, 60.0);
         assert!(held.sprint && held.move_dir == Vec2::Y && !held.jump);
-        let held = input_at(&scene, 60);
+        let held = input_at(&scene, 60, 60.0);
         assert!(held.jump && !held.sprint);
     }
 
