@@ -9,5 +9,7 @@
         (id: Some("platform"), at: (0.0, 0.0, -2.0), size: (6.0, 1.6, 4.0), tone: Main),
         (id: Some("crate"), at: (6.0, 0.0, 9.0), size: (1.5, 1.0, 1.5), tone: Accent),
     ],
+    // Up the steps onto the platform. Checked by src/world/reach.rs.
+    route: ["step-1", "step-2", "step-3", "platform"],
     marks: [],
 )
