@@ -1,5 +1,6 @@
 //! What the player asks the cat to do, gathered into `CatInput` each frame. Game code reads `CatInput`,
-//! never raw keys or gamepads, so scripted scenes (see `shots`) can drive the cat the same way.
+//! never raw keys or gamepads, so scripted scenes (see `shots`) can drive the cat the same way. The device
+//! bindings that fill it live in `movement::input`.
 
 use bevy::prelude::*;
 
@@ -8,8 +9,12 @@ use bevy::prelude::*;
 pub struct CatInput {
     /// Wanted movement relative to the camera: +x right, +y forward. Length is at most 1.
     pub move_dir: Vec2,
-    /// Held: move slowly and low.
+    /// Camera look this frame, in mouse counts: +x right, +y up. The right stick adds counts at a fixed rate.
+    pub look: Vec2,
+    /// Held: move slowly and low (crouch).
     pub prowl: bool,
+    /// Held: speed up to a gallop.
+    pub sprint: bool,
     /// Held: jump (charging, or holding for a higher jump).
     pub jump: bool,
     /// `jump` went from released to held this frame.
@@ -46,59 +51,8 @@ impl Plugin for InputPlugin {
                     .chain()
                     .after(bevy::input::InputSystems),
             )
-            .add_systems(
-                PreUpdate,
-                (
-                    read_devices
-                        .in_set(InputSystems::Read)
-                        .run_if(resource_equals(InputSource::Devices)),
-                    update_jump_edges.in_set(InputSystems::Edges),
-                ),
-            );
+            .add_systems(PreUpdate, update_jump_edges.in_set(InputSystems::Edges));
     }
-}
-
-const STICK_DEADZONE: f32 = 0.15;
-
-fn read_devices(
-    keys: Res<ButtonInput<KeyCode>>,
-    gamepads: Query<&Gamepad>,
-    mut input: ResMut<CatInput>,
-) {
-    let any = |codes: &[KeyCode]| keys.any_pressed(codes.iter().copied());
-    let axis = |neg: &[KeyCode], pos: &[KeyCode]| any(pos) as i8 as f32 - any(neg) as i8 as f32;
-
-    let mut move_dir = Vec2::new(
-        axis(
-            &[KeyCode::KeyA, KeyCode::ArrowLeft],
-            &[KeyCode::KeyD, KeyCode::ArrowRight],
-        ),
-        axis(
-            &[KeyCode::KeyS, KeyCode::ArrowDown],
-            &[KeyCode::KeyW, KeyCode::ArrowUp],
-        ),
-    );
-    let mut prowl = any(&[
-        KeyCode::ShiftLeft,
-        KeyCode::ShiftRight,
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-    ]);
-    let mut jump = keys.pressed(KeyCode::Space);
-
-    for gamepad in &gamepads {
-        let stick = gamepad.left_stick();
-        if stick.length() > STICK_DEADZONE {
-            move_dir += stick;
-        }
-        prowl |= gamepad.pressed(GamepadButton::LeftTrigger2)
-            || gamepad.pressed(GamepadButton::LeftTrigger);
-        jump |= gamepad.pressed(GamepadButton::South);
-    }
-
-    input.move_dir = move_dir.clamp_length_max(1.0);
-    input.prowl = prowl;
-    input.jump = jump;
 }
 
 fn update_jump_edges(mut input: ResMut<CatInput>, mut was_held: Local<bool>) {

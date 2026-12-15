@@ -1,10 +1,14 @@
 //! catsim: registers each area's plugin. New features go in their own module's plugin, not here.
 
-mod camera;
+mod camera_rig;
+mod capture;
 mod cat;
 mod input;
-mod player;
+mod movement;
+mod playground;
+mod pose;
 mod shots;
+mod tuning;
 mod world;
 
 use avian3d::prelude::*;
@@ -15,10 +19,14 @@ fn main() -> AppExit {
         .add_plugins((DefaultPlugins, PhysicsPlugins::default()))
         .add_plugins((
             world::WorldPlugin,
+            playground::PlaygroundPlugin,
             cat::CatPlugin,
-            player::PlayerPlugin,
-            camera::CameraPlugin,
             input::InputPlugin,
+            movement::MovementPlugin,
+            pose::PosePlugin,
+            tuning::TuningPlugin,
+            camera_rig::CameraRigPlugin,
+            capture::CapturePlugin,
             shots::ShotsPlugin,
         ))
         .run()
