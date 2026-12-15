@@ -239,7 +239,7 @@ is raw (no smoothing, no acceleration); stick look uses a curve plus acceleratio
 - Stick deflection picks the gait: below `input.stick_trot_threshold` walk, above trot; gallop needs
   the sprint button or full deflection above `input.stick_gallop_threshold` (setting, off by
   default).
-- Keyboard: WASD gives trot; Shift for gallop; a walk modifier (Ctrl/Alt) for slow, careful
+- Keyboard: WASD gives trot; Shift for gallop; a walk modifier (Left Alt) for slow, careful
   walking. Keyboard direction is smoothed over `input.key_smooth_s` so diagonals and reversals do
   not snap the cat.
 - Radial dead zone `input.stick_deadzone` and outer dead zone `input.stick_outer_deadzone`;
@@ -303,7 +303,7 @@ Defaults are a starting point for a real-size cat; ranges are what the inspector
 | `gravity_rise_mult` | 1.6 | 1.0–3.0 | Gravity multiplier while rising. |
 | `gravity_fall_mult` | 2.4 | 1.0–4.0 | Gravity multiplier while falling. |
 | `apex_gravity_mult` | 0.6 | 0.3–1.0 | Gravity multiplier near apex. |
-| `apex_speed_threshold_mps` | 0.6 | 0–2 | |vertical speed| below which apex gravity applies. |
+| `apex_speed_threshold_mps` | 0.6 | 0–2 | Absolute vertical speed below which apex gravity applies. |
 | `max_fall_speed_mps` | 18.0 | 8–40 | Terminal fall speed. |
 | `hop_height_m` | 0.35 | 0.15–0.6 | Tap jump height. |
 | `max_height_m` | 1.5 | 0.8–2.2 | Fully charged jump height. |
