@@ -40,8 +40,8 @@ const GENERATIONS: usize = 100;
 /// Initial step, in log units: a factor of about 1.5 either way.
 const STEP: f64 = 0.4;
 const SEED: u64 = 1;
-/// The number of gains searched.
-const DIMENSIONS: usize = 20;
+/// The number of gains searched (amendment §6.1).
+const DIMENSIONS: usize = Gains::COUNT;
 
 /// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
 /// perturbation; footfalls half of 4 per reference stride.
@@ -91,11 +91,12 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
 
 fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
     [
-        g.sigma,
-        g.omega_min,
-        g.omega_drive,
-        g.drive_p,
-        g.drive_i,
+        g.alpha[0],
+        g.alpha[1],
+        g.alpha[2],
+        g.alpha[3],
+        g.speed_p,
+        g.speed_i,
         g.stance_stiffness,
         g.swing_stiffness,
         g.stance_damping_s,
@@ -116,26 +117,24 @@ fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
 
 fn from_array(a: [f32; DIMENSIONS]) -> Gains {
     Gains {
-        sigma: a[0],
-        omega_min: a[1],
-        omega_drive: a[2],
-        drive_p: a[3],
-        drive_i: a[4],
-        stance_stiffness: a[5],
-        swing_stiffness: a[6],
-        stance_damping_s: a[7],
-        swing_damping_s: a[8],
-        height_hz: a[9],
-        height_zeta: a[10],
-        pitch_hz: a[11],
-        pitch_zeta: a[12],
-        roll_hz: a[13],
-        roll_zeta: a[14],
-        lateral_hz: a[15],
-        lateral_zeta: a[16],
-        capture: a[17],
-        heading: a[18],
-        clearance_m: a[19],
+        alpha: [a[0], a[1], a[2], a[3]],
+        speed_p: a[4],
+        speed_i: a[5],
+        stance_stiffness: a[6],
+        swing_stiffness: a[7],
+        stance_damping_s: a[8],
+        swing_damping_s: a[9],
+        height_hz: a[10],
+        height_zeta: a[11],
+        pitch_hz: a[12],
+        pitch_zeta: a[13],
+        roll_hz: a[14],
+        roll_zeta: a[15],
+        lateral_hz: a[16],
+        lateral_zeta: a[17],
+        capture: a[18],
+        heading: a[19],
+        clearance_m: a[20],
     }
 }
 
@@ -482,6 +481,9 @@ mod tests {
     fn gains_round_trip() {
         let g = Gains::default();
         assert_eq!(from_array(to_array(&g)), g);
+        // Every gain has its own slot.
+        let a: [f32; DIMENSIONS] = std::array::from_fn(|i| i as f32 + 1.0);
+        assert_eq!(to_array(&from_array(a)), a);
         assert_eq!(decode(&g, &[0.0; DIMENSIONS]), g);
     }
 

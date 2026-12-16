@@ -1,6 +1,6 @@
 //! physcat: the physical cat prototype (`docs/design/physcat-prototype.md`, the one owner of its
-//! decisions). A reduced articulated cat (`body`) on muscle-like hinges (`muscle`), driven by load-fed
-//! oscillators, virtual forces and foot placement (`control`), in its own headless app on its own ground.
+//! decisions). A reduced articulated cat (`body`) on muscle-like hinges (`muscle`), driven by the spinal
+//! network (`spinal`), virtual forces and foot placement (`control`), in its own headless app on its own ground.
 //!
 //! `run(scene, gains, record)` builds the harness app (design §6): `MinimalPlugins`, transforms, assets,
 //! meshes and avian, stepped by hand one physics step (`PHYSICS_HZ`, `SUBSTEPS`) per update. There is no
@@ -246,7 +246,7 @@ pub struct Run {
     pub trace: Vec<Trace>,
 }
 
-/// The controller's side of one step, for measurement: what it sensed, its phases and balance state, and
+/// The controller's side of one step, for measurement: what it sensed, its leg states and balance state, and
 /// each hinge's commanded torque against its strength cap (by segment; zero for the rear half).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(
@@ -256,7 +256,10 @@ pub struct Run {
 pub struct Trace {
     pub t: f32,
     pub load: [f32; 4],
-    pub phase: [f32; 4],
+    /// Each leg's state, its flexor centre's output f(V_F), and the network's drive α.
+    pub state: [control::LegState; 4],
+    pub flexor: [f32; 4],
+    pub alpha: f32,
     pub balance: Balance,
     /// The trunk halves' (rear, front) dorsal axes, and the centre of mass.
     pub up: [Vec3; 2],
@@ -608,7 +611,9 @@ fn control(
         trace.push(Trace {
             t,
             load: h.load,
-            phase: h.controller.phase,
+            state: h.controller.state,
+            flexor: std::array::from_fn(|leg| h.controller.spinal.net.flexor(leg) as f32),
+            alpha: h.controller.alpha as f32,
             balance: h.controller.balance,
             up: [REAR, FRONT].map(|i| segments[i].rot * Vec3::Y),
             com: control::centre_of_mass(body, &segments).0,

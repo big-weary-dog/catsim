@@ -1,9 +1,7 @@
 (
-    sigma: 48.642742,
-    omega_min: 2.6869488,
-    omega_drive: 0.2726789,
-    drive_p: 1.2836746,
-    drive_i: 0.13916996,
+    alpha: (0.02, 0.05, 0.2, 0.4),
+    speed_p: 12.592848,
+    speed_i: 1.365257,
     stance_stiffness: 7.9041934,
     swing_stiffness: 0.09832914,
     stance_damping_s: 0.03023462,

@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
-use super::control::{Gains, SegmentState, hinge_angle};
+use super::control::{Gains, LegState, SegmentState, hinge_angle};
 use super::{Run, gains, muscle, run, scene};
 use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
@@ -159,7 +159,6 @@ fn g1_stands_and_recovers() {
         "joint gap {} m",
         run.max_joint_gap
     );
-    assert!(gains().stand_condition_holds());
     g1_stance_forces(run);
 }
 
@@ -323,10 +322,9 @@ fn walk_measure() {
         }
         let v = r.body.map_or(Vec3::ZERO, |b| b.velocity);
         eprintln!(
-            "{:5.2} phase {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
+            "{:5.2} state {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
             tr.t,
-            tr.phase
-                .map(|p| (p / std::f32::consts::PI * 10.0).round() as i32),
+            tr.state,
             tr.load,
             v.x,
             v.y,
@@ -337,14 +335,12 @@ fn walk_measure() {
             tr.up[1].z,
         );
     }
-    // The hind pair up to the first hind lift-off (a phase past 2π): the largest left/right difference in
-    // load and phase, and the two lift-off times.
+    // The hind pair up to the first hind lift-off (a flexion onset): the largest left/right difference in
+    // load and flexor output, and the two lift-off times.
     let lift = |leg: usize| {
         run.trace
             .windows(2)
-            .find(|w| {
-                w[0].phase[leg] > std::f32::consts::PI && w[1].phase[leg] < std::f32::consts::PI
-            })
+            .find(|w| w[0].state[leg] != LegState::Flexion && w[1].state[leg] == LegState::Flexion)
             .map(|w| w[1].t)
     };
     let (lh, rh) = (lift(2), lift(3));
@@ -353,11 +349,11 @@ fn walk_measure() {
     let (dn, dphi) = before.fold((0.0f32, 0.0f32), |(dn, dp), tr| {
         (
             dn.max((tr.load[2] - tr.load[3]).abs()),
-            dp.max((tr.phase[2] - tr.phase[3]).abs()),
+            dp.max((tr.flexor[2] - tr.flexor[3]).abs()),
         )
     });
     eprintln!(
-        "hind pair: lift-off LH {lh:?} RH {rh:?} s; before it, max |Δload| {dn:.4} body weights, max |Δphase| {dphi:.5} rad"
+        "hind pair: lift-off LH {lh:?} RH {rh:?} s; before it, max |Δload| {dn:.4} body weights, max |Δf(V_F)| {dphi:.5}"
     );
     let held = records
         .iter()
@@ -1002,7 +998,7 @@ fn paw_bench_measures() {
 
 /// A perturbation measured: every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to `$PHYSCAT_TRACE_TO`)
 /// of `$PHYSCAT_SCENE` (default `p-stand`) as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and
-/// the centre of mass against the stance paws' span, each leg's phase and load, and each ab/adduction and
+/// the centre of mass against the stance paws' span, each leg's flexor output f(V_F) and load, and each ab/adduction and
 /// hip hinge's commanded torque against its cap.
 #[test]
 #[ignore = "a measurement, not a gate"]
@@ -1020,7 +1016,7 @@ fn push_trace() {
         .collect();
     let mut out = String::from("t,com,xi,lo,hi,roll_rear,roll_front,com_y");
     for leg in 0..4 {
-        write!(out, ",phase{leg},load{leg}").unwrap();
+        write!(out, ",flexor{leg},load{leg}").unwrap();
     }
     for (n, _) in &segs {
         write!(out, ",{n}_tau,{n}_cap,{n}_angle").unwrap();
@@ -1046,7 +1042,7 @@ fn push_trace() {
         )
         .unwrap();
         for leg in 0..4 {
-            write!(out, ",{:.3},{:.3}", tr.phase[leg], tr.load[leg]).unwrap();
+            write!(out, ",{:.3},{:.3}", tr.flexor[leg], tr.load[leg]).unwrap();
         }
         for (_, i) in &segs {
             let (tau, cap) = tr.hinges[*i];
@@ -1063,7 +1059,7 @@ fn push_trace() {
 }
 
 /// `push_trace`'s run drawn: the centre of mass and ξ against the stance paws' span across the heading, each
-/// leg's stance (phase) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
+/// leg's stance and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
 /// as a share of its cap, from `$PHYSCAT_TRACE_FROM` (9.9 s) to `$PHYSCAT_TRACE_TO` (10.6 s). Writes
 /// `$PHYSCAT_PLOT` (default `.scratch/push.png`).
 /// A labelled line of `push_plot`: (label, colour, points).
@@ -1175,7 +1171,7 @@ fn push_plot() {
         );
         line(
             &panels[1],
-            "paw load (body weights); stance phase shown as a line at 1.1–1.4",
+            "paw load (body weights); stance shown as a line at 1.1–1.4",
             0.0..1.5,
             (0..4)
                 .flat_map(|leg| {
@@ -1190,7 +1186,7 @@ fn push_plot() {
                             format!("{name} in stance"),
                             colors[leg],
                             pick(&|tr| {
-                                if tr.phase[leg] >= std::f32::consts::PI {
+                                if tr.state[leg] == LegState::Stance {
                                     1.1 + 0.1 * leg as f32
                                 } else {
                                     f32::NAN

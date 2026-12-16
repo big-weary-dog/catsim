@@ -1,22 +1,27 @@
-//! The standing controller (design §3–§5): per-leg phase oscillators fed by paw load, stance virtual
-//! forces shared over the stance legs by Jacobian transpose, swing legs aimed by foot placement through
-//! closed-form IK, and the drive. Its outputs are hinge commands (`muscle::Command`); avian does the rest.
+//! The controller (design §3–§5, coupling amendment §2–§3): the spinal network (`spinal`) owns each leg's
+//! rhythm; stance virtual forces are shared over the stance paws by the effort QP; swing legs are aimed by
+//! foot placement through closed-form IK. Its outputs are hinge commands (`muscle::Command`); avian does
+//! the rest.
 //!
-//! - **Oscillator** (Owaki & Ishiguro 2017): φ̇ = ω(D) − σ̂·ω₀·n̂(t − 20 ms)·cos φ, swing on [0, π), stance
-//!   on [π, 2π). It is the only phase rule.
-//! - **Drive**: D = D_ff(v*) + K_p·(v* − v) + K_i·∫(v* − v) along the heading (`drive_ff` ≡ 0 until
-//!   physcat-sweep). It sets ω(D) = ω_min + ω_D·|D|, the push force D·m·g along the heading (within the
-//!   friction cone), and swing flexion (the swing apex, `clearance_m`·(1 + |D|)).
-//! - **Stance**: from state 50 ms old, the postural loops want a wrench on the body: centre-of-mass height,
-//!   lateral and push forces, trunk pitch and roll moments and yaw-rate damping (no yaw position: heading
-//!   belongs to placement). The effort QP (`qp`, coupling amendment §3.2) shares it over the stance paws,
-//!   each weighted by its support cᵢ (interim: 1 in stance, 0.05 in swing); each leg's hinges get
-//!   τ = Jᵀ·(−F) as a set-point shift on top of the standing posture (the rest pose).
-//! - **Swing**: the paw moves from where it lifted to the placement target (design §4, Kim et al. 2019:
-//!   the girdle, plus half the current stance time's travel, the capture term and the heading term) on a
-//!   sine arc, followed by IK set-points at the swing stiffness. Before the predicted touchdown the
-//!   extensors preactivate (`PREACTIVATION_S`): the hip or shoulder, then the ankle or elbow, take the
-//!   stance stiffness.
+//! - **Network** (amendment §2.4–§2.6): Danner 2017 at 1 ms steps. Each leg's paw load n̂ (contact normal
+//!   force per body weight through a `LOAD_TAU_S` filter) inhibits its flexor and excites its extensor
+//!   centre, and its hip (fore: shoulder) extension excites its flexor centre, 20 ms late (`Spinal`). The
+//!   drive is α = α_ff(v*), open loop: 0.02 standing, linear between the four knots (`Gains::alpha`),
+//!   capped at `ALPHA_CAP`. The controller never writes network state.
+//! - **Leg states** (§2.5): F while the flexor centre is active (f(V_F) ≥ 0.1); then E1 until the paw
+//!   touches; then stance until the next F.
+//! - **Stance** (§3.1): from state 50 ms old, the postural loops want a wrench on the body: centre-of-mass
+//!   height, lateral force, trunk pitch and roll moments, yaw-rate damping (no yaw position: heading
+//!   belongs to placement) and one fore–aft term F_x* = m·(K_v·(v* − v) + K_x·∫(v* − v)), the only owner of
+//!   fore–aft motion (standing, its integral holds position). The effort QP (`qp`, §3.2) shares it over the
+//!   paws on the ground, each weighted by its support cᵢ = clamp(f(V_E)/0.15, 0.05, 1). A stance leg follows
+//!   its paw: its set-point is the IK of the paw where it is with the girdle at standing height, plus
+//!   Jᵀ·(−F)/k, so the hip extends as the trunk passes over the paw.
+//! - **Swing** (F): the paw moves from where it lifted to the placement target (design §4, Kim et al. 2019:
+//!   the girdle, plus half the leg's last stance time's travel, the capture term and the heading term) on
+//!   a sine arc over s = (t − t_F,on)/T̂_F, clamped at 1, T̂_F the leg's last flexion. Before the predicted
+//!   end of F the extensors preactivate (`PREACTIVATION_S`). **E1**: the leg reaches for the target at the
+//!   stance stiffness until contact.
 //!
 //! Stiffness and damping scale with each hinge's strength, so one gain sets every hinge's co-activation.
 
@@ -30,63 +35,48 @@ use super::PHYSICS_HZ;
 use super::body::{BODY, Body, FRONT, REAR};
 use super::muscle::{self, Command};
 use super::qp;
+use super::spinal::{self, Spinal, Weights};
+use crate::reference::CatReference;
 use crate::telemetry::joints::{LEGS, Limb};
 
 const G: f32 = 9.81;
-/// The oscillator's fixed reference rate ω₀, rad/s [E]: σ̂ is the optimiser's.
-pub const OMEGA0: f32 = TAU;
-/// Swing duration, fore and hind, s: Halbertsma 1983 (Table 3, cat SN, T_sw = 0.052·T_c + 0.177 fore and
-/// 0.128·T_c + 0.160 hind) at a 1 s stride, a slow walk [D]. Swing shrinks far less with speed than stance
-/// does (his Fig. 5): over 0.5–2 s strides it spans 0.20–0.28 s fore and 0.22–0.42 s hind.
-pub const SWING_S: [f32; 2] = [0.229, 0.288];
-
-/// The swing rate of `leg`, rad/s: half a cycle in its `SWING_S`.
-pub fn swing_rate(leg: usize) -> f32 {
-    PI / match LEGS[leg].1 {
-        Limb::Fore => SWING_S[0],
-        Limb::Hind => SWING_S[1],
-    }
-}
-/// The load the stand condition must hold at: the least-loaded leg's standing share of body weight.
-pub fn min_standing_load() -> f32 {
-    BODY.standing_loads()
-        .into_iter()
-        .fold(f32::INFINITY, f32::min)
-}
-/// A swing leg stays in the effort QP while its paw carries more than this share of body weight, at the
-/// support floor (coupling amendment §3.2's interim cᵢ: 1 in stance, 0.05 in swing).
-const SWING_LOADED_BW: f32 = 0.02;
-const SWING_SUPPORT: f32 = 0.05;
-/// Spinal (load) and postural (trunk) delays, s (design §3).
-pub const SPINAL_DELAY_S: f32 = 0.020;
+/// The paw-load afferent's filter time constant τ_n, s (amendment §2.8 A [E]; within the 20 ms budget).
+pub const LOAD_TAU_S: f32 = 0.010;
+/// The support weight cᵢ = clamp(f(V_E)/`EXTENSOR_FULL`, `SUPPORT_FLOOR`, 1) (amendment §3.2): f(V_E) sits
+/// near 0.15 through stance and at 0 in flexion.
+const EXTENSOR_FULL: f64 = 0.15;
+const SUPPORT_FLOOR: f32 = 0.05;
+/// α standing (v* = 0), the model's floor (amendment §2.6), and the knots' speeds, m/s [E].
+pub const ALPHA_STAND: f64 = 0.02;
+pub const ALPHA_KNOTS_MPS: [f32; 4] = [0.3, 0.6, 1.5, 3.0];
+/// The highest α commanded (amendment §2.8 B5, measured on this body).
+pub const ALPHA_CAP: f64 = 0.4;
+/// The network's sensory weights (amendment §2.8 B4).
+pub const WEIGHTS: Weights = Weights::UNCALIBRATED;
+/// The network's noise seed (amendment §2.7: fixed per scene).
+pub const SPINAL_SEED: u64 = 1;
+/// The network settles this long at α 0.02 and standing loads before the scene starts, s.
+const SPINAL_SETTLE_S: f64 = 1.0;
+/// Postural (trunk) delay, s (design §3). The spinal delay is the network's (`spinal::DELAY_STEPS`).
 pub const POSTURAL_DELAY_S: f32 = 0.050;
 /// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
 /// full strength over 0.1 rad. More is a rigid statue, not a muscle.
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
-/// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
+/// Extensor preactivation before the predicted end of flexion, s (design §3, [D]): the proximal flexion
 /// hinge (hip, and the shoulder alike) about 20 ms, the distal one (ankle, and the elbow alike) 60–80 ms.
 pub const PREACTIVATION_S: [f32; 2] = [0.020, 0.070];
 
-/// The drive's feedforward D_ff(v*): zero until physcat-sweep refits it from the model's own steady
-/// drive (design §3).
-pub fn drive_ff(_speed: f32) -> f32 {
-    0.0
-}
-
-/// The controller's gains: what the optimiser tunes (`assets/tuning/physcat_gains.ron`).
+/// The controller's gains: what the optimiser tunes (`assets/tuning/physcat_gains.ron`). Never here: the
+/// network's weights and drives, κ, w_L, w_H, the α cap, delays and caps (amendment §6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Gains {
-    /// Oscillator load gain σ̂ (per body weight, × `OMEGA0`).
-    pub sigma: f32,
-    /// Intrinsic stance rate at zero drive, rad/s (swing runs at `swing_rate`).
-    pub omega_min: f32,
-    /// Rise of the intrinsic rate per unit drive, rad/s.
-    pub omega_drive: f32,
-    /// Drive gains: per m/s of speed error, and per m of its integral.
-    pub drive_p: f32,
-    pub drive_i: f32,
+    /// α_ff at `ALPHA_KNOTS_MPS` (made monotone, capped at `ALPHA_CAP`).
+    pub alpha: [f32; 4],
+    /// The fore–aft term: K_v per m/s of speed error (1/s), K_x per m of its integral (1/s²).
+    pub speed_p: f32,
+    pub speed_i: f32,
     /// Stance co-activation: stiffness as a share of the hinge's isometric strength, per rad.
     pub stance_stiffness: f32,
     /// Swing stiffness, the same way.
@@ -118,11 +108,9 @@ impl Default for Gains {
     /// The optimiser's starting point (each value an estimate it moves).
     fn default() -> Self {
         Self {
-            sigma: 16.0,
-            omega_min: 6.0,
-            omega_drive: 4.0,
-            drive_p: 1.0,
-            drive_i: 0.5,
+            alpha: [0.02, 0.05, 0.2, 0.4],
+            speed_p: 10.0,
+            speed_i: 5.0,
             stance_stiffness: 3.0,
             swing_stiffness: 0.3,
             stance_damping_s: 0.01,
@@ -143,19 +131,45 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held in stance and only an unloaded one
-    /// is carried into swing (which then runs at `swing_rate`, whatever the gains).
-    pub fn stand_condition_holds(&self) -> bool {
-        self.omega_min > 0.0 && self.omega_min < 0.5 * self.sigma * OMEGA0 * min_standing_load()
-    }
+    /// The number of gains (amendment §6.1: 20 − σ̂, ω_min, ω_D + 4 α knots; the drive PI's two are K_v
+    /// and K_x; yaw-rate damping rides on the pitch loop, so no K_ψ̇).
+    pub const COUNT: usize = 21;
 
-    /// The gains a cat could have: the stand condition, and co-activation stiffness within
-    /// `MAX_STIFFNESS_PER_RAD`.
+    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`.
     pub fn feasible(&self) -> bool {
-        self.stand_condition_holds()
-            && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
+        self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
     }
+
+    /// α_ff(v*) (amendment §2.6): `ALPHA_STAND` at 0, linear between the knots (each at least the one
+    /// before), held past the last, at most `cap`.
+    pub fn alpha_ff(&self, speed: f32, cap: f64) -> f64 {
+        let v = speed.abs();
+        let mut knots = [(0.0, ALPHA_STAND as f32); 5];
+        for i in 0..4 {
+            knots[i + 1] = (ALPHA_KNOTS_MPS[i], self.alpha[i].max(knots[i].1));
+        }
+        let a = match knots.iter().position(|(at, _)| *at > v) {
+            None => knots[4].1,
+            Some(i) => {
+                let ((v0, a0), (v1, a1)) = (knots[i - 1], knots[i]);
+                a0 + (a1 - a0) * (v - v0) / (v1 - v0)
+            }
+        };
+        f64::from(a).min(cap)
+    }
+}
+
+/// A leg's state, read from the network and the contacts (amendment §2.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LegState {
+    /// The flexor centre is active: swing.
+    Flexion,
+    /// Flexion has ended and the paw is airborne: extending to search.
+    Search,
+    /// The paw is on the ground outside flexion.
+    #[default]
+    Stance,
 }
 
 /// One body's state.
@@ -206,24 +220,40 @@ pub struct Balance {
 #[derive(Debug, Clone)]
 pub struct Controller {
     pub gains: Gains,
-    pub phase: [f32; 4],
+    /// The spinal network, and the α cap this controller commands under.
+    pub spinal: Spinal,
+    pub alpha_cap: f64,
+    /// Cat time, s, and the network's time still to step.
+    time: f64,
+    spinal_due: f64,
+    /// This step's α, each leg's filtered paw load n̂ (BW), hip signal (0–1) and state.
+    pub alpha: f64,
+    pub load: [f32; 4],
+    pub hip: [f32; 4],
+    pub state: [LegState; 4],
+    /// Each leg's last flexion onset and stance onset, s, and its last flexion T̂_F and stance T̂_st, s.
+    flexion_on: [f64; 4],
+    stance_on: [f64; 4],
+    flexion_s: [Option<f32>; 4],
+    stance_s: [Option<f32>; 4],
     /// Each swing's start: the paw centre where it lifted.
     lift: [Vec3; 4],
-    loads: VecDeque<[f32; 4]>,
     trunks: VecDeque<Trunk>,
-    drive_integral: f32,
+    speed_integral: f32,
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
-    /// `Body::standing_angles` and `Body::standing_paws`, kept.
-    standing_angles: Vec<f32>,
+    /// Each girdle's standing height over its paw's lowest point, m.
+    girdle_height: [f32; 4],
+    /// The hip signal's angles (amendment §2.4): the girdle-to-paw line from vertical, standing and with
+    /// the paw `paw_liftoff_behind_hip_m` behind the girdle, rad.
+    hip_rest: [f32; 4],
+    hip_limit: [f32; 4],
+    /// `Body::standing_paws`, kept.
     standing_paws: [Vec3; 4],
     /// The roll moment's inertia: body mass at the standing paws' mean square half-track, kg·m².
     roll_inertia: f32,
     /// This step's balance state.
     pub balance: Balance,
-    /// This step's drive and stance rate ω(D).
-    pub drive: f32,
-    omega: f32,
     /// The effort QP's warm start and cap counter, and this step's solution.
     pub qp: qp::Solver,
     pub forces: qp::Solution,
@@ -296,35 +326,73 @@ fn wrap(a: f32) -> f32 {
 
 impl Controller {
     pub fn new(gains: Gains, standing_height: f32) -> Self {
-        let loads = BODY.standing_loads();
-        // Start each leg where its standing load holds it.
-        let phase = std::array::from_fn(|leg| {
-            let hold = (gains.omega_min / (gains.sigma * OMEGA0 * loads[leg])).clamp(-1.0, 1.0);
-            TAU - hold.acos()
-        });
+        Self::with_network(gains, standing_height, WEIGHTS, ALPHA_CAP, SPINAL_SEED)
+    }
+
+    /// A controller on network weights `weights`, α capped at `alpha_cap`, the network noise seeded with
+    /// `seed`. The network first settles at α 0.02 and standing loads.
+    pub fn with_network(
+        gains: Gains,
+        standing_height: f32,
+        weights: Weights,
+        alpha_cap: f64,
+        seed: u64,
+    ) -> Self {
+        let body = &*BODY;
+        let standing = body.standing_loads().map(f64::from);
+        let mut net = Spinal::new(weights, seed);
+        while net.time() < SPINAL_SETTLE_S {
+            net.step(ALPHA_STAND, standing, [0.0; 4]);
+        }
+        let pose = body.pose(&body.standing_angles());
+        let paws = body.standing_paws();
+        let behind = CatReference::get().value("gaits.walk.paw_liftoff_behind_hip_m") as f32;
+        let mut girdle_height = [0.0; 4];
+        let mut hip_rest = [0.0; 4];
+        let mut hip_limit = [0.0; 4];
+        for leg in 0..4 {
+            let i = *body.legs[leg].last().expect("a leg");
+            let r = body.segments[i].paw.expect("paw").1;
+            let girdle = pose[girdle_point(body, leg)].0;
+            let paw = paws[leg] - Vec3::Y * r;
+            let down = girdle.y - paw.y;
+            girdle_height[leg] = down;
+            // Standing faces −Z: behind is +Z.
+            hip_rest[leg] = (paw.z - girdle.z).atan2(down);
+            hip_limit[leg] = behind.atan2(down);
+        }
+        let (t_f, t_e) = spinal::timing(ALPHA_STAND);
         Self {
             gains,
-            phase,
+            spinal: net,
+            alpha_cap,
+            time: 0.0,
+            spinal_due: 0.0,
+            alpha: ALPHA_STAND,
+            load: body.standing_loads(),
+            hip: [0.0; 4],
+            state: [LegState::Stance; 4],
+            flexion_on: [0.0; 4],
+            stance_on: [0.0; 4],
+            flexion_s: [Some(t_f as f32); 4],
+            stance_s: [Some(t_e as f32); 4],
             lift: [Vec3::ZERO; 4],
-            loads: VecDeque::new(),
             trunks: VecDeque::new(),
-            drive_integral: 0.0,
+            speed_integral: 0.0,
             standing_height,
-            standing_angles: BODY.standing_angles(),
-            standing_paws: BODY.standing_paws(),
-            roll_inertia: BODY.total_mass
-                * BODY.standing_paws().iter().map(|p| p.x * p.x).sum::<f32>()
-                / 4.0,
+            girdle_height,
+            hip_rest,
+            hip_limit,
+            standing_paws: paws,
+            roll_inertia: body.total_mass * paws.iter().map(|p| p.x * p.x).sum::<f32>() / 4.0,
             balance: Balance::default(),
-            drive: 0.0,
-            omega: gains.omega_min,
             qp: qp::Solver::default(),
             forces: qp::Solution::default(),
         }
     }
 
     pub fn in_stance(&self, leg: usize) -> bool {
-        self.phase[leg] >= PI
+        self.state[leg] == LegState::Stance
     }
 
     /// One step: commands for every segment's hinge (index by segment; `None` for the rear half).
@@ -333,13 +401,9 @@ impl Controller {
         let g = self.gains;
         let dt = 1.0 / PHYSICS_HZ as f32;
         let s = &sensed.segments;
+        self.time += f64::from(dt);
 
-        // Delayed senses.
-        self.loads.push_back(sensed.load);
-        while self.loads.len() > steps(SPINAL_DELAY_S) + 1 {
-            self.loads.pop_front();
-        }
-        let load = self.loads[0];
+        // Delayed trunk state.
         let (com, com_vel) = centre_of_mass(body, s);
         let axis = s[FRONT].pos - s[REAR].pos;
         let pitch = axis.y.atan2(axis.xz().length());
@@ -365,27 +429,62 @@ impl Controller {
         }
         let trunk = self.trunks[0];
 
-        // Drive.
-        let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
-        let speed = trunk.com_vel.dot(heading);
-        let error = intent.speed - speed;
-        self.drive_integral += error * dt;
-        let drive = drive_ff(intent.speed) + g.drive_p * error + g.drive_i * self.drive_integral;
-        let omega = g.omega_min + g.omega_drive * drive.abs();
-        self.drive = drive;
-        self.omega = omega;
+        let contact_of = |l: usize| {
+            let (c, r) = paw_centre(body, s, l);
+            c - Vec3::Y * r
+        };
 
-        // Oscillators.
+        // The afferents: filtered paw load, and the girdle-to-paw line's extension behind the girdle.
+        let a = dt / (LOAD_TAU_S + dt);
         for leg in 0..4 {
-            let before = self.phase[leg];
-            // Swing at the leg's own rate (design §3), stance at the drive's.
-            let free = if before < PI { swing_rate(leg) } else { omega };
-            let rate = free - g.sigma * OMEGA0 * load[leg] * before.cos();
-            let after = (before + rate * dt).rem_euclid(TAU);
-            if before >= PI && after < PI {
-                self.lift[leg] = paw_centre(body, s, leg).0;
+            self.load[leg] += a * (sensed.load[leg] - self.load[leg]);
+            let girdle = s[girdle_point(body, leg)].pos;
+            let paw = contact_of(leg);
+            let theta = (girdle - paw).dot(forward).atan2(girdle.y - paw.y);
+            self.hip[leg] = ((theta - self.hip_rest[leg])
+                / (self.hip_limit[leg] - self.hip_rest[leg]))
+                .clamp(0.0, 1.0);
+        }
+
+        // The network, to now.
+        self.alpha = g.alpha_ff(intent.speed, self.alpha_cap);
+        self.spinal_due += f64::from(dt);
+        while self.spinal_due >= spinal::STEP_S * 0.5 {
+            self.spinal.step(
+                self.alpha,
+                self.load.map(f64::from),
+                self.hip.map(f64::from),
+            );
+            self.spinal_due -= spinal::STEP_S;
+        }
+
+        // Leg states.
+        for leg in 0..4 {
+            let before = self.state[leg];
+            let after = if self.spinal.net.flexing(leg) {
+                LegState::Flexion
+            } else if sensed.load[leg] > 0.0 {
+                LegState::Stance
+            } else {
+                LegState::Search
+            };
+            if after == before {
+                continue;
             }
-            self.phase[leg] = after;
+            if after == LegState::Flexion {
+                self.lift[leg] = paw_centre(body, s, leg).0;
+                self.flexion_on[leg] = self.time;
+                if before == LegState::Stance {
+                    self.stance_s[leg] = Some((self.time - self.stance_on[leg]) as f32);
+                }
+            }
+            if before == LegState::Flexion {
+                self.flexion_s[leg] = Some((self.time - self.flexion_on[leg]) as f32);
+            }
+            if after == LegState::Stance {
+                self.stance_on[leg] = self.time;
+            }
+            self.state[leg] = after;
         }
 
         let mut out = vec![None; body.segments.len()];
@@ -404,10 +503,6 @@ impl Controller {
         };
         // Stance: the wanted wrench.
         let stance: Vec<usize> = (0..4).filter(|l| self.in_stance(*l)).collect();
-        let contact_of = |l: usize| {
-            let (c, r) = paw_centre(body, s, l);
-            c - Vec3::Y * r
-        };
         let paw_ground = if stance.is_empty() {
             0.0
         } else {
@@ -428,6 +523,7 @@ impl Controller {
                 .sum::<Vec3>()
                 / legs.len() as f32
         };
+        let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
         let (fore_at, hind_at) = (girdle_z(false), girdle_z(true));
         let x_fore = (fore_at - com).dot(heading);
         let x_hind = (hind_at - com).dot(heading);
@@ -439,7 +535,10 @@ impl Controller {
         let m_pitch =
             trunk_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
         let m_yaw = -trunk_inertia * 2.0 * g.pitch_zeta * wp * trunk.yaw_rate;
-        let push = drive * m * G;
+        // The one fore–aft term (amendment §3.1).
+        let error = intent.speed - trunk.com_vel.dot(heading);
+        self.speed_integral += error * dt;
+        let push = m * (g.speed_p * error + g.speed_i * self.speed_integral);
         // Lateral: the centre of mass held over the stance paws' centre.
         let right = heading.cross(Vec3::Y);
         let support = if stance.is_empty() {
@@ -457,21 +556,18 @@ impl Controller {
         let m_roll =
             self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
 
-        // The effort QP over the paws on the ground: the stance legs, and a swing leg still loaded at its
-        // support floor.
+        // The effort QP over the paws on the ground, each at its support cᵢ = f(V_E) (a paw touching in
+        // flexion is at the floor).
         let lever = |seg: usize, contact: Vec3| {
             let h = body.segments[seg].hinge.expect("leg hinge");
             let parent = body.segments[seg].parent.expect("leg parent");
             -(s[parent].rot * h.axis).cross(contact - s[seg].pos)
         };
         let paws = std::array::from_fn(|leg| {
-            let support = if self.in_stance(leg) {
-                1.0
-            } else if load[leg] > SWING_LOADED_BW {
-                SWING_SUPPORT
-            } else {
+            if sensed.load[leg] <= 0.0 {
                 return None;
-            };
+            }
+            let support = (self.spinal.net.extensor(leg) / EXTENSOR_FULL) as f32;
             let contact = contact_of(leg);
             let hinges = body.legs[leg]
                 .iter()
@@ -488,7 +584,7 @@ impl Controller {
             Some(qp::Paw {
                 contact,
                 hinges,
-                support,
+                support: support.clamp(SUPPORT_FLOOR, 1.0),
             })
         });
         self.forces = self.qp.solve(&qp::Problem {
@@ -525,35 +621,51 @@ impl Controller {
             let segs = &body.legs[leg];
             let (_, r) = paw_centre(body, s, leg);
             let force = self.forces.forces[leg];
-            if self.in_stance(leg) {
-                let contact = contact_of(leg);
-                for &seg in segs {
-                    let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                    cmd.theta_eq =
-                        self.standing_angles[seg] + lever(seg, contact).dot(force) / cmd.k;
-                    out[seg] = Some(cmd);
+            let contact = contact_of(leg);
+            match self.state[leg] {
+                LegState::Stance => {
+                    // The paw where it is, the girdle at its standing height over it.
+                    let girdle = s[girdle_point(body, leg)].pos;
+                    let target = contact.with_y(girdle.y - self.girdle_height[leg] + r);
+                    let set = leg_ik(body, s, leg, target);
+                    for (&seg, theta) in segs.iter().zip(set) {
+                        let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, theta);
+                        cmd.theta_eq += lever(seg, contact).dot(force) / cmd.k;
+                        out[seg] = Some(cmd);
+                    }
                 }
-            } else {
-                let target = self.swing_target(s, leg, trunk, intent, r);
-                let set = leg_ik(body, s, leg, target);
-                // Preactivation: time to the predicted touchdown at the swing rate.
-                let left = (PI - self.phase[leg]) / swing_rate(leg);
-                let (proximal, distal) = match LEGS[leg].1 {
-                    Limb::Fore => (segs[2], segs[3]),
-                    Limb::Hind => (segs[1], segs[3]),
-                };
-                let contact = contact_of(leg);
-                for (seg, theta) in segs.iter().zip(set) {
-                    let active = (*seg == proximal && left < PREACTIVATION_S[0])
-                        || (*seg == distal && left < PREACTIVATION_S[1]);
-                    let mut cmd = if active {
-                        command(*seg, g.stance_stiffness, g.stance_damping_s, theta)
-                    } else {
-                        command(*seg, g.swing_stiffness, g.swing_damping_s, theta)
+                state => {
+                    let s01 = match state {
+                        LegState::Flexion => self.swing_progress(leg),
+                        _ => 1.0,
                     };
-                    // A swing leg still on the ground bears what the QP left on it.
-                    cmd.theta_eq += lever(*seg, contact).dot(force) / cmd.k;
-                    out[*seg] = Some(cmd);
+                    let target = self.swing_target(s, leg, trunk, intent, r, s01);
+                    let set = leg_ik(body, s, leg, target);
+                    // Preactivation: time to the predicted end of flexion; in E1, all extensors.
+                    let left = match state {
+                        LegState::Flexion => {
+                            self.flexion_s[leg].unwrap_or(0.0)
+                                - (self.time - self.flexion_on[leg]) as f32
+                        }
+                        _ => 0.0,
+                    };
+                    let (proximal, distal) = match LEGS[leg].1 {
+                        Limb::Fore => (segs[2], segs[3]),
+                        Limb::Hind => (segs[1], segs[3]),
+                    };
+                    for (seg, theta) in segs.iter().zip(set) {
+                        let active = state == LegState::Search
+                            || (*seg == proximal && left < PREACTIVATION_S[0])
+                            || (*seg == distal && left < PREACTIVATION_S[1]);
+                        let mut cmd = if active {
+                            command(*seg, g.stance_stiffness, g.stance_damping_s, theta)
+                        } else {
+                            command(*seg, g.swing_stiffness, g.swing_damping_s, theta)
+                        };
+                        // A flexing leg still on the ground bears what the QP left on it.
+                        cmd.theta_eq += lever(*seg, contact).dot(force) / cmd.k;
+                        out[*seg] = Some(cmd);
+                    }
                 }
             }
         }
@@ -579,8 +691,16 @@ impl Controller {
         out
     }
 
-    /// Where the swing of `leg` puts its paw centre now: from its lift to the placement target (design
-    /// §4) on a sine arc.
+    /// The swing's progress s = (t − t_F,on)/T̂_F, clamped at 1 (amendment §2.5).
+    fn swing_progress(&self, leg: usize) -> f32 {
+        let t_f = self
+            .flexion_s[leg]
+            .unwrap_or_else(|| spinal::timing(self.alpha).0 as f32);
+        (((self.time - self.flexion_on[leg]) as f32) / t_f.max(1e-3)).clamp(0.0, 1.0)
+    }
+
+    /// Where the swing of `leg` puts its paw centre at progress `s01`: from its lift to the placement
+    /// target (design §4) on a sine arc.
     fn swing_target(
         &self,
         s: &[SegmentState],
@@ -588,6 +708,7 @@ impl Controller {
         trunk: Trunk,
         intent: Intent,
         r: f32,
+        s01: f32,
     ) -> Vec3 {
         let body = &*BODY;
         let g = self.gains;
@@ -602,8 +723,8 @@ impl Controller {
         let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
         let wanted = heading * intent.speed;
         let turn = g.heading * wrap(intent.heading - trunk.yaw);
-        // The leg's current stance time: half a cycle at the drive's rate.
-        let t_stance = PI / self.omega.max(0.1);
+        // The leg's last stance time (initially the isolated network's extension at α 0.02).
+        let t_stance = self.stance_s[leg].unwrap_or(0.0);
         let target = under
             + v * (t_stance / 2.0)
             + (v - wanted) * t_lip * g.capture
@@ -619,11 +740,9 @@ impl Controller {
             _ => now,
         };
         let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
-        let s01 = (self.phase[leg] / PI).clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
         let mut at = self.lift[leg].lerp(target, ease);
-        let apex = g.clearance_m * (1.0 + self.drive.abs());
-        at.y = self.lift[leg].y.lerp(target.y, ease) + apex * (PI * s01).sin();
+        at.y = self.lift[leg].y.lerp(target.y, ease) + g.clearance_m * (PI * s01).sin();
         at
     }
 }
@@ -702,13 +821,33 @@ mod tests {
             .collect()
     }
 
+    /// Amendment §6.1: the optimiser moves 21 numbers, and w_H is not one of them.
     #[test]
-    fn stand_condition_holds() {
-        // Design §3, on the shipped gains.
-        assert!(super::super::gains().stand_condition_holds());
-        let mut g = Gains::default();
-        g.omega_min = g.sigma * OMEGA0;
-        assert!(!g.stand_condition_holds());
+    fn gains_count_twenty_one() {
+        let text = ron::to_string(&Gains::default()).unwrap();
+        let numbers = text
+            .split(|c: char| "()[],:".contains(c))
+            .filter(|t| t.trim().parse::<f32>().is_ok())
+            .count();
+        assert_eq!(numbers, Gains::COUNT);
+        assert_eq!(Gains::COUNT, 21);
+    }
+
+    /// α_ff (amendment §2.6): 0.02 standing, monotone, capped.
+    #[test]
+    fn alpha_ff_is_monotone_and_capped() {
+        let g = Gains {
+            alpha: [0.1, 0.05, 0.3, 0.9],
+            ..Gains::default()
+        };
+        assert!((g.alpha_ff(0.0, ALPHA_CAP) - ALPHA_STAND).abs() < 1e-6);
+        let mut last = 0.0;
+        for i in 0..40 {
+            let a = g.alpha_ff(i as f32 * 0.1, ALPHA_CAP);
+            assert!(a >= last && a <= ALPHA_CAP, "{i}: {a}");
+            last = a;
+        }
+        assert!((g.alpha_ff(0.6, 1.0) - 0.1).abs() < 1e-6);
     }
 
     #[test]
