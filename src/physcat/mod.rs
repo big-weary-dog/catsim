@@ -16,6 +16,7 @@ pub mod body;
 pub mod clips;
 pub mod cma;
 pub mod control;
+pub mod gait;
 #[cfg(test)]
 mod gate;
 pub mod muscle;
