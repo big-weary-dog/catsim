@@ -26,6 +26,10 @@ use crate::telemetry::joints::{LEGS, Limb, MASSES, Side, Skeleton};
 
 /// Share of a limb bone's mass and inertia its carrier takes (design §2, [E]).
 pub const CARRIER_SHARE: f32 = 0.25;
+/// The standing pose's re-extension: done when the pad is this close to its place, m, within this many
+/// steps.
+const RE_EXTEND_M: f32 = 1e-6;
+const RE_EXTEND_ITERATIONS: usize = 20;
 /// Paw sphere radii, m (design §2).
 pub const FORE_PAW_RADIUS_M: f32 = 0.012;
 pub const HIND_PAW_RADIUS_M: f32 = 0.010;
@@ -54,8 +58,10 @@ pub struct Segment {
     /// Inertia tensor about the centre of mass, root axes, kg·m².
     pub inertia: Mat3,
     pub hinge: Option<Hinge>,
-    /// The paw sphere: centre in rest root space and radius.
+    /// The paw sphere: centre in rest root space and radius. Its bottom is `pad` in the standing pose.
     pub paw: Option<(Vec3, f32)>,
+    /// Where the paw meets the ground, rest root space: under the toe tip's pad, on the rest ground plane.
+    pub pad: Option<Vec3>,
     /// The leg (index into `LEGS`) this segment belongs to.
     pub leg: Option<usize>,
 }
@@ -102,9 +108,10 @@ impl Body {
         self.segments.iter().map(|s| s.com * s.mass).sum::<Vec3>() / self.total_mass
     }
 
-    /// Each hinge's angle in the standing posture, by segment: zero but for ab/adduction, which turns the
-    /// whole limb at its girdle (its own geometry unchanged, dossier §1.4) to the reference stance track
-    /// width (`paw_track_width_stance_m`, Deliagina 2006).
+    /// Each hinge's angle in the standing posture, by segment: ab/adduction turns the whole limb at its
+    /// girdle (its own geometry unchanged, dossier §1.4) to the reference stance track width
+    /// (`paw_track_width_stance_m`, Deliagina 2006); the turn lifts the paw, so the leg's pitch hinges then
+    /// re-extend it until its pad is back on the ground plane, as near its rest place as they can.
     pub fn standing_angles(&self) -> Vec<f32> {
         let reference = CatReference::get();
         let mut angles = vec![0.0; self.segments.len()];
@@ -119,7 +126,7 @@ impl Body {
                 Side::Right => 1.0,
             };
             let paw_seg = *segs.last().expect("a leg");
-            let (paw, _) = self.segments[paw_seg].paw.expect("paw");
+            let paw = self.segments[paw_seg].pad.expect("pad");
             let carrier = *segs
                 .iter()
                 .find(|i| {
@@ -137,8 +144,55 @@ impl Body {
                 ((out * track / 2.0 - self.segments[carrier].origin.x) / reach).clamp(-1.0, 1.0);
             let beta = want.asin() - d.x.atan2(-d.y);
             angles[carrier] = beta * hinge.axis.z;
+            self.re_extend(leg, &mut angles);
         }
         angles
+    }
+
+    /// Moves `leg`'s pitch hinges (least-norm Gauss–Newton in height and along the body) until its pad is
+    /// on the rest ground plane at its rest place along the body.
+    fn re_extend(&self, leg: usize, angles: &mut [f32]) {
+        let segs = &self.legs[leg];
+        let paw_seg = *segs.last().expect("a leg");
+        let pad = self.segments[paw_seg].pad.expect("pad");
+        let pitch: Vec<usize> = segs
+            .iter()
+            .copied()
+            .filter(|i| {
+                !matches!(
+                    self.segments[*i].hinge.map(|h| h.group),
+                    Some(Group::ForeAbduction | Group::HindAbduction)
+                )
+            })
+            .collect();
+        for _ in 0..RE_EXTEND_ITERATIONS {
+            let pose = self.pose(angles);
+            let at =
+                |i: usize, rest: Vec3| pose[i].0 + pose[i].1 * (rest - self.segments[i].origin);
+            let now = at(paw_seg, pad);
+            let error = Vec2::new(-now.y, pad.z - now.z);
+            if error.length() < RE_EXTEND_M {
+                return;
+            }
+            // Each pitch hinge's pull on the pad, in (height, along) .
+            let columns: Vec<Vec2> = pitch
+                .iter()
+                .map(|&i| {
+                    let p = self.segments[i].parent.expect("leg parent");
+                    let axis = pose[p].1 * self.segments[i].hinge.expect("hinge").axis;
+                    let v = axis.cross(now - pose[i].0);
+                    Vec2::new(v.y, v.z)
+                })
+                .collect();
+            let gram = columns
+                .iter()
+                .fold(Mat2::ZERO, |m, c| m + Mat2::from_cols(*c * c.x, *c * c.y));
+            let y = gram.inverse() * error;
+            for (&i, c) in pitch.iter().zip(&columns) {
+                angles[i] += c.dot(y);
+            }
+        }
+        panic!("leg {leg}'s pad did not reach the ground");
     }
 
     /// Each segment's origin and rotation with its hinges at `angles` (by segment), the root at rest.
@@ -426,6 +480,7 @@ fn build() -> Body {
                 group,
             }),
             paw: None,
+            pad: None,
             leg: *leg,
         })
         .collect();
@@ -444,7 +499,8 @@ fn build() -> Body {
             ),
         };
         let seg = index(&seg);
-        segments[seg].paw = Some((rest[tip.as_str()].translation, r));
+        segments[seg].pad = Some(rest[tip.as_str()].translation.with_y(0.0));
+        segments[seg].paw = Some((Vec3::ZERO, r));
         let _ = leg;
     }
     let legs = std::array::from_fn(|leg| {
@@ -468,6 +524,14 @@ fn build() -> Body {
         if let Some(h) = seg.hinge.as_mut() {
             h.lo = lo;
             h.hi = hi;
+        }
+    }
+    // Each paw sphere stands on its pad: its centre a radius above it along the ground's normal in the
+    // standing pose.
+    let pose = body.pose(&body.standing_angles());
+    for (seg, (_, rot)) in body.segments.iter_mut().zip(pose) {
+        if let (Some(pad), Some((_, r))) = (seg.pad, seg.paw) {
+            seg.paw = Some((pad + rot.inverse() * Vec3::Y * r, r));
         }
     }
     body
@@ -568,6 +632,19 @@ mod tests {
     }
 
     #[test]
+    fn every_paw_stands_on_the_ground() {
+        let body = &*BODY;
+        for (leg, (centre, segs)) in body.standing_paws().iter().zip(&body.legs).enumerate() {
+            let (_, r) = body.segments[*segs.last().unwrap()].paw.unwrap();
+            let bottom = centre.y - r;
+            assert!(
+                bottom.abs() <= 2e-4,
+                "leg {leg}: paw bottom {bottom} m off the ground"
+            );
+        }
+    }
+
+    #[test]
     fn masses_follow_the_mass_table() {
         let body = &*BODY;
         assert!((body.total_mass - 4.0).abs() < 1e-3, "{}", body.total_mass);
@@ -583,16 +660,11 @@ mod tests {
     }
 
     #[test]
-    fn every_bone_rides_a_segment_and_paws_sit_on_the_ground() {
+    fn every_bone_rides_a_segment() {
         let body = &*BODY;
         assert_eq!(body.bone_segment.len(), BONES.len());
         assert_eq!(body.bone_segment["thoracolumbar"], FRONT);
         assert_eq!(body.bone_segment["lumbar_2"], REAR);
-        for s in &body.segments {
-            if let Some((c, r)) = s.paw {
-                assert!(c.y > 0.0 && c.y < 0.01, "{} paw at {c}, r {r}", s.name);
-            }
-        }
     }
 
     #[test]

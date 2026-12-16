@@ -377,15 +377,14 @@ fn stand_stays_within_caps() {
     assert_eq!(limited, 0, "gravity-limited steps");
 }
 
-/// Design §9.1 item 4: in `still` every paw spawned on the ground starts in contact Stance (the standing
-/// pose has the hind paws 4.6 mm above the fore, so those start in the air), the substep-mean loads sum to body
-/// weight (1.00 ± 0.01) and no contact state switches from 1 s on; in `p-stand`'s drop each paw enters
+/// Design §9.1 item 4: in `still` all four paws spawn on the ground and start in contact Stance, the
+/// substep-mean loads sum to body weight (1.00 ± 0.01) and no contact state switches from 1 s on; in `p-stand`'s drop each paw enters
 /// contact Stance once, at its touchdown.
 #[test]
 fn contact_is_averaged_and_debounced() {
     const SUM_BW: f32 = 0.01;
     let quiet = still();
-    assert!(quiet.spawned_in_contact[0] && quiet.spawned_in_contact[1]);
+    assert_eq!(quiet.spawned_in_contact, [true; 4], "spawned on the ground");
     assert_eq!(
         quiet.trace[0].contact, quiet.spawned_in_contact,
         "step 0 from the spawn"

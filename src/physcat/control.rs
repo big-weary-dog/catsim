@@ -809,9 +809,11 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3) -> Vec<f32>
     // the shoulder sits at its rest place in the front half's frame.
     let local = body.segments[trunk].origin + s[trunk].rot.inverse() * (target - s[trunk].pos);
     let d = local - joint;
-    // Ab/adduction about the carrier's axis (±Z): the leg's plane through the joint tips to the target.
+    // Ab/adduction about the carrier's axis (±Z): the leg's plane through the joint tips to the target,
+    // from the rest paw's own side angle (its centre stands over the pad, off the leg's plane).
     let axis = body.segments[carrier].hinge.expect("carrier hinge").axis;
-    let beta = d.x.atan2(-d.y);
+    let side = |v: Vec3| v.x.atan2(-v.y);
+    let beta = side(d) - side(paw_rest - joint);
     let abd = beta * axis.z;
     let unturned = Quat::from_rotation_z(-beta) * d;
     // Sagittal two-link IK in (y, z): angle of a vector is atan2(z, y), + about +X.
