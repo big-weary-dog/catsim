@@ -331,7 +331,8 @@ impl GaitState {
         let root = frame.root;
         let velocity = frame.velocity.with_y(0.0);
         let speed = velocity.length();
-        let grounded = frame.state.is_grounded_gait();
+        // A touch-down is on its feet: the paws stay on the ground while the body sinks over them.
+        let grounded = frame.state.is_grounded_gait() || frame.state == MoveState::Land;
 
         let yaw = root.rotation.to_euler(EulerRot::YXZ).0;
         let raw_turn = match self.yaw {
@@ -380,9 +381,13 @@ impl GaitState {
         let under = ground(root.translation.xz())
             .filter(|y| grounded && root.translation.y - y < t.ride_height_m + PROBE_RANGE_M)
             .unwrap_or(floating);
+        // Smoothed over steps on the ground. In the air it follows the body, or a fall leaves it behind,
+        // and it jumps with a body moved further than a step.
         let ground_y = match self.ground_y {
-            Some(y) => y + (under - y) * ease(dt, t.ground_smooth_s),
-            None => under,
+            Some(y) if grounded && (under - y).abs() < PROBE_RANGE_M => {
+                y + (under - y) * ease(dt, t.ground_smooth_s)
+            }
+            _ => under,
         };
         self.ground_y = Some(ground_y);
         let near_ground =
@@ -514,11 +519,14 @@ impl GaitState {
                 blade.rotation *= Quat::from_rotation_x(swing);
                 locals.insert(scapula, blade);
             }
+            let floor = ground(paw_world.xz())
+                .map(|y| to_root(paw_world.with_y(y + self.rest[leg.paw].translation.y)).y);
             *target = Paw {
                 at,
                 tilt: curl + behind * t.stance_tilt_deg.to_radians(),
                 curl,
                 planted,
+                floor,
             };
         }
         locals.remove("pelvis");
@@ -526,6 +534,7 @@ impl GaitState {
             rotations: locals.iter().map(|(n, l)| (*n, l.rotation)).collect(),
             translations: locals.iter().map(|(n, l)| (*n, l.translation)).collect(),
             weight: 1.0,
+            ..default()
         };
         Locomotion {
             base,

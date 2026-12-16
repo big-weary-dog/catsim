@@ -17,8 +17,8 @@ use bevy_tnua::TnuaToggle;
 use bevy_tnua::prelude::TnuaController;
 
 use crate::cat::Cat;
-pub(crate) use body::BODY_RADIUS_M;
-pub(crate) use climb::{ClimbTuning, ROOM};
+pub(crate) use body::{BODY_LENGTH_M, BODY_RADIUS_M};
+pub(crate) use climb::{Climb, ClimbShape, ClimbTuning, Keyed, ROOM, WALL_GAP_M};
 pub(crate) use jump::{JumpKind, JumpTuning};
 pub use landing::Landing;
 pub(crate) use landing::LandingTuning;

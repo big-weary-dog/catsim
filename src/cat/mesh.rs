@@ -607,7 +607,7 @@ impl Plugin for MeshPlugin {
             .add_systems(
                 PostUpdate,
                 apply_bend
-                    .after(PoseSet::Landing)
+                    .after(PoseSet)
                     .before(TransformSystems::Propagate),
             );
         app.add_capture_scene(

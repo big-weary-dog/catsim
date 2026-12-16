@@ -83,7 +83,7 @@ Panel sections are named in brackets, then the slider.
 - What: a short compression and slow-down on touch-down; harder falls give a deeper crouch, and the hardest give a stumble.
 - Sheets: `land-soft-sheet.png`, `drop-1m-sheet.png`, `camera-drop-sheet.png`.
 - Try it: row F towers 1 and 2 (1 and 2 m). Walk off the edge or jump.
-- Sliders: [landing] `land_min_impact_mps`, `land_time_s`, `land_slow`, `stumble_impact_mps`, `stumble_time_s`, `stumble_speed_keep`, `max_fall_speed_mps` in [jump]; look: [landing_pose] `compress_min`, `compress_max`, `compress_stumble`, `absorb_s`, `hip_fold_deg_per_m`.
+- Sliders: [landing] `land_min_impact_mps`, `land_time_s`, `land_slow`, `stumble_impact_mps`, `stumble_time_s`, `stumble_speed_keep`, `max_fall_speed_mps` in [jump]; look: [landing_pose] `compress_min`, `compress_max`, `compress_stumble`, `absorb_s`, `release_s`.
 - Hints: feels floaty? Raise [jump] `gravity_fall_mult`. Landings feel heavy and sticky? Lower `land_time_s` or raise `land_slow`. Lands too stiff? Raise `compress_max`. Stumbles too early? Raise `stumble_impact_mps`.
 
 ### Roll

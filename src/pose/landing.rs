@@ -1,22 +1,23 @@
-//! Righting reflex and touch-down, in `PoseSet::Landing`.
+//! Righting reflex and touch-down: two sources the solve lays over the gait and air pose (`solve.rs`).
 //!
 //! **Righting.** A cat in the air that is tilted away from upright turns feet-down in the order of
 //! `docs/design/cat-motion.md` § 5: head first, then the front body, then the rear. The body root itself
 //! turns: the controller locks the body's roll and pitch, so `right_body` sets the body's rotation
 //! directly in `FixedUpdate` (only roll and pitch, only in the air, yaw left to the run code). The root
-//! follows the middle of the front and rear phases; the bones then add the lead and lag about the turn
+//! follows the middle of the front and rear phases; the source then adds the lead and lag about the turn
 //! axis, so the head is ahead of the shoulders and the hips trail behind. The legs tuck and extend with
 //! the phases: fore legs tucked and hind legs out while the front turns, the other way round for the rear.
 //!
-//! **Touch-down.** In `MoveState::Land` the joints fold in proportion to `Landing::strength`, fore legs
-//! first and hind legs `hind_delay_s` later, then recover by the end of the land. The paws stay where
-//! they touched (two-bone IK on each leg). In `MoveState::Roll` the cat absorbs with its fore legs, then
-//! curls up and turns a full somersault about the middle of its body.
+//! **Touch-down.** In `MoveState::Land` the body sinks in proportion to `Landing::strength`, shoulders
+//! first and hips `hind_delay_s` later, then recovers by the end of the land; the solve's IK keeps the paws
+//! where they are. In `MoveState::Roll` the cat absorbs with its fore legs, then curls up, its legs let go
+//! of the ground, and turns a full somersault about the middle of its body.
 //!
-//! Knobs are in `LandingPoseTuning` (`assets/tuning/landing_pose.ron`). Signs as in the air layer: a
-//! positive angle about a bone's +X swings a hanging leg forward and lifts the nose of the spine.
+//! Each source comes on at full weight (its pose starts from nothing) and, held at its last frame, eases
+//! out over `release_s` when its state ends. Knobs are in `LandingPoseTuning`
+//! (`assets/tuning/landing_pose.ron`). Signs as in the air pose: a positive angle about a bone's +X swings
+//! a hanging leg forward and lifts the nose of the spine.
 
-use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 use avian3d::prelude::{AngularVelocity, Rotation};
@@ -24,42 +25,14 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
-use crate::cat::{Cat, CatBones, bone_def};
+use crate::cat::Cat;
+use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::movement::{Landing, MoveSet, MoveState, Movement};
 use crate::tuning::register_tuning;
 
-use super::PoseSet;
-use super::math::{BODY_PIVOT, smoothstep};
+use super::math::{smoothstep, step_toward};
+use super::solve::{Shift, SourcePose, rest_local};
 
-/// The bones this layer poses, parents before children.
-const POSED_BONES: [&str; 26] = [
-    "pelvis",
-    "spine_1",
-    "spine_2",
-    "spine_3",
-    "spine_4",
-    "spine_5",
-    "chest",
-    "neck_1",
-    "neck_2",
-    "head",
-    "scapula_l",
-    "humerus_l",
-    "radius_l",
-    "front_paw_l",
-    "scapula_r",
-    "humerus_r",
-    "radius_r",
-    "front_paw_r",
-    "femur_l",
-    "tibia_l",
-    "tarsus_l",
-    "hind_paw_l",
-    "femur_r",
-    "tibia_r",
-    "tarsus_r",
-    "hind_paw_r",
-];
 /// The bones between the hips and the shoulders: the waist the two halves twist about.
 const SPINE_BONES: [&str; 6] = [
     "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
@@ -109,17 +82,17 @@ pub struct LegBend {
 }
 
 impl LegBend {
-    /// The angle for bone `name` (either side), degrees.
-    fn bone_deg(&self, name: &str) -> f32 {
-        match name.trim_end_matches("_l").trim_end_matches("_r") {
+    /// The angle for bone `name` (either side), degrees, if the bend turns it.
+    fn bone_deg(&self, name: &str) -> Option<f32> {
+        Some(match name.trim_end_matches("_l").trim_end_matches("_r") {
             "humerus" => self.humerus_deg,
             "radius" => self.radius_deg,
             "front_paw" => self.front_paw_deg,
             "femur" => self.femur_deg,
             "tibia" => self.tibia_deg,
             "tarsus" => self.tarsus_deg,
-            _ => 0.0,
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -152,8 +125,6 @@ pub struct LandingPoseTuning {
     pub absorb_s: f32,
     /// How long after the fore legs the hind legs touch down and fold, s.
     pub hind_delay_s: f32,
-    /// How far the hips fold forward per metre the hips sink, degrees.
-    pub hip_fold_deg_per_m: f32,
     /// How much of the shoulders' dip the neck takes out to keep the head up: 0 none, 1 all.
     pub head_level: f32,
     /// Share of a roll spent absorbing with the fore legs before curling up.
@@ -168,6 +139,8 @@ pub struct LandingPoseTuning {
     pub roll_neck_deg: f32,
     /// Radius of the curled-up cat: how high the middle of the body rolls over the ground, m.
     pub roll_radius_m: f32,
+    /// Time for a righting or touch-down cut short to hand back, s.
+    pub release_s: f32,
 }
 
 impl Default for LandingPoseTuning {
@@ -199,7 +172,6 @@ impl Default for LandingPoseTuning {
             compress_stumble: 0.55,
             absorb_s: 0.05,
             hind_delay_s: 0.04,
-            hip_fold_deg_per_m: 250.0,
             head_level: 0.7,
             roll_absorb: 0.3,
             roll_end: 0.85,
@@ -214,6 +186,7 @@ impl Default for LandingPoseTuning {
             roll_spine_deg: -10.0,
             roll_neck_deg: -20.0,
             roll_radius_m: 0.12,
+            release_s: 0.1,
         }
     }
 }
@@ -254,7 +227,7 @@ impl LandingPoseTuning {
 
 /// A righting in progress, on the cat root. Written in `FixedUpdate`, read by the pose.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq)]
-struct Righting {
+pub(super) struct Righting {
     active: bool,
     /// Time since the righting started, s.
     time_s: f32,
@@ -264,20 +237,45 @@ struct Righting {
     axis: Vec3,
 }
 
-/// The layer's bones, on the cat root.
+/// The sources' state, on the cat root: the last righting and touch-down, and how far each covers.
 #[derive(Component, Debug, Clone, Default)]
-struct LandingPoseState {
-    bones: Vec<PosedBone>,
+pub(super) struct LandingPoseState {
+    righting: Held<Righting>,
+    touch: Held<Act>,
 }
 
+/// A source's last frame, and its cover: 1 while its state lasts, easing to 0 after.
 #[derive(Debug, Clone)]
-struct PosedBone {
-    entity: Entity,
-    name: &'static str,
-    /// The pose below this layer, as last seen.
-    base: Transform,
-    /// What this layer last wrote, while it poses the bone.
-    written: Option<Transform>,
+struct Held<T> {
+    last: Option<T>,
+    cover: f32,
+}
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self {
+            last: None,
+            cover: 0.0,
+        }
+    }
+}
+
+impl<T: Clone> Held<T> {
+    /// Steps the cover by `dt`: on at once when `now` is some, eased out over `release_s` after.
+    fn step(&mut self, now: Option<T>, dt: f32, release_s: f32) -> Option<(T, f32)> {
+        match now {
+            Some(now) => {
+                self.last = Some(now);
+                self.cover = 1.0;
+            }
+            None => self.cover = step_toward(self.cover, 0.0, dt / release_s.max(1e-3)),
+        }
+        let weight = smoothstep(0.0, 1.0, self.cover);
+        self.last
+            .clone()
+            .filter(|_| weight > 0.0)
+            .map(|last| (last, weight))
+    }
 }
 
 pub struct LandingPosePlugin;
@@ -285,12 +283,10 @@ pub struct LandingPosePlugin;
 impl Plugin for LandingPosePlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<LandingPoseTuning>(app, "landing_pose");
-        app.add_observer(add_landing_pose)
-            .add_systems(
-                FixedUpdate,
-                right_body.after(MoveSet::Decide).before(MoveSet::Act),
-            )
-            .add_systems(PostUpdate, pose_landing.in_set(PoseSet::Landing));
+        app.add_observer(add_landing_pose).add_systems(
+            FixedUpdate,
+            right_body.after(MoveSet::Decide).before(MoveSet::Act),
+        );
         // Dropped upside down from 3 m with no input: righting in the first quarter second, then feet
         // first onto the pad. Seen from in front and to the side.
         let x = RIGHTING_DROP_START.x;
@@ -400,303 +396,164 @@ fn right_body(
     }
 }
 
-/// Local transforms of the posed bones, with root-space lookups along the skeleton.
-struct Pose(HashMap<&'static str, Transform>);
+/// Turns about each bone's +X, deg, gathered per bone.
+#[derive(Default)]
+struct Turns(Vec<(&'static str, Quat)>);
 
-impl Pose {
-    fn local(&mut self, name: &str) -> &mut Transform {
-        self.0.get_mut(name).expect("posed bone")
-    }
-
-    /// Bone `name` in the cat root's space.
-    fn root(&self, name: &str) -> Transform {
-        let mut at = self.0.get(name).copied().unwrap_or_default();
-        let mut parent = bone_def(name).and_then(|def| def.parent);
-        while let Some(p) = parent {
-            at = self.0.get(p).copied().unwrap_or_default().mul_transform(at);
-            parent = bone_def(p).and_then(|def| def.parent);
+impl Turns {
+    /// Adds a turn of `turn` to bone `name`, after the ones it has.
+    fn add(&mut self, name: &'static str, turn: Quat) {
+        match self.0.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, q)) => *q *= turn,
+            None => self.0.push((name, turn)),
         }
-        at
     }
 
-    fn parent_rotation(&self, name: &str) -> Quat {
-        bone_def(name)
-            .and_then(|def| def.parent)
-            .map_or(Quat::IDENTITY, |p| self.root(p).rotation)
-    }
-
-    /// Turns bone `name` by `angle` about its own +X.
-    fn pitch(&mut self, name: &str, angle_deg: f32) {
-        let local = self.local(name);
-        local.rotation *= Quat::from_rotation_x(angle_deg.to_radians());
-    }
-
-    /// Turns bone `name` by `turn`, given in root space.
-    fn turn_in_root(&mut self, name: &str, turn: Quat) {
-        let parent = self.parent_rotation(name);
-        let local = self.local(name);
-        local.rotation = parent.inverse() * turn * parent * local.rotation;
-    }
-
-    /// Sets bone `name`'s rotation in root space.
-    fn set_root_rotation(&mut self, name: &str, rotation: Quat) {
-        let parent = self.parent_rotation(name);
-        self.local(name).rotation = parent.inverse() * rotation;
-    }
-
-    /// Two-bone IK: turns `upper` and `lower` so the joint of `end` lands on `target` (root space),
-    /// bending to the side the middle joint is on now, or towards `bend` if the leg is straight.
-    fn reach(&mut self, upper: &str, lower: &str, end: &str, target: Vec3, bend: Vec3) {
-        let a = self.root(upper).translation;
-        let b = self.root(lower).translation;
-        let c = self.root(end).translation;
-        let (l1, l2) = (a.distance(b), b.distance(c));
-        let to = target - a;
-        let dir = to.normalize_or(Vec3::NEG_Y);
-        let d = to
-            .length()
-            .clamp((l1 - l2).abs() + 1e-4, (l1 + l2 - 1e-4).max(1e-3));
-        let side = (b - a)
-            .reject_from_normalized(dir)
-            .try_normalize()
-            .unwrap_or_else(|| bend.reject_from_normalized(dir).normalize_or_zero());
-        let cos = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d).max(1e-6)).clamp(-1.0, 1.0);
-        let knee = a + l1 * (dir * cos + side * (1.0 - cos * cos).sqrt());
-        self.turn_in_root(
-            upper,
-            Quat::from_rotation_arc((b - a).normalize(), (knee - a).normalize()),
-        );
-        let b = self.root(lower).translation;
-        let c = self.root(end).translation;
-        let reached = a + dir * d;
-        if let (Some(from), Some(to)) = ((c - b).try_normalize(), (reached - b).try_normalize()) {
-            self.turn_in_root(lower, Quat::from_rotation_arc(from, to));
-        }
+    fn pitch(&mut self, name: &'static str, deg: f32) {
+        self.add(name, Quat::from_rotation_x(deg.to_radians()));
     }
 
     /// Adds `weight` of `bend` to the legs.
     fn bend_legs(&mut self, bend: &LegBend, weight: f32) {
-        for name in POSED_BONES {
-            let deg = bend.bone_deg(name);
-            if deg != 0.0 {
-                self.pitch(name, deg * weight);
+        for bone in BONES {
+            if let Some(deg) = bend.bone_deg(bone.name) {
+                self.pitch(bone.name, deg * weight);
             }
         }
-    }
-
-    /// The righting's lead and lag: the head ahead of the shoulders, the hips behind, each turned
-    /// `[head, front, rear]` radians past the body root about `axis` (body frame).
-    fn twist(&mut self, axis: Vec3, [head, front, rear]: [f32; 3]) {
-        let pelvis = self.local("pelvis");
-        pelvis.rotation = Quat::from_axis_angle(axis, rear) * pelvis.rotation;
-        let waist = (front - rear) / SPINE_BONES.len() as f32;
-        for name in SPINE_BONES {
-            self.local(name).rotation *= Quat::from_axis_angle(axis, waist);
-        }
-        let neck = (head - front) / NECK_BONES.len() as f32;
-        for name in NECK_BONES {
-            self.local(name).rotation *= Quat::from_axis_angle(axis, neck);
-        }
-    }
-
-    /// Sinks the shoulders by `fore_m` and the hips by `hind_m`, folding the legs so the paws stay
-    /// where they are.
-    fn compress(&mut self, fore_m: f32, hind_m: f32, tuning: &LandingPoseTuning) {
-        let paws: Vec<(&str, Transform)> =
-            ["front_paw_l", "front_paw_r", "hind_paw_l", "hind_paw_r"]
-                .into_iter()
-                .map(|name| (name, self.root(name)))
-                .collect();
-        let hocks = ["tarsus_l", "tarsus_r"].map(|name| self.root(name).rotation);
-
-        self.local("pelvis").translation.y -= hind_m;
-        let span = self.root("chest").translation - self.root("spine_1").translation;
-        let dip = ((fore_m - hind_m) / span.length().max(1e-3)).clamp(-0.9, 0.9);
-        let spine_deg = -dip.asin().to_degrees();
-        self.pitch("spine_1", spine_deg);
-        self.pitch("neck_1", -spine_deg * tuning.head_level);
-        for side in ["_l", "_r"] {
-            self.pitch(&format!("femur{side}"), hind_m * tuning.hip_fold_deg_per_m);
-        }
-
-        for (name, paw) in paws {
-            let side = &name[name.len() - 2..];
-            if name.starts_with("front") {
-                self.reach(
-                    &format!("humerus{side}"),
-                    &format!("radius{side}"),
-                    name,
-                    paw.translation,
-                    Vec3::Z,
-                );
-            } else {
-                let hock = hocks[usize::from(side == "_r")];
-                self.set_root_rotation(&format!("tarsus{side}"), hock);
-                self.reach(
-                    &format!("tibia{side}"),
-                    &format!("tarsus{side}"),
-                    name,
-                    paw.translation,
-                    Vec3::Z,
-                );
-            }
-            self.set_root_rotation(name, paw.rotation);
-        }
-    }
-
-    /// Curls up `curl` (0 to 1) and somersaults the body `angle` radians (negative: nose down and
-    /// forward) about its middle, lowered to roll over the ground at `ground_y` (root space).
-    fn roll(&mut self, angle: f32, curl: f32, ground_y: f32, tuning: &LandingPoseTuning) {
-        self.bend_legs(&tuning.roll_legs, curl);
-        for name in SPINE_BONES {
-            self.pitch(name, tuning.roll_spine_deg * curl);
-        }
-        for name in NECK_BONES {
-            self.pitch(name, tuning.roll_neck_deg * curl);
-        }
-        let pelvis = *self.local("pelvis");
-        let pivot = pelvis.translation + pelvis.rotation * BODY_PIVOT;
-        let low = pivot.with_y(pivot.y + (ground_y + tuning.roll_radius_m - pivot.y) * curl);
-        let turn = Quat::from_rotation_x(angle);
-        let pelvis = self.local("pelvis");
-        pelvis.translation = low + turn * (pelvis.translation - pivot);
-        pelvis.rotation = turn * pelvis.rotation;
     }
 }
 
-/// What the layer does this frame, if anything.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The righting's lead and lag: the head ahead of the shoulders, the hips behind, each turned past the
+/// body root about the righting's axis (body frame), with the legs tucking and stretching.
+fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose {
+    let t = righting.time_s;
+    let root = tuning.root_turned(t);
+    let [head, front, rear] = tuning
+        .turned(t)
+        .map(|turned| (turned - root) * righting.start_rad);
+    let axis = righting.axis;
+    let mut turns = Turns::default();
+    let waist = (front - rear) / SPINE_BONES.len() as f32;
+    for name in SPINE_BONES {
+        turns.add(name, Quat::from_axis_angle(axis, waist));
+    }
+    let neck = (head - front) / NECK_BONES.len() as f32;
+    for name in NECK_BONES {
+        turns.add(name, Quat::from_axis_angle(axis, neck));
+    }
+    // Legs: fold and stretch as hard as the turn is big.
+    let size = (righting.start_rad / (PI / 2.0)).min(1.0);
+    turns.bend_legs(&tuning.front_turn_legs, tuning.front_turn.bump(t) * size);
+    turns.bend_legs(&tuning.rear_turn_legs, tuning.rear_turn.bump(t) * size);
+    SourcePose {
+        turns: turns.0.into_iter().collect(),
+        shift: Shift {
+            twist: Quat::from_axis_angle(axis, rear),
+            ..default()
+        },
+        weight: 1.0,
+        ..default()
+    }
+}
+
+/// The body sunk by `fore_m` at the shoulders and `hind_m` at the hips, the head kept up.
+fn compress(turns: &mut Turns, fore_m: f32, hind_m: f32, tuning: &LandingPoseTuning) -> Shift {
+    let rest = rest_root_space();
+    let span = rest["chest"].translation - rest["spine_1"].translation;
+    let dip = ((fore_m - hind_m) / span.length().max(1e-3)).clamp(-0.9, 0.9);
+    let spine_deg = -dip.asin().to_degrees();
+    turns.pitch("spine_1", spine_deg);
+    turns.pitch("neck_1", -spine_deg * tuning.head_level);
+    Shift {
+        drop: hind_m,
+        ..default()
+    }
+}
+
+/// What a touch-down does this frame.
+#[derive(Debug, Clone, PartialEq)]
 enum Act {
-    Right(Righting),
-    Land { landing_t: f32 },
-    Roll { roll_t: f32 },
+    Land { landing: Landing, landing_t: f32 },
+    Roll { landing: Landing, roll_t: f32 },
 }
 
-/// Poses `pose` for `act`. `landing` is the last touch-down.
-fn apply(pose: &mut Pose, act: Act, landing: &Landing, tuning: &LandingPoseTuning) {
-    match act {
-        Act::Right(righting) => {
-            let t = righting.time_s;
-            let root = tuning.root_turned(t);
-            let [head, front, rear] = tuning.turned(t);
-            let start = righting.start_rad;
-            pose.twist(
-                righting.axis,
-                [
-                    (head - root) * start,
-                    (front - root) * start,
-                    (rear - root) * start,
-                ],
-            );
-            // Legs: fold and stretch as hard as the turn is big.
-            let size = (start / (PI / 2.0)).min(1.0);
-            pose.bend_legs(&tuning.front_turn_legs, tuning.front_turn.bump(t) * size);
-            pose.bend_legs(&tuning.rear_turn_legs, tuning.rear_turn.bump(t) * size);
+/// The touch-down's pose for `act`.
+fn touch_pose(act: Act, tuning: &LandingPoseTuning) -> SourcePose {
+    let mut turns = Turns::default();
+    let (shift, free) = match &act {
+        Act::Land { landing, landing_t } => {
+            let (fore, hind) = tuning.sink(landing, *landing_t, landing.duration_s);
+            (compress(&mut turns, fore, hind, tuning), 0.0)
         }
-        Act::Land { landing_t } => {
-            let (fore, hind) = tuning.sink(landing, landing_t, landing.duration_s);
-            pose.compress(fore, hind, tuning);
-        }
-        Act::Roll { roll_t } => {
+        Act::Roll { landing, roll_t } => {
             let duration = landing.duration_s.max(1e-3);
             let absorb_end = tuning.roll_absorb * duration;
-            let (fore, hind) = tuning.sink(landing, roll_t, absorb_end);
-            // Ground level under the root, before the hips sink: where the pelvis rests standing.
-            let rest = bone_def("pelvis").map_or(0.0, |def| def.offset.y);
-            let ground_y = pose.local("pelvis").translation.y - rest;
-            pose.compress(fore, hind, tuning);
-            let s = roll_t / duration;
+            let (fore, hind) = tuning.sink(landing, *roll_t, absorb_end);
+            let sunk = compress(&mut turns, fore, hind, tuning);
+            let s = *roll_t / duration;
             let curl = Window::new(tuning.roll_absorb * 0.5, 1.0).bump(s);
-            let angle = -TAU * smoothstep(tuning.roll_absorb, tuning.roll_end, s);
-            pose.roll(angle, curl, ground_y, tuning);
+            turns.bend_legs(&tuning.roll_legs, curl);
+            for name in SPINE_BONES {
+                turns.pitch(name, tuning.roll_spine_deg * curl);
+            }
+            for name in NECK_BONES {
+                turns.pitch(name, tuning.roll_neck_deg * curl);
+            }
+            // Down from the sunk standing height until the middle of the body rolls over the ground.
+            let standing = rest_local("pelvis").translation.y - sunk.drop;
+            let shift = Shift {
+                drop: sunk.drop + (standing - tuning.roll_radius_m) * curl,
+                pitch: -TAU * smoothstep(tuning.roll_absorb, tuning.roll_end, s),
+                ..default()
+            };
+            // Curled up, the legs let go of the ground.
+            (shift, (2.0 * curl).min(1.0))
         }
+    };
+    SourcePose {
+        turns: turns.0.into_iter().collect(),
+        shift,
+        free,
+        weight: 1.0,
+        ..default()
     }
 }
 
-/// What the cat is doing for this layer.
-fn act_of(movement: &Movement, righting: &Righting) -> Option<Act> {
-    match movement.state {
-        MoveState::Airborne if righting.active => Some(Act::Right(*righting)),
+/// Steps both sources by the frame and returns their poses: the righting, then the touch-down.
+pub(super) fn pose(
+    state: &mut LandingPoseState,
+    tuning: &LandingPoseTuning,
+    time: &Time,
+    movement: &Movement,
+    landing: &Landing,
+    righting: &Righting,
+) -> [SourcePose; 2] {
+    let dt = time.delta_secs();
+    let right = (movement.state == MoveState::Airborne && righting.active).then_some(*righting);
+    let touch = match movement.state {
         MoveState::Land => Some(Act::Land {
+            landing: landing.clone(),
             landing_t: movement.time_in_state,
         }),
         MoveState::Roll => Some(Act::Roll {
+            landing: landing.clone(),
             roll_t: movement.time_in_state,
         }),
         _ => None,
-    }
-}
-
-fn pose_landing(
-    tuning: Res<LandingPoseTuning>,
-    mut cats: Query<
-        (
-            &Movement,
-            &Landing,
-            &Righting,
-            &CatBones,
-            &mut LandingPoseState,
-        ),
-        With<Cat>,
-    >,
-    mut bones: Query<&mut Transform, Without<Cat>>,
-) {
-    for (movement, landing, righting, cat_bones, mut state) in &mut cats {
-        if state.bones.is_empty() {
-            state.bones = find_bones(cat_bones, &bones);
-        }
-        let act = act_of(movement, righting);
-        let mut pose = Pose(HashMap::new());
-        for bone in &mut state.bones {
-            let Ok(mut transform) = bones.get_mut(bone.entity) else {
-                continue;
-            };
-            // A layer below that rewrites the bone each frame gives the base; if none did, the base is
-            // what this layer saw before it first wrote.
-            if bone.written != Some(*transform) {
-                bone.base = *transform;
-            }
-            if act.is_none() {
-                if bone.written.take().is_some() {
-                    *transform = bone.base;
-                }
-                continue;
-            }
-            pose.0.insert(bone.name, bone.base);
-        }
-        let Some(act) = act else {
-            continue;
-        };
-        apply(&mut pose, act, landing, &tuning);
-        for bone in &mut state.bones {
-            let (Ok(mut transform), Some(out)) =
-                (bones.get_mut(bone.entity), pose.0.get(bone.name))
-            else {
-                continue;
-            };
-            transform.set_if_neq(*out);
-            bone.written = Some(*out);
-        }
-    }
-}
-
-fn find_bones(
-    cat_bones: &CatBones,
-    transforms: &Query<&mut Transform, Without<Cat>>,
-) -> Vec<PosedBone> {
-    POSED_BONES
-        .iter()
-        .filter_map(|name| {
-            let entity = cat_bones.get(name)?;
-            let rest = bone_def(name)?.rest_transform();
-            Some(PosedBone {
-                entity,
-                name,
-                base: transforms.get(entity).map_or(rest, |t| *t),
-                written: None,
-            })
-        })
-        .collect()
+    };
+    let weighed = |pose: SourcePose, weight: f32| SourcePose { weight, ..pose };
+    [
+        state
+            .righting
+            .step(right, dt, tuning.release_s)
+            .map(|(r, w)| weighed(righting_pose(&r, tuning), w))
+            .unwrap_or_default(),
+        state
+            .touch
+            .step(touch, dt, tuning.release_s)
+            .map(|(act, w)| weighed(touch_pose(act, tuning), w))
+            .unwrap_or_default(),
+    ]
 }
 
 #[cfg(test)]
@@ -709,15 +566,7 @@ mod tests {
     use super::*;
     use crate::input::{CatInput, InputSource};
     use crate::movement::MovementPlugin;
-
-    fn rest_pose() -> Pose {
-        Pose(
-            POSED_BONES
-                .iter()
-                .map(|name| (*name, bone_def(name).unwrap().rest_transform()))
-                .collect(),
-        )
-    }
+    use crate::pose::solve::{root_of, solve, standing};
 
     fn landing(strength: f32, duration_s: f32) -> Landing {
         let mut landing = Landing::default();
@@ -744,20 +593,31 @@ mod tests {
         assert_eq!(tuning.root_turned(tuning.rear_turn.end_s), 1.0);
     }
 
+    /// Every bone of the standing cat with `source` over it.
+    fn solved(source: &SourcePose) -> std::collections::HashMap<&'static str, Transform> {
+        solve(&standing(), &[source])
+    }
+
     #[test]
     fn compression_keeps_the_paws_and_sinks_the_body() {
         let tuning = LandingPoseTuning::default();
-        let rest = rest_pose();
-        let mut pose = rest_pose();
-        pose.compress(0.1, 0.08, &tuning);
-        for paw in ["front_paw_l", "front_paw_r", "hind_paw_l", "hind_paw_r"] {
-            let moved = pose
-                .root(paw)
+        let rest = solve(&standing(), &[]);
+        let mut turns = Turns::default();
+        let shift = compress(&mut turns, 0.1, 0.08, &tuning);
+        let pose = solved(&SourcePose {
+            turns: turns.0.into_iter().collect(),
+            shift,
+            weight: 1.0,
+            ..default()
+        });
+        for paw in ["front_toes_l", "front_toes_r", "hind_paw_l", "hind_paw_r"] {
+            let moved = root_of(&pose, paw)
                 .translation
-                .distance(rest.root(paw).translation);
+                .distance(root_of(&rest, paw).translation);
             assert!(moved < 0.005, "{paw} moved {moved}");
         }
-        let sunk = |bone: &str| rest.root(bone).translation.y - pose.root(bone).translation.y;
+        let sunk =
+            |bone: &str| root_of(&rest, bone).translation.y - root_of(&pose, bone).translation.y;
         assert!((sunk("pelvis") - 0.08).abs() < 1e-4, "{}", sunk("pelvis"));
         assert!((sunk("chest") - 0.1).abs() < 0.01, "{}", sunk("chest"));
     }
@@ -780,17 +640,34 @@ mod tests {
         let tuning = LandingPoseTuning::default();
         let landing = landing(0.9, 0.45);
         let pelvis_at = |t: f32| {
-            let mut pose = rest_pose();
-            apply(&mut pose, Act::Roll { roll_t: t }, &landing, &tuning);
-            *pose.local("pelvis")
+            let act = Act::Roll {
+                landing: landing.clone(),
+                roll_t: t,
+            };
+            solved(&touch_pose(act, &tuning))["pelvis"]
         };
-        let rest = bone_def("pelvis").unwrap().rest_transform();
+        let rest = solve(&standing(), &[])["pelvis"];
         // Upside down half way through, back on its feet at the end.
         let half = (tuning.roll_absorb + tuning.roll_end) / 2.0 * landing.duration_s;
         assert!((pelvis_at(half).rotation * Vec3::Y).y < -0.9);
         let end = pelvis_at(landing.duration_s);
         assert!(end.rotation.angle_between(rest.rotation) < 1e-3);
         assert!(end.translation.distance(rest.translation) < 1e-3);
+    }
+
+    #[test]
+    fn a_touch_down_cut_short_eases_out() {
+        let tuning = LandingPoseTuning::default();
+        let mut held = Held::default();
+        let dt = 1.0 / 60.0;
+        assert!(held.step(None::<f32>, dt, tuning.release_s).is_none());
+        assert_eq!(held.step(Some(0.5), dt, tuning.release_s), Some((0.5, 1.0)));
+        let (last, w) = held.step(None, dt, tuning.release_s).unwrap();
+        assert!(last == 0.5 && w > 0.8 && w < 1.0, "{w}");
+        for _ in 0..10 {
+            held.step(None, dt, tuning.release_s);
+        }
+        assert!(held.step(None, dt, tuning.release_s).is_none());
     }
 
     fn drop_app() -> App {

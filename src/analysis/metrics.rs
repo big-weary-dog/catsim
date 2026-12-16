@@ -1277,8 +1277,10 @@ fn continuity(frames: &[&Record]) -> (f64, f64) {
     worst
 }
 
-/// Fastest leg joint-angle change in the frames from each state hand-over, deg/s.
+/// Fastest leg joint-angle change in the frames from each state hand-over, deg/s. Starts at `placed`,
+/// as the paw and body measures do: the drop from where a scene places the cat is not a hand-over.
 fn handover_rate(frames: &[&Record]) -> f64 {
+    let frames = &frames[placed(frames)..];
     let mut worst = 0.0_f64;
     for i in 1..frames.len() {
         if frames[i].state == frames[i - 1].state {

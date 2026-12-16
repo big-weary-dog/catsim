@@ -2,27 +2,14 @@
 
 use super::{ALL, checks};
 
-/// The scenes the cat spends on its feet, where the pose solve owns every paw: the gaits, turns, the
-/// strafe and the camera pass.
-const ON_FOOT: &[&str] = &[
-    "a-walk",
-    "a-trot",
-    "a-gallop",
-    "a-prowl",
-    "a-strafe",
-    "a-turn-walk",
-    "a-turn-trot",
-    "a-turn-gallop",
-    "a-camera-walls",
-];
-
 checks! {
-    // Not yet in a-charge (0.21 m), a-drop-05 (0.51 m), a-drop-10 (1.01 m): the air and landing layers.
+    // Not yet in a-drop-05 (0.51 m) or a-drop-10 (1.01 m): the landing layers.
     inv_paw_planted: "inv_paw_planted" in &[
         "a-walk",
         "a-trot",
         "a-gallop",
         "a-prowl",
+        "a-charge",
         "a-jump-ledge",
         "a-jump-long",
         "a-righting",
@@ -35,10 +22,24 @@ checks! {
     inv_slip: "inv_slip" in ALL, at Capture;
     #[ignore = "baseline 0.005 m (a-walk), target 0-0.003 m"]
     foot_slip_stance: "foot_slip_stance" in &["a-walk"], at Capture;
-    // Not yet in a-charge, the jumps, the drops or a-righting (worst 0.25 m, a-drop-10): the air and
-    // landing layers.
-    inv_paw_below: "inv_paw_below" in ON_FOOT, at Capture;
-    // Not yet in a-drop-05 (0.10 m), a-drop-10 (0.25 m) or a-strafe (0.0035 m).
+    // Not yet in a-drop-10 (0.015 m): the touch-down.
+    inv_paw_below: "inv_paw_below" in &[
+        "a-walk",
+        "a-trot",
+        "a-gallop",
+        "a-prowl",
+        "a-charge",
+        "a-jump-ledge",
+        "a-jump-long",
+        "a-drop-05",
+        "a-righting",
+        "a-strafe",
+        "a-turn-walk",
+        "a-turn-trot",
+        "a-turn-gallop",
+        "a-camera-walls",
+    ], at Capture;
+    // Not yet in a-drop-10 (0.006 m) or a-strafe (0.0035 m).
     inv_trunk_below: "inv_trunk_below" in &[
         "a-walk",
         "a-trot",
@@ -47,15 +48,19 @@ checks! {
         "a-charge",
         "a-jump-ledge",
         "a-jump-long",
+        "a-drop-05",
         "a-righting",
         "a-turn-walk",
         "a-turn-trot",
         "a-turn-gallop",
         "a-camera-walls",
     ], at Capture;
-    #[ignore = "now 20526 deg/s (worst, a-righting; 15 scenes fail), target 0-1200 deg/s"]
-    inv_pose_continuity: "inv_pose_continuity" in ALL, at Capture;
-    #[ignore = "now 194.6 deg (worst, a-gallop; 15 scenes fail: planted legs the gait stretches past \
-                range, and the air and landing layers after the solve), target 0 deg"]
+    // Not yet in the rest, worst joint (deg/s): a-trot, a-turn-trot, a-camera-walls (2733, Walk->Trot
+    // mtp), a-strafe (3114, Idle->Walk carpus), a-gallop, a-turn-gallop (4641, Trot->Gallop stifle),
+    // a-drop-05, a-drop-10 (5039, 5393, Land->Gallop), a-charge, a-righting (1692, 1752, Airborne->Land
+    // carpus), a-jump-ledge, a-jump-long (5835, 19304, the jump take-off).
+    inv_pose_continuity: "inv_pose_continuity" in &["a-walk", "a-prowl", "a-turn-walk"], at Capture;
+    #[ignore = "now 195.0 deg (worst, a-prowl; 15 scenes fail: planted legs the gait stretches past \
+                range, and the air and landing layers), target 0 deg"]
     rom_all_joints: "rom_all_joints" in ALL, at Capture;
 }
