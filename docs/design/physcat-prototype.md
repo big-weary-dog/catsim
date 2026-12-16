@@ -161,6 +161,15 @@ the 1/w_sum = 1.60·10⁻⁵ that avian's motor assumes, because the pin couples
 translation. It moves only the fast pole (c/I, beyond what the substep resolves); the static stiffness and the
 damping stay exact.
 
+**Open: strengths still [E].** The fore and hind ab/adduction caps and their 20° range, and the hind-limb, scapular
+and lumbar caps, have no readable source: Sacks & Roy 1982, Burkholder & Nichols 2004 and Jaeger 2007 are
+paywalled, and the open-access leads (Cuff et al. 2016 J Anat, Valero-Cuevas et al. 2007 and 2015, Burkholder &
+Prilutsky 2024 forelimb, the SimTK cat-hindlimb model) could not be read from here. The cap binds: the motor holds
+the torque to `max_torque` (measured on the pair: a 0.02 N·m pair against caps of 0.005–0.015 N·m leaves exactly
+the difference). Under P0's gains, the right fore's ab/adduction is at its cap 50% of quiet standing and 86% and 98%
+of the two platform translations (command up to 7.5× the cap); the left fore 37% and 14% of the translations; the
+hind ab/adductions never.
+
 **Joints are their own entities**: avian 0.8 does not drive a joint whose component sits on a body.
 
 **Test `motor_stiffness_is_physical`.** It runs on the **lightest real pair** from the built body, the fore carrier
