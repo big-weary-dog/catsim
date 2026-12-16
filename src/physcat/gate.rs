@@ -1,4 +1,4 @@
-//! G1, stand and recover (design §8), and the hinge motor's physics.
+//! G1, stand and recover, and G2, walk (design §8), and the hinge motor's physics.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -11,7 +11,9 @@ use bevy::time::TimeUpdateStrategy;
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
 use super::{Run, gains, muscle, run, scene};
-use crate::analysis::metrics::{footfalls, slips};
+use crate::analysis::metrics::{
+    Gait, footfalls, label_gaits, label_windows, score_gait, slips, table,
+};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
 use crate::telemetry::record::{Record, RecordKind};
@@ -30,6 +32,25 @@ fn stand() -> &'static Run {
         run(&scene("p-stand"), gains(), true)
     })
 }
+
+fn walk() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let _slot = Slot::take();
+        run(&scene("p-walk"), gains(), true)
+    })
+}
+
+/// G2's gait metrics (design §8), measured over p-walk's longest run of walk-labelled strides.
+const G2_METRICS: [&str; 5] = [
+    "walk_frequency_at_0.6",
+    "walk_duty_hind",
+    "walk_stride_length_at_0.6",
+    "walk_LF_phase",
+    "walk_RH_phase",
+];
+/// That run must hold at least half of p-walk, s: the walk is the steady gait, not a passing one.
+const G2_WALK_S: f32 = 20.0;
 
 /// The run the measurements trace: `$PHYSCAT_SCENE` (default `p-stand`).
 fn traced() -> std::borrow::Cow<'static, Run> {
@@ -148,6 +169,149 @@ fn g1_rerun_is_byte_identical() {
     };
     let second = serde_json::to_string(again.telemetry.as_ref().unwrap()).unwrap();
     assert!(first == second, "p-stand differs between runs");
+}
+
+/// G2 on p-walk: 0.6 m/s for 40 s (design §6), with no fall, and the walk's footfall numbers in their
+/// reference bands over its longest run of walk strides.
+#[test]
+fn g2_walks() {
+    let run = walk();
+    let records = fixed(run);
+    let labels = label_gaits(&records);
+    let mut counts = std::collections::BTreeMap::new();
+    for l in &labels {
+        *counts.entry(format!("{:?}", l.gait)).or_insert(0) += 1;
+    }
+    let windows = label_windows(&records, &labels, Gait::Walk);
+    let window = windows.iter().max_by_key(|w| w.len());
+    let span = window.map_or(0.0, |w| w[w.len() - 1].t - w[0].t);
+    let metrics = window.map_or_else(Vec::new, |w| score_gait(Gait::Walk, w, &[]));
+    let last = records.last().expect("records");
+    eprintln!(
+        "p-walk: fell {:?}, {:.1} m in {:.0} s, strides {counts:?}, longest walk {span:.1} s, joint gap          {:.2} mm, {:.3} ms per step\n{}",
+        run.fell_at,
+        last.root.at.x - records[0].root.at.x,
+        last.t,
+        run.max_joint_gap * 1e3,
+        run.step_seconds * 1e3,
+        table(&metrics)
+    );
+    assert_eq!(run.fell_at, None, "fell");
+    assert!(
+        span >= G2_WALK_S,
+        "longest walk {span} s, under {G2_WALK_S} s"
+    );
+    for id in G2_METRICS {
+        let m = metrics
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("no `{id}`"));
+        assert!(m.pass, "{id} {} outside {}–{}", m.value, m.min, m.max);
+    }
+}
+
+/// `$PHYSCAT_SCENE` (default p-walk) on the gains in `$PHYSCAT_GAINS` (a RON file; default the shipped
+/// ones), measured, not gated: fall, distance, phases and duty, and the stride labels.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn walk_measure() {
+    let gains = std::env::var("PHYSCAT_GAINS").map_or_else(
+        |_| gains(),
+        |path| ron::from_str(&std::fs::read_to_string(&path).expect("gains file")).expect("gains"),
+    );
+    let name = std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-walk".into());
+    let run = {
+        let _slot = Slot::take();
+        run(&scene(&name), gains, true)
+    };
+    let records = fixed(&run);
+    // With `$PHYSCAT_TRACE_S`, the controller's side every 50 ms up to then.
+    let until: f32 = std::env::var("PHYSCAT_TRACE_S").map_or(0.0, |s| s.parse().expect("seconds"));
+    for (tr, r) in run.trace.iter().zip(&records).step_by(12) {
+        if tr.t > until {
+            break;
+        }
+        let v = r.body.map_or(Vec3::ZERO, |b| b.velocity);
+        eprintln!(
+            "{:5.2} phase {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
+            tr.t,
+            tr.phase
+                .map(|p| (p / std::f32::consts::PI * 10.0).round() as i32),
+            tr.load,
+            v.x,
+            v.y,
+            v.z,
+            tr.up[0].x,
+            tr.up[0].z,
+            tr.up[1].x,
+            tr.up[1].z,
+        );
+    }
+    // The hind pair up to the first hind lift-off (a phase past 2π): the largest left/right difference in
+    // load and phase, and the two lift-off times.
+    let lift = |leg: usize| {
+        run.trace
+            .windows(2)
+            .find(|w| {
+                w[0].phase[leg] > std::f32::consts::PI && w[1].phase[leg] < std::f32::consts::PI
+            })
+            .map(|w| w[1].t)
+    };
+    let (lh, rh) = (lift(2), lift(3));
+    let first = lh.into_iter().chain(rh).fold(f32::INFINITY, f32::min);
+    let before = run.trace.iter().filter(|tr| tr.t > 0.2 && tr.t < first);
+    let (dn, dphi) = before.fold((0.0f32, 0.0f32), |(dn, dp), tr| {
+        (
+            dn.max((tr.load[2] - tr.load[3]).abs()),
+            dp.max((tr.phase[2] - tr.phase[3]).abs()),
+        )
+    });
+    eprintln!(
+        "hind pair: lift-off LH {lh:?} RH {rh:?} s; before it, max |Δload| {dn:.4} body weights, max |Δphase| {dphi:.5} rad"
+    );
+    let held = records
+        .iter()
+        .filter(|r| crate::analysis::metrics::supported(r))
+        .count();
+    let hip: Vec<f32> = records
+        .iter()
+        .filter_map(|r| {
+            let (l, rr) = (r.bones.get("femur_l")?, r.bones.get("femur_r")?);
+            Some((l.at.y + rr.at.y) / 2.0)
+        })
+        .collect();
+    eprintln!(
+        "supported {held}/{} records; hip over ground first {:.3} m, at 9 s {:.3} m",
+        records.len(),
+        hip.get(240).copied().unwrap_or(f32::NAN),
+        hip.get(9 * 240).copied().unwrap_or(f32::NAN)
+    );
+    // With `$PHYSCAT_CLIPS`, the run's clips (`clips::write`) in that folder.
+    if let Ok(out) = std::env::var("PHYSCAT_CLIPS") {
+        let out = std::path::Path::new(&out);
+        std::fs::create_dir_all(out).expect("clips folder");
+        let telemetry = run.telemetry.as_ref().expect("recorded");
+        for (dir, delay) in super::clips::write(telemetry, out).expect("clips") {
+            eprintln!("clip {} {delay}", dir.display());
+        }
+    }
+    let ff = footfalls(&records);
+    let labels = label_gaits(&records);
+    let last = records.last().expect("records");
+    let d = last.root.at - records[0].root.at;
+    eprintln!(
+        "{name}: fell {:?}, objective {:.3}, moved ({:.2}, {:.2}) m, strides {}, period {:.3} s, phase {:.2?}, \
+         duty {:.2?}, labels {:?}",
+        run.fell_at,
+        run.objective,
+        d.x,
+        d.z,
+        ff.strides.len(),
+        ff.period(),
+        ff.phase,
+        ff.duty,
+        labels.iter().map(|l| l.gait).collect::<Vec<_>>()
+    );
 }
 
 /// Two bodies on one hinge in zero gravity: the left shoulder (fore carrier and humerus), its motor set

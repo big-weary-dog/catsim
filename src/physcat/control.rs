@@ -4,14 +4,18 @@
 //!
 //! - **Oscillator** (Owaki & Ishiguro 2017): φ̇ = ω(D) − σ̂·ω₀·n̂(t − 20 ms)·cos φ, swing on [0, π), stance
 //!   on [π, 2π). It is the only phase rule.
-//! - **Drive**: D = K_p·(v* − v) + K_i·∫(v* − v) along the heading (D_ff ≡ 0 until physcat-sweep). It sets
-//!   ω(D) = ω_min + ω_D·|D| and the push force D·m·g along the heading.
+//! - **Drive**: D = D_ff(v*) + K_p·(v* − v) + K_i·∫(v* − v) along the heading (`drive_ff` ≡ 0 until
+//!   physcat-sweep). It sets ω(D) = ω_min + ω_D·|D|, the push force D·m·g along the heading (within the
+//!   friction cone), and swing flexion (the swing apex, `clearance_m`·(1 + |D|)).
 //! - **Stance**: centre-of-mass height and trunk pitch virtual forces, from state 50 ms old, split between
 //!   the girdles by moments about the centre of mass, then over each girdle's stance legs by roll moments
 //!   (a trunk roll virtual moment, less the roll of the lateral force); each leg's hinges get τ = Jᵀ·(−F)
 //!   as a set-point shift on top of the standing posture (the rest pose).
-//! - **Swing**: the paw moves from where it lifted to the placement target (design §4) on a sine arc,
-//!   followed by IK set-points at the swing stiffness.
+//! - **Swing**: the paw moves from where it lifted to the placement target (design §4, Kim et al. 2019:
+//!   the girdle, plus half the current stance time's travel, the capture term and the heading term) on a
+//!   sine arc, followed by IK set-points at the swing stiffness. Before the predicted touchdown the
+//!   extensors preactivate (`PREACTIVATION_S`): the hip or shoulder, then the ankle or elbow, take the
+//!   stance stiffness.
 //!
 //! Stiffness and damping scale with each hinge's strength, so one gain sets every hinge's co-activation.
 
@@ -55,6 +59,15 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
+/// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
+/// hinge (hip, and the shoulder alike) about 20 ms, the distal one (ankle, and the elbow alike) 60–80 ms.
+pub const PREACTIVATION_S: [f32; 2] = [0.020, 0.070];
+
+/// The drive's feedforward D_ff(v*): zero until physcat-sweep refits it from the model's own steady
+/// drive (design §3).
+pub fn drive_ff(_speed: f32) -> f32 {
+    0.0
+}
 
 /// The controller's gains: what the optimiser tunes (`assets/tuning/physcat_gains.ron`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -201,6 +214,9 @@ pub struct Controller {
     roll_inertia: f32,
     /// This step's balance state.
     pub balance: Balance,
+    /// This step's drive and stance rate ω(D).
+    pub drive: f32,
+    omega: f32,
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -290,6 +306,8 @@ impl Controller {
                 * BODY.standing_paws().iter().map(|p| p.x * p.x).sum::<f32>()
                 / 4.0,
             balance: Balance::default(),
+            drive: 0.0,
+            omega: gains.omega_min,
         }
     }
 
@@ -315,9 +333,10 @@ impl Controller {
         let pitch = axis.y.atan2(axis.xz().length());
         let rest_axis = body.segments[FRONT].origin - body.segments[REAR].origin;
         let rest_pitch = rest_axis.y.atan2(rest_axis.xz().length());
-        let pitch_rate = (s[REAR].ang + s[FRONT].ang).x * 0.5;
         let yaw = yaw_of(s[REAR].rot);
         let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        // Nose up is a turn about the trunk's right.
+        let pitch_rate = (s[REAR].ang + s[FRONT].ang).dot(forward.cross(Vec3::Y)) * 0.5;
         let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         self.trunks.push_back(Trunk {
             com,
@@ -338,8 +357,10 @@ impl Controller {
         let speed = trunk.com_vel.dot(heading);
         let error = intent.speed - speed;
         self.drive_integral += error * dt;
-        let drive = g.drive_p * error + g.drive_i * self.drive_integral;
+        let drive = drive_ff(intent.speed) + g.drive_p * error + g.drive_i * self.drive_integral;
         let omega = g.omega_min + g.omega_drive * drive.abs();
+        self.drive = drive;
+        self.omega = omega;
 
         // Oscillators.
         for leg in 0..4 {
@@ -516,8 +537,20 @@ impl Controller {
             } else {
                 let target = self.swing_target(s, leg, trunk, intent, r);
                 let set = leg_ik(body, s, leg, target);
+                // Preactivation: time to the predicted touchdown at the swing rate.
+                let left = (PI - self.phase[leg]) / swing_rate(leg);
+                let (proximal, distal) = match LEGS[leg].1 {
+                    Limb::Fore => (segs[2], segs[3]),
+                    Limb::Hind => (segs[1], segs[3]),
+                };
                 for (seg, theta) in segs.iter().zip(set) {
-                    out[*seg] = Some(command(*seg, g.swing_stiffness, g.swing_damping_s, theta));
+                    let active = (*seg == proximal && left < PREACTIVATION_S[0])
+                        || (*seg == distal && left < PREACTIVATION_S[1]);
+                    out[*seg] = Some(if active {
+                        command(*seg, g.stance_stiffness, g.stance_damping_s, theta)
+                    } else {
+                        command(*seg, g.swing_stiffness, g.swing_damping_s, theta)
+                    });
                 }
             }
         }
@@ -566,10 +599,10 @@ impl Controller {
         let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
         let wanted = heading * intent.speed;
         let turn = g.heading * wrap(intent.heading - trunk.yaw);
-        // Stance time at the standing rate: half a cycle.
-        let t_stance = PI / g.omega_min.max(0.1);
+        // The leg's current stance time: half a cycle at the drive's rate.
+        let t_stance = PI / self.omega.max(0.1);
         let target = under
-            + v * (t_stance / 2.0).min(0.2)
+            + v * (t_stance / 2.0)
             + (v - wanted) * t_lip * g.capture
             + 0.5 * t_lip * v.cross(Vec3::Y * turn);
         // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
@@ -586,7 +619,8 @@ impl Controller {
         let s01 = (self.phase[leg] / PI).clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
         let mut at = self.lift[leg].lerp(target, ease);
-        at.y = self.lift[leg].y.lerp(target.y, ease) + g.clearance_m * (PI * s01).sin();
+        let apex = g.clearance_m * (1.0 + self.drive.abs());
+        at.y = self.lift[leg].y.lerp(target.y, ease) + apex * (PI * s01).sin();
         at
     }
 }

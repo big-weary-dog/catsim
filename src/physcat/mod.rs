@@ -105,6 +105,12 @@ pub enum Perturbation {
 pub const PLATFORM_M: f32 = 0.05;
 pub const PLATFORM_S: f32 = 0.370;
 pub const PLATFORM_PEAK_MPS: f32 = 0.15;
+/// `p-walk`'s speed, m/s: where the reference's walk bands are measured (`walk_*_at_0.6`).
+pub const WALK_MPS: f32 = 0.6;
+
+/// The ground's long axis, +X, as a yaw (0 faces −Z, as the game's): a scene that travels heads this way,
+/// its ψ* = 0 (design §6), and the cat starts facing it.
+pub const COURSE_YAW: f32 = -std::f32::consts::FRAC_PI_2;
 
 /// A harness scene (design §6).
 #[derive(Debug, Clone, PartialEq)]
@@ -113,12 +119,28 @@ pub struct Scene {
     pub seconds: f32,
     /// What happens to the cat, and when (s).
     pub perturbations: Vec<(f32, Perturbation)>,
+    /// The target speed v*(t): (t, m/s) points, linear between them and held past the last; none is
+    /// standing.
+    pub speed: Vec<(f32, f32)>,
+    /// The target heading ψ* and the cat's starting yaw, rad.
+    pub yaw: f32,
 }
 
 impl Scene {
-    /// Target speed along the heading at `t` (every scene so far: standing).
-    pub fn intent(&self, _t: f32) -> Intent {
-        Intent::default()
+    /// Target speed along the heading, and the heading, at `t`.
+    pub fn intent(&self, t: f32) -> Intent {
+        let speed = match self.speed.iter().position(|(at, _)| *at > t) {
+            None => self.speed.last().map_or(0.0, |p| p.1),
+            Some(0) => self.speed[0].1,
+            Some(i) => {
+                let ((t0, v0), (t1, v1)) = (self.speed[i - 1], self.speed[i]);
+                v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+            }
+        };
+        Intent {
+            speed,
+            heading: self.yaw,
+        }
     }
 }
 
@@ -138,6 +160,8 @@ pub fn scene(name: &str) -> Scene {
                     Perturbation::Platform(Vec3::new(-1.0, 0.0, 1.0).normalize() * PLATFORM_M),
                 ),
             ],
+            speed: Vec::new(),
+            yaw: 0.0,
         },
         // A measurement, not a gate: 0.5 m/s pushes on the trunk halves, to the right at 10 s and from
         // behind at 14 s. About 2.3× the platform's speed, so the cat must step; no cat data covers it.
@@ -148,6 +172,16 @@ pub fn scene(name: &str) -> Scene {
                 (10.0, Perturbation::Push(Vec3::X * 0.5)),
                 (14.0, Perturbation::Push(Vec3::NEG_Z * 0.5)),
             ],
+            speed: Vec::new(),
+            yaw: 0.0,
+        },
+        // A steady walk: 0.6 m/s along the course for 40 s, from the drop.
+        "p-walk" => Scene {
+            name: "p-walk",
+            seconds: 40.0,
+            perturbations: Vec::new(),
+            speed: vec![(0.0, WALK_MPS)],
+            yaw: COURSE_YAW,
         },
         other => panic!("no physcat scene `{other}`"),
     }
@@ -271,7 +305,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     app.finish();
     app.cleanup();
 
-    let standing = spawn(app.world_mut());
+    let standing = spawn(app.world_mut(), scene.yaw);
     let (bodies, joints, paws, ground) = standing.1;
     let telemetry = record.then(|| {
         (
@@ -328,10 +362,14 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     }
 }
 
-/// Spawns the ground and the cat, its lowest paw `DROP_M` above the ground. Returns the standing height
-/// of the centre of mass over the paws, and the segment, hinge, paw-collider and ground entities.
+/// Spawns the ground and the cat facing `yaw`, its lowest paw `DROP_M` above the ground. Returns the
+/// standing height of the centre of mass over the paws, and the segment, hinge, paw-collider and ground
+/// entities.
 #[allow(clippy::type_complexity)]
-fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity; 4], Entity)) {
+fn spawn(
+    world: &mut World,
+    yaw: f32,
+) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity; 4], Entity)) {
     let body = &*BODY;
     let (length, centre) = (GROUND_X.1 - GROUND_X.0, (GROUND_X.0 + GROUND_X.1) / 2.0);
     let ground = world
@@ -345,7 +383,12 @@ fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity;
         ))
         .id();
     // The cat in its standing posture, its paws' lowest points on the ground, then lifted.
-    let pose = body.pose(&body.standing_angles());
+    let turn = Quat::from_rotation_y(yaw);
+    let pose: Vec<(Vec3, Quat)> = body
+        .pose(&body.standing_angles())
+        .into_iter()
+        .map(|(at, rot)| (turn * at, turn * rot))
+        .collect();
     let bottoms: Vec<f32> = body
         .standing_paws()
         .iter()
@@ -724,7 +767,7 @@ fn bones(s: &[SegmentState]) -> (Bones, Transform) {
 /// The fall rule on a recording: a trunk half's dorsal axis more than `UPRIGHT_DEG` from vertical.
 #[cfg(test)]
 pub fn fell(records: &[Record]) -> bool {
-    use crate::analysis::metrics::trunk_up;
+    use crate::analysis::metrics::upright;
     use crate::telemetry::joints::Skeleton;
     records.iter().any(|r| {
         let map: BTreeMap<String, Transform> = r
@@ -738,8 +781,8 @@ pub fn fell(records: &[Record]) -> bool {
             })
             .collect();
         let sk = Skeleton(&map);
-        [true, false].iter().any(|front| {
-            trunk_up(&sk, *front).is_none_or(|up| up.y < UPRIGHT_DEG.to_radians().cos())
-        })
+        [true, false]
+            .iter()
+            .any(|front| upright(&sk, *front) != Some(true))
     })
 }

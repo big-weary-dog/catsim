@@ -125,6 +125,8 @@ mod tests {
             name: "p-stand",
             seconds: 1.0,
             perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
         };
         let telemetry = run(&scene, gains(), true).telemetry.expect("record");
         let out = std::env::temp_dir().join(format!("catsim-clips-{}", std::process::id()));
