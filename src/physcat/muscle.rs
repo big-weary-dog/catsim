@@ -1,0 +1,248 @@
+//! Muscle-like hinge actuation (design §5): each hinge's avian `RevoluteJoint` motor is set every step so
+//! that it acts as a physical spring-damper, τ = k·(θ_eq − θ) − c·θ̇, capped by what its muscle group can
+//! pull at this angle and speed.
+//!
+//! **Compensation.** avian's `SpringDamper` motor is mass-normalised: it is set by a frequency and a
+//! damping ratio over the hinge's `w_sum = n·(I₁⁻¹ + I₂⁻¹)·n`, and solved implicitly per substep (length h).
+//! Measured on a free hinge pair (`motor_stiffness_is_physical`), it holds a static load at stiffness ω²/w
+//! exactly, and damps at 2ζω/w plus the solver's own k·h. So `motor_setting` sets ω = √(k·w) and the
+//! damping ratio of c − k·h: the design's ζ − ωh/2. The design's frequency term ω/√(1 − ω²h²) would make
+//! the hinge statically stiff by 1/(1 − ω²h²), so it is left out. A hinge needs c ≥ k·h: the solver cannot
+//! damp less than that (`motor_setting` asserts it).
+//!
+//! **Strength.** τmax per group and direction is Σ σ·PCSA·r over its muscles (`STRENGTH`); avian clamps
+//! the motor torque symmetrically, so `max_torque` is set each step from the direction the command pulls:
+//! τmax · f_L(θ) · f_V(θ̇).
+
+/// What one hinge drives (design §2), named by its anatomical motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Group {
+    /// Lumbar pitch, + = dorsiflexion (extension).
+    Lumbar,
+    /// Thorax–scapula pitch, + = protraction.
+    Scapula,
+    /// Scapula–carrier and pelvis–carrier ab/adduction, + = abduction.
+    ForeAbduction,
+    HindAbduction,
+    /// Carrier–humerus, + = protraction (humerus forward; the shoulder's included angle opens).
+    Shoulder,
+    /// + = flexion (forearm forward; the elbow closes).
+    Elbow,
+    /// + = flexion (femur forward).
+    Hip,
+    /// + = extension (tibia forward; the stifle opens).
+    Knee,
+    /// + = dorsiflexion (tarsus forward; the hock closes).
+    Ankle,
+}
+
+/// One direction's muscles: peak isometric torque, the group's representative moment arm and optimal
+/// fibre length.
+#[derive(Debug, Clone, Copy)]
+pub struct Muscles {
+    /// σ·Σ PCSA·r, N·m.
+    pub tau_max: f32,
+    pub moment_arm_m: f32,
+    pub fibre_m: f32,
+}
+
+const fn muscles(tau_max: f32, moment_arm_m: f32, fibre_m: f32) -> Muscles {
+    Muscles {
+        tau_max,
+        moment_arm_m,
+        fibre_m,
+    }
+}
+
+/// A group's strength, by the sign of the torque: `plus` drives the hinge angle up, `minus` down.
+#[derive(Debug, Clone, Copy)]
+pub struct Strength {
+    pub group: Group,
+    pub plus: Muscles,
+    pub minus: Muscles,
+}
+
+/// Strength for a 4.0 kg cat at σ = 22.5 N/cm². Fore limb from Rahmati et al. 2025 (J Physiol 603:447,
+/// Tables 5 and 7: per-muscle PCSA and wrapping radius, 5.0 kg cats, scaled to 4.0 kg by mass^(2/3) for
+/// PCSA and mass^(1/3) for lengths) [D]: shoulder protractors and biceps against retractors and triceps
+/// longus; elbow extensors with triceps longus against flexors, biceps and the elbow-flexing wrist
+/// flexors. The ab/adduction rows use the same muscles' sagittal radii as frontal moment arms [E]. Hind
+/// limb, scapular rotators and the lumbar spine: [E] estimates of the order of Sacks & Roy 1982's PCSA and
+/// Burkholder & Nichols 2004's moment arms, whose tables were not to hand; replace them when they are.
+pub const STRENGTH: &[Strength] = &[
+    Strength {
+        group: Group::Lumbar,
+        plus: muscles(2.4, 0.015, 0.03),
+        minus: muscles(2.2, 0.025, 0.03),
+    },
+    Strength {
+        group: Group::Scapula,
+        plus: muscles(1.3, 0.018, 0.03),
+        minus: muscles(1.3, 0.018, 0.03),
+    },
+    Strength {
+        group: Group::ForeAbduction,
+        plus: muscles(0.4, 0.0025, 0.015),
+        minus: muscles(1.2, 0.005, 0.012),
+    },
+    Strength {
+        group: Group::Shoulder,
+        plus: muscles(4.1, 0.0074, 0.015),
+        minus: muscles(0.8, 0.003, 0.03),
+    },
+    Strength {
+        group: Group::Elbow,
+        plus: muscles(0.8, 0.0045, 0.041),
+        minus: muscles(2.2, 0.011, 0.022),
+    },
+    Strength {
+        group: Group::HindAbduction,
+        plus: muscles(1.1, 0.010, 0.03),
+        minus: muscles(1.9, 0.012, 0.03),
+    },
+    Strength {
+        group: Group::Hip,
+        plus: muscles(1.2, 0.012, 0.03),
+        minus: muscles(4.4, 0.015, 0.04),
+    },
+    Strength {
+        group: Group::Knee,
+        plus: muscles(3.2, 0.012, 0.03),
+        minus: muscles(2.6, 0.013, 0.04),
+    },
+    Strength {
+        group: Group::Ankle,
+        plus: muscles(0.6, 0.010, 0.025),
+        minus: muscles(3.2, 0.018, 0.03),
+    },
+];
+
+/// Hill's G (Hill 1938).
+const HILL_G: f32 = 4.0;
+/// Maximum shortening speed, fibre lengths per second: Rahmati et al. 2025 Table 5 measure 10–11.6.
+const V_MAX_FIBRES_PER_S: f32 = 10.0;
+/// Force while lengthening fast, × isometric (Katz 1939).
+const LENGTHENING_PLATEAU: f32 = 1.5;
+/// How much steeper the force rises lengthening than it falls shortening, at zero speed (Katz 1939) [E].
+const LENGTHENING_SLOPE: f32 = 6.0;
+/// Width of the force–length curve, in fibre lengths [E, the usual 0.45 L0 Gaussian]; its peak is at the
+/// rest pose [E].
+const FORCE_LENGTH_WIDTH: f32 = 0.45;
+
+pub fn strength(group: Group) -> &'static Strength {
+    STRENGTH
+        .iter()
+        .find(|s| s.group == group)
+        .unwrap_or_else(|| panic!("no strength for {group:?}"))
+}
+
+impl Muscles {
+    /// Joint angular speed at which these muscles stop pulling, rad/s.
+    pub fn omega_max(&self) -> f32 {
+        V_MAX_FIBRES_PER_S * self.fibre_m / self.moment_arm_m
+    }
+
+    /// Force–length factor at hinge angle `theta` from rest.
+    pub fn f_l(&self, theta: f32) -> f32 {
+        let width = FORCE_LENGTH_WIDTH * self.fibre_m / self.moment_arm_m;
+        (-(theta / width).powi(2)).exp()
+    }
+
+    /// Force–velocity factor at `shortening` rad/s (negative when the muscle lengthens).
+    pub fn f_v(&self, shortening: f32) -> f32 {
+        let w_max = self.omega_max();
+        if shortening >= 0.0 {
+            ((w_max - shortening) / (w_max + HILL_G * shortening)).max(0.0)
+        } else {
+            // Initial slope LENGTHENING_SLOPE × Hill's (1 + G)/ω_max, saturating at the plateau.
+            let rate = LENGTHENING_SLOPE * (1.0 + HILL_G) / w_max / (LENGTHENING_PLATEAU - 1.0);
+            LENGTHENING_PLATEAU - (LENGTHENING_PLATEAU - 1.0) * (rate * shortening).exp()
+        }
+    }
+}
+
+/// What the controller asks of one hinge this step.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Command {
+    /// Stiffness, N·m/rad.
+    pub k: f32,
+    /// Damping, N·m·s/rad.
+    pub c: f32,
+    /// Equilibrium angle from rest, rad.
+    pub theta_eq: f32,
+}
+
+/// avian `SpringDamper` frequency (Hz) and damping ratio that make the motor stiffness `k` and damping
+/// `c` on a hinge of inverse inertia `w_sum`, with substep `h`.
+pub fn motor_setting(k: f32, c: f32, w_sum: f32, h: f32) -> (f32, f32) {
+    let extra = c - k * h;
+    assert!(
+        extra >= 0.0,
+        "hinge damping {c} under the solver's own k·h = {} (k {k}); raise SubstepCount or the damping",
+        k * h
+    );
+    let omega = (k * w_sum).sqrt();
+    (
+        omega / std::f32::consts::TAU,
+        extra * (w_sum / k).sqrt() / 2.0,
+    )
+}
+
+/// The torque `cmd` pulls with at `theta`, `theta_dot`, before the cap.
+pub fn torque(cmd: Command, theta: f32, theta_dot: f32) -> f32 {
+    cmd.k * (cmd.theta_eq - theta) - cmd.c * theta_dot
+}
+
+/// The motor's torque cap for `group` pulling with `tau` at `theta`, `theta_dot`.
+pub fn cap(group: Group, tau: f32, theta: f32, theta_dot: f32) -> f32 {
+    let s = strength(group);
+    let (m, shortening) = if tau >= 0.0 {
+        (s.plus, theta_dot)
+    } else {
+        (s.minus, -theta_dot)
+    };
+    m.tau_max * m.f_l(theta) * m.f_v(shortening)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hill_and_katz_shapes() {
+        let m = strength(Group::Knee).plus;
+        assert!((m.f_v(0.0) - 1.0).abs() < 1e-6);
+        assert!(m.f_v(m.omega_max()) < 1e-6);
+        assert!(m.f_v(-1e-3) > 1.0);
+        assert!((m.f_v(-1e3) - LENGTHENING_PLATEAU).abs() < 1e-3);
+        assert!((m.f_l(0.0) - 1.0).abs() < 1e-6);
+        assert!(m.f_l(1.0) < m.f_l(0.2));
+    }
+
+    #[test]
+    fn every_group_has_a_strength() {
+        for g in [
+            Group::Lumbar,
+            Group::Scapula,
+            Group::ForeAbduction,
+            Group::HindAbduction,
+            Group::Shoulder,
+            Group::Elbow,
+            Group::Hip,
+            Group::Knee,
+            Group::Ankle,
+        ] {
+            let s = strength(g);
+            assert!(s.plus.tau_max > 0.0 && s.minus.tau_max > 0.0);
+        }
+    }
+
+    #[test]
+    fn setting_takes_the_solvers_damping_off() {
+        let (k, c, w, h) = (3.0, 0.004, 5.0e4, 1.0 / 960.0);
+        let (f, z) = motor_setting(k, c, w, h);
+        let o = f * std::f32::consts::TAU;
+        assert!((o * o / w - k).abs() / k < 1e-4);
+        assert!((2.0 * z * o / w + k * h - c).abs() / c < 1e-4);
+    }
+}

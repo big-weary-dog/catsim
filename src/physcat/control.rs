@@ -1,0 +1,653 @@
+//! The standing controller (design §3–§5): per-leg phase oscillators fed by paw load, stance virtual
+//! forces shared over the stance legs by Jacobian transpose, swing legs aimed by foot placement through
+//! closed-form IK, and the drive. Its outputs are hinge commands (`muscle::Command`); avian does the rest.
+//!
+//! - **Oscillator** (Owaki & Ishiguro 2017): φ̇ = ω(D) − σ̂·ω₀·n̂(t − 20 ms)·cos φ, swing on [0, π), stance
+//!   on [π, 2π). It is the only phase rule.
+//! - **Drive**: D = K_p·(v* − v) + K_i·∫(v* − v) along the heading (D_ff ≡ 0 until physcat-sweep). It sets
+//!   ω(D) = ω_min + ω_D·|D| and the push force D·m·g along the heading.
+//! - **Stance**: centre-of-mass height and trunk pitch virtual forces, from state 50 ms old, split between
+//!   the girdles by moments about the centre of mass, then evenly over each girdle's stance legs; each
+//!   leg's hinges get τ = Jᵀ·(−F) as a set-point shift on top of the standing posture (the rest pose).
+//!   No roll set-point.
+//! - **Swing**: the paw moves from where it lifted to the placement target (design §4) on a sine arc,
+//!   followed by IK set-points at the swing stiffness.
+//!
+//! Stiffness and damping scale with each hinge's strength, so one gain sets every hinge's co-activation.
+
+use std::collections::VecDeque;
+use std::f32::consts::{PI, TAU};
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::PHYSICS_HZ;
+use super::body::{BODY, Body, FRONT, REAR};
+use super::muscle::{self, Command};
+use crate::telemetry::joints::{LEGS, Limb};
+
+const G: f32 = 9.81;
+/// The oscillator's fixed reference rate ω₀, rad/s [E]: σ̂ is the optimiser's.
+pub const OMEGA0: f32 = TAU;
+/// The load the stand condition must hold at: the least-loaded leg's standing share of body weight.
+pub fn min_standing_load() -> f32 {
+    BODY.standing_loads()
+        .into_iter()
+        .fold(f32::INFINITY, f32::min)
+}
+/// Spinal (load) and postural (trunk) delays, s (design §3).
+pub const SPINAL_DELAY_S: f32 = 0.020;
+pub const POSTURAL_DELAY_S: f32 = 0.050;
+/// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
+/// full strength over 0.1 rad. More is a rigid statue, not a muscle.
+pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
+/// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
+const TOUCHDOWN_SINK_M: f32 = 0.005;
+
+/// The controller's gains: what the optimiser tunes (`assets/tuning/physcat_gains.ron`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Gains {
+    /// Oscillator load gain σ̂ (per body weight, × `OMEGA0`).
+    pub sigma: f32,
+    /// Intrinsic rate at zero drive, rad/s.
+    pub omega_min: f32,
+    /// Rise of the intrinsic rate per unit drive, rad/s.
+    pub omega_drive: f32,
+    /// Drive gains: per m/s of speed error, and per m of its integral.
+    pub drive_p: f32,
+    pub drive_i: f32,
+    /// Stance co-activation: stiffness as a share of the hinge's isometric strength, per rad.
+    pub stance_stiffness: f32,
+    /// Swing stiffness, the same way.
+    pub swing_stiffness: f32,
+    /// Damping time constants, s: c = k·τ.
+    pub stance_damping_s: f32,
+    pub swing_damping_s: f32,
+    /// Height virtual force: natural frequency (Hz) and damping ratio of the centre of mass on it.
+    pub height_hz: f32,
+    pub height_zeta: f32,
+    /// Pitch virtual force, the same way for trunk pitch.
+    pub pitch_hz: f32,
+    pub pitch_zeta: f32,
+    /// Lateral virtual force, the same way for the centre of mass over the stance paws.
+    pub lateral_hz: f32,
+    pub lateral_zeta: f32,
+    /// Placement: share of the capture-point offset √(h/g)·(v − v*) stepped to.
+    pub capture: f32,
+    /// Heading gain K_ψ, 1/s.
+    pub heading: f32,
+    /// Swing apex over the ground, m.
+    pub clearance_m: f32,
+}
+
+impl Default for Gains {
+    /// The optimiser's starting point (each value an estimate it moves).
+    fn default() -> Self {
+        Self {
+            sigma: 16.0,
+            omega_min: 6.0,
+            omega_drive: 4.0,
+            drive_p: 1.0,
+            drive_i: 0.5,
+            stance_stiffness: 3.0,
+            swing_stiffness: 0.3,
+            stance_damping_s: 0.01,
+            swing_damping_s: 0.01,
+            height_hz: 1.0,
+            height_zeta: 1.0,
+            pitch_hz: 1.0,
+            pitch_zeta: 1.0,
+            lateral_hz: 1.0,
+            lateral_zeta: 1.0,
+            capture: 1.0,
+            heading: 2.0,
+            clearance_m: 0.03,
+        }
+    }
+}
+
+impl Gains {
+    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held and only an unloaded one steps.
+    pub fn stand_condition_holds(&self) -> bool {
+        self.omega_min > 0.0 && self.omega_min < 0.5 * self.sigma * OMEGA0 * min_standing_load()
+    }
+
+    /// The gains a cat could have: the stand condition, and co-activation stiffness within
+    /// `MAX_STIFFNESS_PER_RAD`.
+    pub fn feasible(&self) -> bool {
+        self.stand_condition_holds()
+            && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
+            && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
+    }
+}
+
+/// One body's state.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SegmentState {
+    /// The body's origin (its hinge).
+    pub pos: Vec3,
+    pub rot: Quat,
+    /// Velocity of its centre of mass.
+    pub vel: Vec3,
+    pub ang: Vec3,
+}
+
+/// Everything sensed in one step.
+#[derive(Debug, Clone, Default)]
+pub struct Sensed {
+    pub segments: Vec<SegmentState>,
+    /// Normal paw load per leg, per body weight.
+    pub load: [f32; 4],
+}
+
+/// Trunk state the postural loops use.
+#[derive(Debug, Clone, Copy, Default)]
+struct Trunk {
+    com: Vec3,
+    com_vel: Vec3,
+    pitch: f32,
+    pitch_rate: f32,
+    yaw: f32,
+}
+
+/// The controller's memory.
+#[derive(Debug, Clone)]
+pub struct Controller {
+    pub gains: Gains,
+    pub phase: [f32; 4],
+    /// Each swing's start: the paw centre where it lifted.
+    lift: [Vec3; 4],
+    loads: VecDeque<[f32; 4]>,
+    trunks: VecDeque<Trunk>,
+    drive_integral: f32,
+    /// Standing centre-of-mass height over the paws, m.
+    pub standing_height: f32,
+    /// `Body::standing_angles` and `Body::standing_paws`, kept.
+    standing_angles: Vec<f32>,
+    standing_paws: [Vec3; 4],
+}
+
+/// The scene's wish (design §6): target speed along the heading and the heading.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Intent {
+    pub speed: f32,
+    pub heading: f32,
+}
+
+fn steps(seconds: f32) -> usize {
+    (seconds * PHYSICS_HZ as f32).round() as usize
+}
+
+/// World position of `local` (rest root space) on segment `i`.
+fn world(body: &Body, s: &[SegmentState], i: usize, rest: Vec3) -> Vec3 {
+    s[i].pos + s[i].rot * (rest - body.segments[i].origin)
+}
+
+/// Paw sphere centre of `leg`, world.
+pub fn paw_centre(body: &Body, s: &[SegmentState], leg: usize) -> (Vec3, f32) {
+    let i = *body.legs[leg].last().expect("a leg");
+    let (c, r) = body.segments[i].paw.expect("the last segment has the paw");
+    (world(body, s, i, c), r)
+}
+
+/// Hinge angle of segment `i` from rest, rad, and its rate.
+pub fn hinge_angle(body: &Body, s: &[SegmentState], i: usize) -> (f32, f32) {
+    let seg = &body.segments[i];
+    let (Some(h), Some(p)) = (seg.hinge, seg.parent) else {
+        return (0.0, 0.0);
+    };
+    let rel = s[p].rot.inverse() * s[i].rot;
+    let twist = Vec3::new(rel.x, rel.y, rel.z).dot(h.axis);
+    let angle = 2.0 * twist.atan2(rel.w);
+    let angle = (angle + PI).rem_euclid(TAU) - PI;
+    let rate = (s[i].ang - s[p].ang).dot(s[p].rot * h.axis);
+    (angle, rate)
+}
+
+/// Whole-body centre of mass and its velocity.
+pub fn centre_of_mass(body: &Body, s: &[SegmentState]) -> (Vec3, Vec3) {
+    let mut c = Vec3::ZERO;
+    let mut v = Vec3::ZERO;
+    for (i, seg) in body.segments.iter().enumerate() {
+        c += world(body, s, i, seg.com) * seg.mass;
+        v += s[i].vel * seg.mass;
+    }
+    (c / body.total_mass, v / body.total_mass)
+}
+
+fn yaw_of(rot: Quat) -> f32 {
+    let f = rot * Vec3::NEG_Z;
+    (-f.x).atan2(-f.z)
+}
+
+/// Where the girdle of `leg` is: the hip or shoulder (the leg's first hinge below the trunk).
+fn girdle_point(body: &Body, leg: usize) -> usize {
+    match LEGS[leg].1 {
+        Limb::Fore => body.legs[leg][1],
+        Limb::Hind => body.legs[leg][0],
+    }
+}
+
+fn wrap(a: f32) -> f32 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+impl Controller {
+    pub fn new(gains: Gains, standing_height: f32) -> Self {
+        let loads = BODY.standing_loads();
+        // Start each leg where its standing load holds it.
+        let phase = std::array::from_fn(|leg| {
+            let hold = (gains.omega_min / (gains.sigma * OMEGA0 * loads[leg])).clamp(-1.0, 1.0);
+            TAU - hold.acos()
+        });
+        Self {
+            gains,
+            phase,
+            lift: [Vec3::ZERO; 4],
+            loads: VecDeque::new(),
+            trunks: VecDeque::new(),
+            drive_integral: 0.0,
+            standing_height,
+            standing_angles: BODY.standing_angles(),
+            standing_paws: BODY.standing_paws(),
+        }
+    }
+
+    pub fn in_stance(&self, leg: usize) -> bool {
+        self.phase[leg] >= PI
+    }
+
+    /// One step: commands for every segment's hinge (index by segment; `None` for the rear half).
+    pub fn step(&mut self, sensed: &Sensed, intent: Intent) -> Vec<Option<Command>> {
+        let body = &*BODY;
+        let g = self.gains;
+        let dt = 1.0 / PHYSICS_HZ as f32;
+        let s = &sensed.segments;
+
+        // Delayed senses.
+        self.loads.push_back(sensed.load);
+        while self.loads.len() > steps(SPINAL_DELAY_S) + 1 {
+            self.loads.pop_front();
+        }
+        let load = self.loads[0];
+        let (com, com_vel) = centre_of_mass(body, s);
+        let axis = s[FRONT].pos - s[REAR].pos;
+        let pitch = axis.y.atan2(axis.xz().length());
+        let rest_axis = body.segments[FRONT].origin - body.segments[REAR].origin;
+        let rest_pitch = rest_axis.y.atan2(rest_axis.xz().length());
+        let pitch_rate = (s[REAR].ang + s[FRONT].ang).x * 0.5;
+        self.trunks.push_back(Trunk {
+            com,
+            com_vel,
+            pitch: pitch - rest_pitch,
+            pitch_rate,
+            yaw: yaw_of(s[REAR].rot),
+        });
+        while self.trunks.len() > steps(POSTURAL_DELAY_S) + 1 {
+            self.trunks.pop_front();
+        }
+        let trunk = self.trunks[0];
+
+        // Drive.
+        let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
+        let speed = trunk.com_vel.dot(heading);
+        let error = intent.speed - speed;
+        self.drive_integral += error * dt;
+        let drive = g.drive_p * error + g.drive_i * self.drive_integral;
+        let omega = g.omega_min + g.omega_drive * drive.abs();
+
+        // Oscillators.
+        for leg in 0..4 {
+            let before = self.phase[leg];
+            let rate = omega - g.sigma * OMEGA0 * load[leg] * before.cos();
+            let after = (before + rate * dt).rem_euclid(TAU);
+            if before >= PI && after < PI {
+                self.lift[leg] = paw_centre(body, s, leg).0;
+            }
+            self.phase[leg] = after;
+        }
+
+        let mut out = vec![None; body.segments.len()];
+        let strength = |seg: usize| {
+            let h = body.segments[seg].hinge.expect("a hinge");
+            let st = muscle::strength(h.group);
+            0.5 * (st.plus.tau_max + st.minus.tau_max)
+        };
+        let command = |seg: usize, stiff: f32, damp_s: f32, theta_eq: f32| {
+            let k = stiff * strength(seg);
+            Command {
+                k,
+                c: k * damp_s,
+                theta_eq,
+            }
+        };
+        // Stance virtual forces.
+        let stance: Vec<usize> = (0..4).filter(|l| self.in_stance(*l)).collect();
+        let paw_ground = if stance.is_empty() {
+            0.0
+        } else {
+            stance
+                .iter()
+                .map(|l| {
+                    let (c, r) = paw_centre(body, s, *l);
+                    c.y - r
+                })
+                .sum::<f32>()
+                / stance.len() as f32
+        };
+        let m = body.total_mass;
+        let wh = TAU * g.height_hz;
+        let height = trunk.com.y - paw_ground;
+        let f_height = m
+            * (G + wh * wh * (self.standing_height - height)
+                - 2.0 * g.height_zeta * wh * trunk.com_vel.y);
+        let wp = TAU * g.pitch_hz;
+        let girdle_z = |hind: bool| {
+            let legs: Vec<usize> = (0..4)
+                .filter(|l| (LEGS[*l].1 == Limb::Hind) == hind)
+                .collect();
+            legs.iter()
+                .map(|l| s[girdle_point(body, *l)].pos)
+                .sum::<Vec3>()
+                / legs.len() as f32
+        };
+        let (fore_at, hind_at) = (girdle_z(false), girdle_z(true));
+        let x_fore = (fore_at - com).dot(heading);
+        let x_hind = (hind_at - com).dot(heading);
+        let pitch_inertia = m * x_fore * -x_hind;
+        // Nose-up moment wanted.
+        let m_pitch =
+            pitch_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
+        let mut f_fore = ((m_pitch - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
+        let mut f_hind = (f_height - f_fore).max(0.0);
+        let fore_stance = stance.iter().filter(|l| LEGS[**l].1 == Limb::Fore).count();
+        let hind_stance = stance.len() - fore_stance;
+        if fore_stance == 0 {
+            f_hind += f_fore;
+            f_fore = 0.0;
+        }
+        if hind_stance == 0 {
+            f_fore += f_hind;
+            f_hind = 0.0;
+        }
+        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
+        // Lateral: the centre of mass held over the stance paws' centre, within the friction cone.
+        let right = heading.cross(Vec3::Y);
+        let contact_of = |l: usize| {
+            let (c, r) = paw_centre(body, s, l);
+            c - Vec3::Y * r
+        };
+        let support = if stance.is_empty() {
+            trunk.com
+        } else {
+            stance.iter().map(|l| contact_of(*l)).sum::<Vec3>() / stance.len() as f32
+        };
+        let wl = TAU * g.lateral_hz;
+        let lateral = (m
+            * (wl * wl * (support - trunk.com).dot(right)
+                - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right)))
+        .clamp(-f_height.max(0.0), f_height.max(0.0));
+        // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
+        // no roll moment, and no roll set-point.
+        let vertical = |leg: usize| {
+            let limb = LEGS[leg].1;
+            let total = match limb {
+                Limb::Fore => f_fore,
+                Limb::Hind => f_hind,
+            };
+            let other = stance
+                .iter()
+                .copied()
+                .find(|l| *l != leg && LEGS[*l].1 == limb);
+            match other {
+                None => total,
+                Some(o) => {
+                    let y = (contact_of(leg) - com).dot(right);
+                    let y_other = (contact_of(o) - com).dot(right);
+                    if (y - y_other).abs() < 1e-4 {
+                        total / 2.0
+                    } else {
+                        (total * -y_other / (y - y_other)).clamp(0.0, total)
+                    }
+                }
+            }
+        };
+
+        // The stance paws' span across the heading: the base of support.
+        let base = stance.iter().map(|l| contact_of(*l).dot(right)).fold(
+            None,
+            |span: Option<(f32, f32)>, y| {
+                Some(span.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))))
+            },
+        );
+
+        // The ground forces asked of the stance legs: (contact, force).
+        let mut ground = Vec::new();
+        for leg in 0..4 {
+            let segs = &body.legs[leg];
+            let (paw, r) = paw_centre(body, s, leg);
+            if self.in_stance(leg) {
+                let n = stance.len() as f32;
+                let force = Vec3::Y * vertical(leg) + (heading * push + right * lateral) / n;
+                let contact = paw - Vec3::Y * r;
+                ground.push((contact, force));
+                for &seg in segs {
+                    let h = body.segments[seg].hinge.expect("leg hinge");
+                    let parent = body.segments[seg].parent.expect("leg parent");
+                    let a = s[parent].rot * h.axis;
+                    let tau = a.cross(contact - s[seg].pos).dot(-force);
+                    let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
+                    cmd.theta_eq = self.standing_angles[seg] + tau / cmd.k;
+                    out[seg] = Some(cmd);
+                }
+            } else {
+                let target = self.swing_target(s, leg, trunk, intent, r, base);
+                let set = leg_ik(body, s, leg, target);
+                for (seg, theta) in segs.iter().zip(set) {
+                    out[*seg] = Some(command(*seg, g.swing_stiffness, g.swing_damping_s, theta));
+                }
+            }
+        }
+
+        // The lumbar hinge holds the standing posture against the moment of what bears on the front half:
+        // its subtree's weight and the fore paws' asked forces.
+        let a = s[REAR].rot * body.segments[FRONT].hinge.expect("lumbar").axis;
+        let at = s[FRONT].pos;
+        let mut moment = Vec3::ZERO;
+        for (i, seg) in body.segments.iter().enumerate() {
+            if super::body::descends(body, i, FRONT) {
+                moment += (world(body, s, i, seg.com) - at).cross(Vec3::NEG_Y * seg.mass * G);
+            }
+        }
+        for (leg, (contact, force)) in stance.iter().zip(&ground) {
+            if LEGS[*leg].1 == Limb::Fore {
+                moment += (*contact - at).cross(*force);
+            }
+        }
+        let mut lumbar = command(FRONT, g.stance_stiffness, g.stance_damping_s, 0.0);
+        lumbar.theta_eq = -a.dot(moment) / lumbar.k;
+        out[FRONT] = Some(lumbar);
+        out
+    }
+
+    /// Where the swing of `leg` puts its paw centre now: from its lift to the placement target (design
+    /// §4) on a sine arc.
+    fn swing_target(
+        &self,
+        s: &[SegmentState],
+        leg: usize,
+        trunk: Trunk,
+        intent: Intent,
+        r: f32,
+        base: Option<(f32, f32)>,
+    ) -> Vec3 {
+        let body = &*BODY;
+        let g = self.gains;
+        let girdle = girdle_point(body, leg);
+        // The paw's standing place under its girdle, turned with the trunk's yaw.
+        let rest_offset = self.standing_paws[leg] - body.segments[girdle].origin;
+        let yaw = Quat::from_rotation_y(trunk.yaw);
+        let under = s[girdle].pos + yaw * Vec3::new(rest_offset.x, 0.0, rest_offset.z);
+        let h = self.standing_height.max(0.05);
+        let t_lip = (h / G).sqrt();
+        let v = trunk.com_vel.with_y(0.0);
+        let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
+        let wanted = heading * intent.speed;
+        let turn = g.heading * wrap(intent.heading - trunk.yaw);
+        // Stance time at the current rate: half a cycle.
+        let t_stance = PI / g.omega_min.max(0.1);
+        let target = under
+            + v * (t_stance / 2.0).min(0.2)
+            + (v - wanted) * t_lip * g.capture
+            + 0.5 * t_lip * v.cross(Vec3::Y * turn);
+        // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
+        // beyond ξ across the heading.
+        let side = heading.cross(Vec3::Y);
+        let xi = (trunk.com + v * t_lip).dot(side);
+        let now = target.dot(side);
+        let across = match base {
+            Some((_, hi)) if xi > hi => now.max(xi),
+            Some((lo, _)) if xi < lo => now.min(xi),
+            _ => now,
+        };
+        let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
+        let s01 = (self.phase[leg] / PI).clamp(0.0, 1.0);
+        let ease = s01 * s01 * (3.0 - 2.0 * s01);
+        let mut at = self.lift[leg].lerp(target, ease);
+        at.y = self.lift[leg].y.lerp(target.y, ease) + g.clearance_m * (PI * s01).sin();
+        at
+    }
+}
+
+/// Hinge set-points (in `body.legs[leg]` order) that put the paw centre of `leg` at `target`: the scapula
+/// and ankle held at rest, the ab/adduction from the target's side offset, and a two-link IK for the
+/// rest (humerus and forearm, or femur and tibia with the tarsus).
+fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3) -> Vec<f32> {
+    let segs = &body.legs[leg];
+    let (carrier, upper, lower) = match LEGS[leg].1 {
+        Limb::Fore => (segs[1], segs[2], segs[3]),
+        Limb::Hind => (segs[0], segs[1], segs[2]),
+    };
+    let trunk = body.segments[carrier].parent.expect("carrier parent");
+    let paw_seg = *segs.last().expect("leg");
+    let (paw_rest, _) = body.segments[paw_seg].paw.expect("paw");
+    let joint = body.segments[upper].origin;
+    let knee = body.segments[lower].origin;
+    // The target in the trunk segment's rest frame. For the fore leg the scapula is held at rest, so
+    // the shoulder sits at its rest place in the front half's frame.
+    let local = body.segments[trunk].origin + s[trunk].rot.inverse() * (target - s[trunk].pos);
+    let d = local - joint;
+    // Ab/adduction about the carrier's axis (±Z): the leg's plane through the joint tips to the target.
+    let axis = body.segments[carrier].hinge.expect("carrier hinge").axis;
+    let beta = d.x.atan2(-d.y);
+    let abd = beta * axis.z;
+    let unturned = Quat::from_rotation_z(-beta) * d;
+    // Sagittal two-link IK in (y, z): angle of a vector is atan2(z, y), + about +X.
+    let ang = |v: Vec3| v.z.atan2(v.y);
+    let l1 = knee - joint;
+    let l2 = paw_rest - knee;
+    let (n1, n2) = (l1.yz().length(), l2.yz().length());
+    let dist = unturned
+        .yz()
+        .length()
+        .clamp((n1 - n2).abs() + 1e-3, n1 + n2 - 1e-3);
+    let cos_a = ((n1 * n1 + dist * dist - n2 * n2) / (2.0 * n1 * dist)).clamp(-1.0, 1.0);
+    let rest_bend = wrap(ang(l2) - ang(l1));
+    let base = ang(unturned);
+    // The upper link turns off the line to the target to the side that keeps the rest bend's sign.
+    let sign = -rest_bend.signum();
+    let a1 = base + sign * cos_a.acos();
+    let elbow = Vec3::new(0.0, n1 * a1.cos(), n1 * a1.sin());
+    let to_target =
+        Vec3::new(0.0, unturned.y, unturned.z) / unturned.yz().length().max(1e-6) * dist;
+    let a2 = ang(to_target - elbow);
+    let theta_upper = wrap(a1 - ang(l1));
+    let theta_lower = wrap(wrap(a2 - a1) - rest_bend);
+    segs.iter()
+        .map(|seg| {
+            if *seg == carrier {
+                abd
+            } else if *seg == upper {
+                theta_upper
+            } else if *seg == lower {
+                theta_lower
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rest_state() -> Vec<SegmentState> {
+        BODY.segments
+            .iter()
+            .map(|s| SegmentState {
+                pos: s.origin,
+                rot: Quat::IDENTITY,
+                ..default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stand_condition_holds() {
+        // Design §3, on the shipped gains.
+        assert!(super::super::gains().stand_condition_holds());
+        let mut g = Gains::default();
+        g.omega_min = g.sigma * OMEGA0;
+        assert!(!g.stand_condition_holds());
+    }
+
+    #[test]
+    fn standing_loads_put_more_on_the_fore_legs() {
+        let loads = BODY.standing_loads();
+        assert!((loads.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(loads[0] > loads[2], "{loads:?}");
+        // A check, not a target: the reference's 58/42 split.
+        let fore = loads[0] + loads[1];
+        assert!((0.5..0.7).contains(&fore), "{fore}");
+    }
+
+    #[test]
+    fn ik_at_the_rest_paw_gives_the_rest_pose() {
+        let s = rest_state();
+        for (leg, segs) in BODY.legs.iter().enumerate() {
+            let (paw, _) = paw_centre(&BODY, &s, leg);
+            for theta in leg_ik(&BODY, &s, leg, paw) {
+                assert!(theta.abs() < 1e-3, "leg {leg}: {theta}");
+            }
+            // A target lifted and moved forward is reached: forward kinematics agree.
+            let target = paw + Vec3::new(0.0, 0.03, -0.02);
+            let set = leg_ik(&BODY, &s, leg, target);
+            let mut moved = s.clone();
+            for (seg, theta) in segs.iter().zip(&set) {
+                let h = BODY.segments[*seg].hinge.unwrap();
+                let turn = Quat::from_axis_angle(h.axis, *theta);
+                let pivot = moved[*seg].pos;
+                for (i, st) in moved.iter_mut().enumerate() {
+                    if super::super::body::descends(&BODY, i, *seg) {
+                        st.pos = pivot + turn * (st.pos - pivot);
+                        st.rot = turn * st.rot;
+                    }
+                }
+            }
+            let (reached, _) = paw_centre(&BODY, &moved, leg);
+            assert!(
+                reached.distance(target) < 2e-3,
+                "leg {leg}: {reached} vs {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn hinge_angle_reads_a_turn() {
+        let mut s = rest_state();
+        let i = BODY.index("tibia_l");
+        s[i].rot = Quat::from_rotation_x(0.3);
+        assert!((hinge_angle(&BODY, &s, i).0 - 0.3).abs() < 1e-5);
+    }
+}

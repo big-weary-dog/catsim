@@ -13,8 +13,7 @@
 mod checks;
 #[allow(dead_code, reason = "read by the sheet, checks and run tasks")]
 pub mod metrics;
-#[cfg(test)]
-mod run;
+pub(crate) mod run;
 pub mod shape;
 pub mod sheet;
 
