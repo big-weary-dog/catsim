@@ -174,7 +174,10 @@ pub struct Run {
 /// The controller's side of one step, for measurement: what it sensed, its phases and balance state, and
 /// each hinge's commanded torque against its strength cap (by segment; zero for the rear half).
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by the gate's measurements"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by the gate's measurements")
+)]
 pub struct Trace {
     pub t: f32,
     pub load: [f32; 4],

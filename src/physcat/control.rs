@@ -178,13 +178,14 @@ pub struct Controller {
     lift: [Vec3; 4],
     /// Each stance's anchor: the paw centre where it touched down, on the ground.
     anchor: [Option<Vec3>; 4],
+    /// The pelvis's standing height over the paws' lowest points, m.
+    standing_pelvis: f32,
     loads: VecDeque<[f32; 4]>,
     trunks: VecDeque<Trunk>,
     drive_integral: f32,
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
-    /// `Body::standing_angles` and `Body::standing_paws`, kept.
-    standing_angles: Vec<f32>,
+    /// `Body::standing_paws`, kept.
     standing_paws: [Vec3; 4],
     /// The roll moment's inertia: body mass at the standing paws' mean square half-track, kg·m².
     roll_inertia: f32,
@@ -270,11 +271,21 @@ impl Controller {
             phase,
             lift: [Vec3::ZERO; 4],
             anchor: [None; 4],
+            standing_pelvis: {
+                let paws = BODY.standing_paws();
+                let bottom = (0..4)
+                    .map(|leg| {
+                        let i = *BODY.legs[leg].last().expect("a leg");
+                        paws[leg].y - BODY.segments[i].paw.expect("paw").1
+                    })
+                    .sum::<f32>()
+                    / 4.0;
+                BODY.segments[REAR].origin.y - bottom
+            },
             loads: VecDeque::new(),
             trunks: VecDeque::new(),
             drive_integral: 0.0,
             standing_height,
-            standing_angles: BODY.standing_angles(),
             standing_paws: BODY.standing_paws(),
             roll_inertia: BODY.total_mass
                 * BODY.standing_paws().iter().map(|p| p.x * p.x).sum::<f32>()
@@ -363,6 +374,7 @@ impl Controller {
         };
         // Stance virtual forces.
         let stance: Vec<usize> = (0..4).filter(|l| self.in_stance(*l)).collect();
+        let posture = self.posture(s, &stance);
         let paw_ground = if stance.is_empty() {
             0.0
         } else {
@@ -433,8 +445,8 @@ impl Controller {
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
         let wr = TAU * g.roll_hz;
-        let m_roll = self.roll_inertia
-            * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
+        let m_roll =
+            self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
         // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
         // its share of the roll moment, less the roll its share of the lateral force puts on the trunk
         // (at the paws, `height` below the centre of mass).
@@ -497,10 +509,9 @@ impl Controller {
                 let force = Vec3::Y * vertical(leg) + (heading * push + right * lateral) / n;
                 let contact = paw - Vec3::Y * r;
                 ground.push((contact, force));
-                // The posture the hinges hold: the paw at its anchor, so a planted paw feels only the
-                // asked force and an unloaded one stays where it landed.
+                // The posture the hinges hold: the trunk standing over the paws' anchors (`posture`).
                 let anchor = self.anchor[leg].expect("a stance leg is anchored");
-                let set = leg_ik(body, s, leg, anchor);
+                let set = leg_ik(body, &posture, leg, anchor);
                 for (&seg, theta) in segs.iter().zip(set) {
                     let h = body.segments[seg].hinge.expect("leg hinge");
                     let parent = body.segments[seg].parent.expect("leg parent");
@@ -537,6 +548,40 @@ impl Controller {
         let mut lumbar = command(FRONT, g.stance_stiffness, g.stance_damping_s, 0.0);
         lumbar.theta_eq = -a.dot(moment) / lumbar.k;
         out[FRONT] = Some(lumbar);
+        out
+    }
+
+    /// The standing posture over the paws where they stand: the trunk segments as they are, but level
+    /// (yaw only), the trunk's rest height over the stance anchors and the lumbar and scapulae at rest.
+    /// The stance hinges' equilibria put each paw at its anchor from this trunk (`leg_ik`): with the paws
+    /// at their standing places these are the standing angles, and a displaced paw is held where it is
+    /// rather than pushing the trunk to where the standing posture would put it.
+    fn posture(&self, s: &[SegmentState], stance: &[usize]) -> Vec<SegmentState> {
+        let body = &*BODY;
+        let ground = if stance.is_empty() {
+            0.0
+        } else {
+            stance
+                .iter()
+                .filter_map(|l| {
+                    let (_, r) = paw_centre(body, s, *l);
+                    self.anchor[*l].map(|a| a.y - r)
+                })
+                .sum::<f32>()
+                / stance.len() as f32
+        };
+        let level = Quat::from_rotation_y(yaw_of(s[REAR].rot));
+        let rear = s[REAR].pos.with_y(ground + self.standing_pelvis);
+        let mut out = s.to_vec();
+        for (i, seg) in body.segments.iter().enumerate() {
+            let trunk = i == REAR
+                || i == FRONT
+                || seg.hinge.map(|h| h.group) == Some(muscle::Group::Scapula);
+            if trunk {
+                out[i].pos = rear + level * (seg.origin - body.segments[REAR].origin);
+                out[i].rot = level;
+            }
+        }
         out
     }
 
