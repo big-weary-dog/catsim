@@ -3561,6 +3561,42 @@
    ]
   },
   {
+   "id": "gait_track_f",
+   "metric": "|measured stride frequency / commanded-law frequency at the measured speed - 1| (rhythm tracking, physcat)",
+   "min": 0.0,
+   "max": 0.05,
+   "conf": "E",
+   "src": [],
+   "note": "design physcat-measured-gait \u00a78 G2: measured f within 5% of f(v) at the measured mean speed; G4 holds relax it to 10% [E]"
+  },
+  {
+   "id": "gait_track_duty",
+   "metric": "max over girdles |measured duty - commanded-law duty at the measured speed| (rhythm tracking, physcat)",
+   "min": 0.0,
+   "max": 0.05,
+   "conf": "E",
+   "src": [],
+   "note": "design physcat-measured-gait \u00a78 G2: measured duty per girdle within 0.05 of d(v); G4 holds relax it to 0.07 [E]"
+  },
+  {
+   "id": "gait_track_phase",
+   "metric": "max over legs, circular |measured touchdown phase - graph phase| (rhythm tracking, physcat)",
+   "min": 0.0,
+   "max": 0.05,
+   "conf": "E",
+   "src": [],
+   "note": "design physcat-measured-gait \u00a78 G2: touchdown phases within 0.05 (circular) of the graph; G4 holds relax it to 0.07 [E]"
+  },
+  {
+   "id": "speed_track",
+   "metric": "|mean speed over the steady window / commanded speed - 1| (physcat)",
+   "min": 0.0,
+   "max": 0.1,
+   "conf": "E",
+   "src": [],
+   "note": "design physcat-measured-gait \u00a78 G2 and G4: mean speed within 10% of the commanded speed"
+  },
+  {
    "id": "crouch_hip_height_ratio",
    "metric": "hip height in crouched walk / standing",
    "min": 0.5,

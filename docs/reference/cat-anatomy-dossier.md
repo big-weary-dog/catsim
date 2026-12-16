@@ -2,7 +2,7 @@
 
 Subject: an adult domestic cat (*Felis catus*) of about 4 kg. Written 15 Dec 2026 to drive catsim's procedural cat (Rust/Bevy: `src/cat/skeleton.rs`, `src/pose/`, `src/movement/`).
 
-The machine-readable twin of this document is `cat-reference.json`, in the same folder. It holds every number in the tables below, the source keys, and the 56 checks of § 8. Its generator is `cat-reference-gen.py`, also in this folder (`python3 cat-reference-gen.py out.json`).
+The machine-readable twin of this document is `cat-reference.json`, in the same folder. It holds every number in the tables below, the source keys, and the 60 checks of § 8. Its generator is `cat-reference-gen.py`, also in this folder (`python3 cat-reference-gen.py out.json`).
 
 **Confidence tags.**
 
