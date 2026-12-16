@@ -443,7 +443,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_mtp",
-    "value": "69.33296415915622",
+    "value": "69.33296415760353",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -1244,7 +1244,7 @@
   {
     "scene": "a-prowl",
     "id": "crouch_hip_height_ratio",
-    "value": "0.5621581323109092",
+    "value": "0.5621581321321849",
     "min": "0.5",
     "max": "0.75",
     "unit": "ratio",

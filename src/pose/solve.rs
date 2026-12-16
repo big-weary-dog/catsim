@@ -393,8 +393,27 @@ fn place_paw(locals: &mut HashMap<&'static str, Transform>, leg: &Leg, paw: Paw)
     let paw_local = rest_local(leg.paw);
     let r_ankle = arc(r_ankle_rest * paw_local.translation, paw.at - ankle_at) * r_ankle_rest;
     locals.insert(leg.ankle, ankle.with_rotation(r_lower.inverse() * r_ankle));
-    // The paw stays flat, curling under in the swing.
-    let r_paw = Quat::from_rotation_x(-paw.curl) * rest_paw.rotation;
+    // A planted paw stays fixed on the ground instead of spinning on the floor when the chest or
+    // leg turns above it; once the paw clears ground-contact hysteresis (> 15 mm above the floor),
+    // blend in the ankle's yaw smoothly so the knuckle bends sagittally in swing without slipping.
+    let lift = if paw.planted {
+        0.0
+    } else {
+        paw.floor.map_or(1.0, |floor| {
+            ((paw.at.y - floor - 0.015) / 0.01).clamp(0.0, 1.0)
+        })
+    };
+    let yaw = if lift > 0.0 {
+        let right = r_ankle * Vec3::X;
+        if right.x * right.x + right.z * right.z > 1e-6 {
+            Quat::IDENTITY.slerp(Quat::from_rotation_y((-right.z).atan2(right.x)), lift)
+        } else {
+            Quat::IDENTITY
+        }
+    } else {
+        Quat::IDENTITY
+    };
+    let r_paw = yaw * Quat::from_rotation_x(-paw.curl) * rest_paw.rotation;
     locals.insert(leg.paw, paw_local.with_rotation(r_ankle.inverse() * r_paw));
 }
 
@@ -868,5 +887,59 @@ mod tests {
         }
         // The right leg, inside its range, is left alone.
         assert_eq!(locals["femur_r"], rest_local("femur_r"));
+    }
+
+    #[test]
+    fn place_paw_inherits_leg_yaw_without_twisting_knuckle() {
+        let rest_locals: HashMap<&'static str, Transform> =
+            BONES.iter().map(|b| (b.name, b.rest_transform())).collect();
+        let leg = &LEGS[3]; // front right
+        let rest_root_map = root_space(&rest_locals);
+        let rest_tip = rest_root_map["front_toe_tip_r"].translation;
+        let rest_paw_at = rest_root_map[leg.paw].translation;
+
+        // Lifted paw: yaw the chest 38 deg; the paw inherits the ankle's yaw instead of twisting
+        // the knuckle about Y, while staying horizontally flat.
+        let mut locals = rest_locals.clone();
+        locals.get_mut("chest").unwrap().rotation = Quat::from_rotation_y(38.0_f32.to_radians());
+        let paw_at = root_of(&locals, leg.paw).translation;
+        place_paw(
+            &mut locals,
+            leg,
+            Paw {
+                at: paw_at,
+                planted: false,
+                ..default()
+            },
+        );
+        let rel = locals[leg.paw].rotation;
+        let (axis, angle) = rel.to_axis_angle();
+        let y_twist_deg = (axis.y * angle).abs().to_degrees();
+        assert!(
+            y_twist_deg < 2.0,
+            "lifted knuckle twisted {y_twist_deg:.1} deg around Y (total {:.1} deg, axis {axis:?})",
+            angle.to_degrees()
+        );
+        let root = root_space(&locals);
+        let tip_dy = (root["front_toe_tip_r"].translation.y - root["front_toes_r"].translation.y)
+            - (rest_tip.y - rest_paw_at.y);
+        assert!(tip_dy.abs() < 1e-4, "toes tilted vertically by {tip_dy}");
+
+        // Planted paw: stays fixed on the floor when the chest turns above it so the toe tip does
+        // not slide across the ground.
+        let mut planted = rest_locals;
+        planted.get_mut("chest").unwrap().rotation = Quat::from_rotation_y(38.0_f32.to_radians());
+        place_paw(
+            &mut planted,
+            leg,
+            Paw {
+                at: rest_paw_at,
+                planted: true,
+                ..default()
+            },
+        );
+        let planted_tip = root_space(&planted)["front_toe_tip_r"].translation;
+        let slip = planted_tip.xz().distance(rest_tip.xz());
+        assert!(slip < 1e-4, "planted toe tip slid {slip} m");
     }
 }

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use bevy::prelude::Vec3;
+use bevy::prelude::{Mat4, Vec3};
 use plotters::prelude::*;
 
 use super::draw::{self, Area, FAIL, PAD, ROW_H, Rect, TEXT, WIDTH, err, font, sub};
@@ -96,8 +96,10 @@ pub fn write(path: &Path, telemetry: &Telemetry) -> Result<(), String> {
         ))
         .map_err(err)?;
         for (panel, rect) in panels.iter().zip(&cells) {
-            let pose = skin.pose(&telemetry.records[panel.record]);
-            close_up(&sub(&root, rect), &skin, &pose, panel)?;
+            let record = &telemetry.records[panel.record];
+            let matrices = skin.skin_matrices(record);
+            let pose = skin.pose_with(&matrices);
+            close_up(&sub(&root, rect), &skin, &pose, &matrices, panel)?;
         }
         stretch_chart(&sub(&root, &chart), &frames, &bounds)?;
         draw::draw_table(&sub(&root, &table_rect), &table)?;
@@ -265,7 +267,13 @@ fn shade(face: &[Vec3; 3]) -> RGBColor {
 }
 
 /// The posed skin side-on (nose to the left) about the panel's ring, its marked rings thick.
-fn close_up(area: &Area, skin: &PosedSkin, pose: &[Vec3], panel: &Panel) -> Result<(), String> {
+fn close_up(
+    area: &Area,
+    skin: &PosedSkin,
+    pose: &[Vec3],
+    matrices: &[Mat4],
+    panel: &Panel,
+) -> Result<(), String> {
     area.fill(&WHITE).map_err(err)?;
     let (title, inner) = area.split_vertically(44);
     title
@@ -287,10 +295,14 @@ fn close_up(area: &Area, skin: &PosedSkin, pose: &[Vec3], panel: &Panel) -> Resu
     let mut faces: Vec<(f32, [Vec3; 3], bool)> = pose
         .chunks(3)
         .zip(skin.rest().chunks(3))
-        .map(|(p, rest)| {
+        .enumerate()
+        .map(|(i, (p, rest))| {
             let n = (p[1] - p[0]).cross(p[2] - p[0]);
-            let n0 = (rest[1] - rest[0]).cross(rest[2] - rest[0]);
-            let flipped = panel.faces && n.dot(n0) < 0.0;
+            let n0 = (rest[1] - rest[0])
+                .cross(rest[2] - rest[0])
+                .normalize_or_zero();
+            let expected = skin.expected_normal(matrices, &[3 * i, 3 * i + 1, 3 * i + 2], n0);
+            let flipped = panel.faces && n.dot(expected) < 0.0;
             (
                 (p[0].x + p[1].x + p[2].x) / 3.0,
                 [p[0], p[1], p[2]],
