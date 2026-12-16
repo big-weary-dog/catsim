@@ -930,10 +930,11 @@
     "scene": "a-gallop",
     "id": "gallop_duty",
     "value": "0.26692703836791765",
-    "min": "0.2",
-    "max": "0.35",
+    "min": "0.29",
+    "max": "0.44",
     "unit": "fraction",
-    "pass": true
+    "pass": false,
+    "status": "outside sourced speed span"
   },
   {
     "scene": "a-gallop",

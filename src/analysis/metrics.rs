@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 use bevy::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cat::bone_def;
 use crate::reference::{CatReference, JointCurve, Rom};
@@ -97,6 +97,28 @@ pub const SUPPORTED_HIP_RATIO: (f64, f64) = (0.5, 1.25);
 /// How long after fore touchdown the fore cushioning is looked for, s.
 const BUFFER_WINDOW_S: f32 = 0.3;
 
+/// Outcome of scoring a metric against its reference band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pass,
+    Fail,
+    /// The scene's speed falls outside every speed span backed by the check's sources; the measured
+    /// value is reported visibly, distinct from both pass and fail.
+    OutsideSourcedSpeedSpan,
+}
+
+impl Status {
+    /// Human-readable label for tables, check output and baselines.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "FAIL",
+            Self::OutsideSourcedSpeedSpan => "outside sourced speed span",
+        }
+    }
+}
+
 /// One scored number.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Metric {
@@ -106,6 +128,7 @@ pub struct Metric {
     pub max: f64,
     pub unit: &'static str,
     pub pass: bool,
+    pub status: Status,
     /// Where the band comes from.
     pub source: String,
 }
@@ -118,13 +141,34 @@ impl Metric {
         max: f64,
         unit: &'static str,
     ) -> Self {
+        let pass = value >= min && value <= max;
         Self {
             id: id.into(),
             value,
             min,
             max,
             unit,
-            pass: value >= min && value <= max,
+            pass,
+            status: if pass { Status::Pass } else { Status::Fail },
+            source: String::new(),
+        }
+    }
+
+    pub(crate) fn outside_sourced_speed_span(
+        id: impl Into<String>,
+        value: f64,
+        min: f64,
+        max: f64,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            value,
+            min,
+            max,
+            unit,
+            pass: false,
+            status: Status::OutsideSourcedSpeedSpan,
             source: String::new(),
         }
     }
@@ -377,31 +421,63 @@ pub fn score(scene: &str, t: &Telemetry) -> Vec<Metric> {
 
 /// Reference check `id` at `value`, with its band and sources.
 fn checked(id: &str, value: f64, unit: &'static str) -> Metric {
+    checked_at_speed(id, value, unit, None)
+}
+
+/// Reference check `id` at `value`, scoped by horizontal `speed_mps` when the check names speed spans.
+fn checked_at_speed(id: &str, value: f64, unit: &'static str, speed_mps: Option<f64>) -> Metric {
     let c = CatReference::get().check(id);
-    Metric::new(id, value, c.min, c.max, unit).from(format!("checks.{id} [{}]", c.src.join(", ")))
+    let src = format!("checks.{id} [{}]", c.src.join(", "));
+    if let Some(speed) = speed_mps.filter(|s| s.is_finite())
+        && !c.covers_speed(speed)
+    {
+        let spans = c
+            .speed_spans_mps
+            .iter()
+            .map(|[lo, hi]| format!("{lo:.1}-{hi:.1}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Metric::outside_sourced_speed_span(id, value, c.min, c.max, unit)
+            .from(format!("{src} ({speed:.2} vs {spans} m/s)"));
+    }
+    Metric::new(id, value, c.min, c.max, unit).from(src)
+}
+
+/// Mean horizontal body speed over `window`, m/s.
+fn window_speed(window: &[&Record]) -> Option<f64> {
+    let v = mean(
+        window
+            .iter()
+            .filter_map(|r| r.body.map(|b| f64::from(b.velocity.xz().length()))),
+    );
+    v.is_finite().then_some(v)
 }
 
 /// The metrics of `gait` measured over `window`: a scene's `gait_window`, or a run of strides from
 /// `label_windows`. `standing` is the settled stand a prowl's crouch is measured against.
 pub fn score_gait(gait: Gait, window: &[&Record], standing: &[&Record]) -> Vec<Metric> {
+    let speed = window_speed(window);
     gait_metrics(gait, window, standing)
         .into_iter()
-        .map(|(id, value, unit)| checked(id, value, unit))
+        .map(|(id, value, unit)| checked_at_speed(id, value, unit, speed))
         .collect()
 }
 
 /// A markdown table of `metrics`.
 pub fn table(metrics: &[Metric]) -> String {
-    let mut s = String::from("| metric | value | band | unit | pass |\n|---|---|---|---|---|\n");
+    let mut s = String::from("| metric | value | band | unit | status |\n|---|---|---|---|---|\n");
     for m in metrics {
+        let band = match m.status {
+            Status::OutsideSourcedSpeedSpan => "outside sourced speed span".into(),
+            Status::Pass | Status::Fail => format!("{} .. {}", m.min, m.max),
+        };
         s += &format!(
-            "| {} | {:.4} | {} .. {} | {} | {} |\n",
+            "| {} | {:.4} | {} | {} | {} |\n",
             m.id,
             m.value,
-            m.min,
-            m.max,
+            band,
             m.unit,
-            if m.pass { "pass" } else { "FAIL" }
+            m.status.label()
         );
     }
     s
@@ -1904,6 +1980,27 @@ mod tests {
         assert!(slip.value < 0.0005 && slip.pass, "{slip:?}");
         assert!(find(&metrics, "inv_no_hover").pass && find(&metrics, "inv_slip").pass);
         assert!(find(&metrics, "inv_strafe_drift").pass);
+    }
+
+    #[test]
+    fn speed_scoped_gallop_duty_reports_outside_sourced_speed_span() {
+        let in_span_pass = checked_at_speed("gallop_duty", 0.35, "fraction", Some(2.2));
+        assert_eq!(in_span_pass.status, Status::Pass);
+        assert!(in_span_pass.pass);
+
+        let in_span_fail = checked_at_speed("gallop_duty", 0.25, "fraction", Some(2.2));
+        assert_eq!(in_span_fail.status, Status::Fail);
+        assert!(!in_span_fail.pass);
+
+        let out_of_span = checked_at_speed("gallop_duty", 0.2669, "fraction", Some(5.0));
+        assert_eq!(out_of_span.status, Status::OutsideSourcedSpeedSpan);
+        assert!(!out_of_span.pass);
+        assert!((out_of_span.value - 0.2669).abs() < 1e-9);
+        assert!(out_of_span.source.contains("5.00 vs 2.0-2.6 m/s"));
+
+        let md = table(&[out_of_span]);
+        assert!(md.contains("outside sourced speed span"));
+        assert!(md.contains("0.2669"));
     }
 
     #[test]

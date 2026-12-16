@@ -1,8 +1,8 @@
 //! Gait checks: walk, trot, gallop and prowl numbers from their lane runs, the walk's joint curves,
 //! and lean and lateral bend (turning).
 
-use super::{ALL, Rate, checks, opts};
-use crate::analysis::metrics::{Gait, by_kind, gait_state, gait_window, label_gaits};
+use super::{ALL, Rate, checks, opts, scored};
+use crate::analysis::metrics::{Gait, Status, by_kind, gait_state, gait_window, label_gaits};
 use crate::analysis::run::cached;
 use crate::telemetry::RecordKind;
 
@@ -97,4 +97,18 @@ fn steady_lane_strides_label_as_their_gait() {
             .collect();
         assert!(wrong.is_empty(), "{scene}: {wrong:?}");
     }
+}
+
+/// `a-gallop` runs at 5 m/s, outside Afelt & Kasicki's 2.0-2.6 m/s span for `gallop_duty`: it must
+/// report `"outside sourced speed span"` with the measured value, distinct from pass.
+#[test]
+fn gallop_duty_reports_outside_sourced_speed_span_at_5_mps() {
+    let m = scored("a-gallop", Rate::Capture)
+        .iter()
+        .find(|m| m.id == "gallop_duty")
+        .expect("a-gallop measures gallop_duty");
+    assert_eq!(m.status, Status::OutsideSourcedSpeedSpan);
+    assert!(!m.pass);
+    assert!(m.value.is_finite());
+    assert_eq!((m.min, m.max), (0.29, 0.44));
 }
