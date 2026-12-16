@@ -599,15 +599,19 @@ impl Controller {
                 .map(|&seg| {
                     let group = body.segments[seg].hinge.expect("leg hinge").group;
                     let (theta, rate) = hinge_angle(body, s, seg);
-                    let cap_plus = muscle::cap(group, 1.0, theta, rate);
-                    let cap_minus = muscle::cap(group, -1.0, theta, rate);
+                    // The rows take the caps at the hinge's rate; the effort weights keep the isometric
+                    // ones (a cap at its shortening limit is 0, an infinite weight).
+                    let moving = (
+                        muscle::cap(group, 1.0, theta, rate),
+                        muscle::cap(group, -1.0, theta, rate),
+                    );
                     let g_j = weight(seg);
-                    gravity_limited |= g_j > cap_plus || -g_j > cap_minus;
-                    let (bound_plus, bound_minus) = qp::bounds(cap_plus, cap_minus, g_j);
+                    gravity_limited |= g_j > moving.0 || -g_j > moving.1;
+                    let (bound_plus, bound_minus) = qp::bounds(moving.0, moving.1, g_j);
                     qp::Hinge {
                         lever: lever(seg, contact),
-                        cap_plus,
-                        cap_minus,
+                        cap_plus: muscle::cap(group, 1.0, theta, 0.0),
+                        cap_minus: muscle::cap(group, -1.0, theta, 0.0),
                         bound_plus,
                         bound_minus,
                     }
@@ -638,7 +642,9 @@ impl Controller {
             let Some(paw) = paw else { continue };
             for (&seg, h) in body.legs[leg].iter().zip(&paw.hinges) {
                 let tau = h.lever.dot(self.forces.forces[leg]) + weight(seg);
-                self.held[seg] = (tau, if tau >= 0.0 { h.cap_plus } else { h.cap_minus });
+                let group = body.segments[seg].hinge.expect("leg hinge").group;
+                let (theta, rate) = hinge_angle(body, s, seg);
+                self.held[seg] = (tau, muscle::cap(group, tau, theta, rate));
             }
         }
 

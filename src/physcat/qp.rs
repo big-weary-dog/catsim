@@ -284,6 +284,7 @@ fn active_set(
     // After a step of length zero, rows are dropped by Bland's rule (the first with a negative
     // multiplier), so a degenerate vertex can't cycle.
     let mut degenerate = false;
+    let mut optimal = false;
     loop {
         let held: &[Vec<bool>] = active;
         let working: Vec<(usize, usize)> = (0..paws)
@@ -326,7 +327,7 @@ fn active_set(
             .map(|k| DVec3::new(rhs[3 * k], rhs[3 * k + 1], rhs[3 * k + 2]))
             .collect();
         let length = step.iter().map(|s| s.length_squared()).sum::<f64>().sqrt();
-        if length < STEP_N {
+        if length < STEP_N || std::mem::take(&mut optimal) {
             let negative = (0..m).filter(|w| rhs[n + w] < 0.0);
             let drop = if degenerate {
                 negative.min()
@@ -359,7 +360,12 @@ fn active_set(
                 *f += *s * alpha;
             }
             degenerate = alpha == 0.0;
-            let Some((k, r)) = blocking else { continue };
+            let Some((k, r)) = blocking else {
+                // A full step lands on the working set's optimum: the next pass only reads its
+                // multipliers (Nocedal & Wright, Alg. 16.3), whatever rounding leaves in its step.
+                optimal = true;
+                continue;
+            };
             active[k][r] = true;
         }
         *changes += 1;
