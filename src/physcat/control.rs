@@ -7,10 +7,11 @@
 //! - **Drive**: D = D_ff(v*) + K_p·(v* − v) + K_i·∫(v* − v) along the heading (`drive_ff` ≡ 0 until
 //!   physcat-sweep). It sets ω(D) = ω_min + ω_D·|D|, the push force D·m·g along the heading (within the
 //!   friction cone), and swing flexion (the swing apex, `clearance_m`·(1 + |D|)).
-//! - **Stance**: centre-of-mass height and trunk pitch virtual forces, from state 50 ms old, split between
-//!   the girdles by moments about the centre of mass, then over each girdle's stance legs by roll moments
-//!   (a trunk roll virtual moment, less the roll of the lateral force); each leg's hinges get τ = Jᵀ·(−F)
-//!   as a set-point shift on top of the standing posture (the rest pose).
+//! - **Stance**: from state 50 ms old, the postural loops want a wrench on the body: centre-of-mass height,
+//!   lateral and push forces, trunk pitch and roll moments and yaw-rate damping (no yaw position: heading
+//!   belongs to placement). The effort QP (`qp`, coupling amendment §3.2) shares it over the stance paws,
+//!   each weighted by its support cᵢ (interim: 1 in stance, 0.05 in swing); each leg's hinges get
+//!   τ = Jᵀ·(−F) as a set-point shift on top of the standing posture (the rest pose).
 //! - **Swing**: the paw moves from where it lifted to the placement target (design §4, Kim et al. 2019:
 //!   the girdle, plus half the current stance time's travel, the capture term and the heading term) on a
 //!   sine arc, followed by IK set-points at the swing stiffness. Before the predicted touchdown the
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::PHYSICS_HZ;
 use super::body::{BODY, Body, FRONT, REAR};
 use super::muscle::{self, Command};
+use super::qp;
 use crate::telemetry::joints::{LEGS, Limb};
 
 const G: f32 = 9.81;
@@ -51,6 +53,10 @@ pub fn min_standing_load() -> f32 {
         .into_iter()
         .fold(f32::INFINITY, f32::min)
 }
+/// A swing leg stays in the effort QP while its paw carries more than this share of body weight, at the
+/// support floor (coupling amendment §3.2's interim cᵢ: 1 in stance, 0.05 in swing).
+const SWING_LOADED_BW: f32 = 0.02;
+const SWING_SUPPORT: f32 = 0.05;
 /// Spinal (load) and postural (trunk) delays, s (design §3).
 pub const SPINAL_DELAY_S: f32 = 0.020;
 pub const POSTURAL_DELAY_S: f32 = 0.050;
@@ -182,6 +188,7 @@ struct Trunk {
     roll: f32,
     roll_rate: f32,
     yaw: f32,
+    yaw_rate: f32,
 }
 
 /// The balance state of one step, kept for measurement: the capture point and the base of support
@@ -217,6 +224,9 @@ pub struct Controller {
     /// This step's drive and stance rate ω(D).
     pub drive: f32,
     omega: f32,
+    /// The effort QP's warm start and cap counter, and this step's solution.
+    pub qp: qp::Solver,
+    pub forces: qp::Solution,
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -308,6 +318,8 @@ impl Controller {
             balance: Balance::default(),
             drive: 0.0,
             omega: gains.omega_min,
+            qp: qp::Solver::default(),
+            forces: qp::Solution::default(),
         }
     }
 
@@ -346,6 +358,7 @@ impl Controller {
             roll: up.dot(forward.cross(Vec3::Y)).atan2(up.y),
             roll_rate: (s[REAR].ang + s[FRONT].ang).dot(forward) * 0.5,
             yaw,
+            yaw_rate: (s[REAR].ang.y + s[FRONT].ang.y) * 0.5,
         });
         while self.trunks.len() > steps(POSTURAL_DELAY_S) + 1 {
             self.trunks.pop_front();
@@ -389,19 +402,16 @@ impl Controller {
                 theta_eq,
             }
         };
-        // Stance virtual forces.
+        // Stance: the wanted wrench.
         let stance: Vec<usize> = (0..4).filter(|l| self.in_stance(*l)).collect();
+        let contact_of = |l: usize| {
+            let (c, r) = paw_centre(body, s, l);
+            c - Vec3::Y * r
+        };
         let paw_ground = if stance.is_empty() {
             0.0
         } else {
-            stance
-                .iter()
-                .map(|l| {
-                    let (c, r) = paw_centre(body, s, *l);
-                    c.y - r
-                })
-                .sum::<f32>()
-                / stance.len() as f32
+            stance.iter().map(|l| contact_of(*l).y).sum::<f32>() / stance.len() as f32
         };
         let m = body.total_mass;
         let wh = TAU * g.height_hz;
@@ -409,7 +419,6 @@ impl Controller {
         let f_height = m
             * (G + wh * wh * (self.standing_height - height)
                 - 2.0 * g.height_zeta * wh * trunk.com_vel.y);
-        let wp = TAU * g.pitch_hz;
         let girdle_z = |hind: bool| {
             let legs: Vec<usize> = (0..4)
                 .filter(|l| (LEGS[*l].1 == Limb::Hind) == hind)
@@ -422,81 +431,78 @@ impl Controller {
         let (fore_at, hind_at) = (girdle_z(false), girdle_z(true));
         let x_fore = (fore_at - com).dot(heading);
         let x_hind = (hind_at - com).dot(heading);
-        let pitch_inertia = m * x_fore * -x_hind;
+        // The trunk's pitch inertia on its girdles; yaw turns it about the same two, so its yaw-rate
+        // damping takes the pitch loop's damping on that inertia.
+        let trunk_inertia = m * x_fore * -x_hind;
+        let wp = TAU * g.pitch_hz;
         // Nose-up moment wanted.
         let m_pitch =
-            pitch_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
-        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
-        // The vertical forces carry the wanted moment less the push's: a horizontal force at the paws,
-        // `height` below the centre of mass, pitches the trunk too (forward: nose up).
-        let mut f_fore =
-            ((m_pitch - height * push - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
-        let mut f_hind = (f_height - f_fore).max(0.0);
-        let fore_stance = stance.iter().filter(|l| LEGS[**l].1 == Limb::Fore).count();
-        let hind_stance = stance.len() - fore_stance;
-        if fore_stance == 0 {
-            f_hind += f_fore;
-            f_fore = 0.0;
-        }
-        if hind_stance == 0 {
-            f_fore += f_hind;
-            f_hind = 0.0;
-        }
-        // Lateral: the centre of mass held over the stance paws' centre, within the friction cone.
+            trunk_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
+        let m_yaw = -trunk_inertia * 2.0 * g.pitch_zeta * wp * trunk.yaw_rate;
+        let push = drive * m * G;
+        // Lateral: the centre of mass held over the stance paws' centre.
         let right = heading.cross(Vec3::Y);
-        let contact_of = |l: usize| {
-            let (c, r) = paw_centre(body, s, l);
-            c - Vec3::Y * r
-        };
         let support = if stance.is_empty() {
             trunk.com
         } else {
             stance.iter().map(|l| contact_of(*l)).sum::<Vec3>() / stance.len() as f32
         };
         let wl = TAU * g.lateral_hz;
-        let lateral = (m
+        let lateral = m
             * (wl * wl * (support - trunk.com).dot(right)
-                - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right)))
-        .clamp(-f_height.max(0.0), f_height.max(0.0));
+                - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right));
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
         let wr = TAU * g.roll_hz;
         let m_roll =
             self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
-        // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
-        // its share of the roll moment, less the roll its share of the lateral force puts on the trunk
-        // (at the paws, `height` below the centre of mass).
-        let vertical = |leg: usize| {
-            let limb = LEGS[leg].1;
-            let girdle = stance.iter().filter(|l| LEGS[**l].1 == limb).count() as f32;
-            let lateral_share = lateral * girdle / stance.len() as f32;
-            let total = match limb {
-                Limb::Fore => f_fore,
-                Limb::Hind => f_hind,
-            };
-            let roll_share = if f_fore + f_hind > 0.0 {
-                m_roll * total / (f_fore + f_hind)
-            } else {
-                0.0
-            };
-            let other = stance
-                .iter()
-                .copied()
-                .find(|l| *l != leg && LEGS[*l].1 == limb);
-            match other {
-                None => total,
-                Some(o) => {
-                    let y = (contact_of(leg) - com).dot(right);
-                    let y_other = (contact_of(o) - com).dot(right);
-                    if (y - y_other).abs() < 1e-4 {
-                        total / 2.0
-                    } else {
-                        ((roll_share - height * lateral_share - total * y_other) / (y - y_other))
-                            .clamp(0.0, total)
-                    }
-                }
-            }
+
+        // The effort QP over the paws on the ground: the stance legs, and a swing leg still loaded at its
+        // support floor.
+        let lever = |seg: usize, contact: Vec3| {
+            let h = body.segments[seg].hinge.expect("leg hinge");
+            let parent = body.segments[seg].parent.expect("leg parent");
+            -(s[parent].rot * h.axis).cross(contact - s[seg].pos)
         };
+        let paws = std::array::from_fn(|leg| {
+            let support = if self.in_stance(leg) {
+                1.0
+            } else if load[leg] > SWING_LOADED_BW {
+                SWING_SUPPORT
+            } else {
+                return None;
+            };
+            let contact = contact_of(leg);
+            let hinges = body.legs[leg]
+                .iter()
+                .map(|&seg| {
+                    let group = body.segments[seg].hinge.expect("leg hinge").group;
+                    let theta = hinge_angle(body, s, seg).0;
+                    qp::Hinge {
+                        lever: lever(seg, contact),
+                        cap_plus: muscle::cap(group, 1.0, theta, 0.0),
+                        cap_minus: muscle::cap(group, -1.0, theta, 0.0),
+                    }
+                })
+                .collect();
+            Some(qp::Paw {
+                contact,
+                hinges,
+                support,
+            })
+        });
+        self.forces = self.qp.solve(&qp::Problem {
+            com,
+            force: right * lateral + Vec3::Y * f_height + heading * push,
+            // Nose up is about the right; lifting the right side is about the tail.
+            moment: right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
+            weight: m * G,
+            girdles_m: x_fore - x_hind,
+            friction: super::FRICTION,
+            right,
+            heading,
+            paws,
+        });
 
         // The stance paws' span across the heading: the base of support.
         let base = stance.iter().map(|l| contact_of(*l).dot(right)).fold(
@@ -515,23 +521,16 @@ impl Controller {
             base,
         };
 
-        // The ground forces asked of the stance legs: (contact, force).
-        let mut ground = Vec::new();
         for leg in 0..4 {
             let segs = &body.legs[leg];
-            let (paw, r) = paw_centre(body, s, leg);
+            let (_, r) = paw_centre(body, s, leg);
+            let force = self.forces.forces[leg];
             if self.in_stance(leg) {
-                let n = stance.len() as f32;
-                let force = Vec3::Y * vertical(leg) + (heading * push + right * lateral) / n;
-                let contact = paw - Vec3::Y * r;
-                ground.push((contact, force));
+                let contact = contact_of(leg);
                 for &seg in segs {
-                    let h = body.segments[seg].hinge.expect("leg hinge");
-                    let parent = body.segments[seg].parent.expect("leg parent");
-                    let a = s[parent].rot * h.axis;
-                    let tau = a.cross(contact - s[seg].pos).dot(-force);
                     let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                    cmd.theta_eq = self.standing_angles[seg] + tau / cmd.k;
+                    cmd.theta_eq =
+                        self.standing_angles[seg] + lever(seg, contact).dot(force) / cmd.k;
                     out[seg] = Some(cmd);
                 }
             } else {
@@ -543,14 +542,18 @@ impl Controller {
                     Limb::Fore => (segs[2], segs[3]),
                     Limb::Hind => (segs[1], segs[3]),
                 };
+                let contact = contact_of(leg);
                 for (seg, theta) in segs.iter().zip(set) {
                     let active = (*seg == proximal && left < PREACTIVATION_S[0])
                         || (*seg == distal && left < PREACTIVATION_S[1]);
-                    out[*seg] = Some(if active {
+                    let mut cmd = if active {
                         command(*seg, g.stance_stiffness, g.stance_damping_s, theta)
                     } else {
                         command(*seg, g.swing_stiffness, g.swing_damping_s, theta)
-                    });
+                    };
+                    // A swing leg still on the ground bears what the QP left on it.
+                    cmd.theta_eq += lever(*seg, contact).dot(force) / cmd.k;
+                    out[*seg] = Some(cmd);
                 }
             }
         }
@@ -565,9 +568,9 @@ impl Controller {
                 moment += (world(body, s, i, seg.com) - at).cross(Vec3::NEG_Y * seg.mass * G);
             }
         }
-        for (leg, (contact, force)) in stance.iter().zip(&ground) {
-            if LEGS[*leg].1 == Limb::Fore {
-                moment += (*contact - at).cross(*force);
+        for leg in 0..4 {
+            if LEGS[leg].1 == Limb::Fore {
+                moment += (contact_of(leg) - at).cross(self.forces.forces[leg]);
             }
         }
         let mut lumbar = command(FRONT, g.stance_stiffness, g.stance_damping_s, 0.0);

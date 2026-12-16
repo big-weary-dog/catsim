@@ -50,6 +50,10 @@ pub const SUBSTEPS: u32 = 32;
 pub fn substep() -> f32 {
     (1.0 / (PHYSICS_HZ * f64::from(SUBSTEPS))) as f32
 }
+/// Passes of each hinge's axis, limit and pivot constraints per substep. With one, the pivot's correction
+/// leaves the axis out of line until the next substep and the hinge rates ring at the substep rate
+/// (`hinge_rates_follow_the_angle`); three is the fewest that holds the standing slip band.
+pub const JOINT_ITERATIONS: usize = 3;
 /// The cat starts with its lowest paw this far above the ground, m (design §6).
 pub const DROP_M: f32 = 0.02;
 /// The ground: a flat cuboid, x from -20 to 480 m, 20 m wide (design §6).
@@ -259,10 +263,16 @@ pub struct Trace {
     pub com: Vec3,
     /// Each paw's lowest point.
     pub paws: [Vec3; 4],
+    /// Each leg's ab/adduction hinge (shoulder or hip).
+    pub girdles: [Vec3; 4],
     /// Each hinge's angle from rest, rad.
     pub angles: Vec<f32>,
     /// (τ commanded, cap), N·m.
     pub hinges: Vec<(f32, f32)>,
+    /// The ground's force on each paw, from the contact impulses of the step before, world, N.
+    pub grf: [Vec3; 4],
+    /// The effort QP's solution this step.
+    pub qp: qp::Solution,
 }
 
 /// The harness's state, a resource of its app.
@@ -277,6 +287,8 @@ struct Harness {
     ground: Entity,
     step: usize,
     load: [f32; 4],
+    /// The ground's force on each paw over the last substep, world, N.
+    grf: [Vec3; 4],
     commands: Vec<Option<Command>>,
     record: Option<(Telemetry, LastPaws)>,
     trace: Option<Vec<Trace>>,
@@ -332,6 +344,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         ground,
         step: 0,
         load: [0.0; 4],
+        grf: [Vec3::ZERO; 4],
         commands: Vec::new(),
         record: telemetry,
         trace: record.then(Vec::new),
@@ -464,6 +477,7 @@ fn spawn(
                 .with_hinge_axis(h.axis)
                 .with_angle_limits(h.lo, h.hi)
                 .with_limit_compliance(LIMIT_COMPLIANCE)
+                .with_position_iterations(JOINT_ITERATIONS)
                 .with_motor(AngularMotor::new(MotorModel::DEFAULT).with_max_torque(0.0));
             joints[i] = Some(world.spawn(joint).id());
         }
@@ -602,10 +616,25 @@ fn control(
                 let (c, r) = control::paw_centre(body, &segments, leg);
                 c - Vec3::Y * r
             }),
+            girdles: std::array::from_fn(|leg| {
+                let carrier = body.legs[leg]
+                    .iter()
+                    .copied()
+                    .find(|i| {
+                        matches!(
+                            body.segments[*i].hinge.map(|h| h.group),
+                            Some(muscle::Group::ForeAbduction | muscle::Group::HindAbduction)
+                        )
+                    })
+                    .expect("an ab/adduction hinge");
+                segments[carrier].pos
+            }),
             angles: (0..body.segments.len())
                 .map(|i| control::hinge_angle(body, &segments, i).0)
                 .collect(),
             hinges,
+            grf: h.grf,
+            qp: h.controller.forces,
         });
     }
 }
@@ -641,9 +670,25 @@ fn measure(
     let weight = body.total_mass * 9.81;
     let s = sensed(h, &states);
     for leg in 0..4 {
-        h.load[leg] = collisions
-            .get(h.paws[leg], h.ground)
-            .map_or(0.0, |pair| last_substep_impulse(pair) / substep() / weight);
+        let pair = collisions.get(h.paws[leg], h.ground);
+        h.load[leg] = pair.map_or(0.0, |pair| last_substep_impulse(pair) / substep() / weight);
+        h.grf[leg] = pair.map_or(Vec3::ZERO, |pair| {
+            let on_second: Vec3 = pair
+                .manifolds
+                .iter()
+                .flat_map(|m| {
+                    m.points
+                        .iter()
+                        .map(|p| m.normal * p.warm_start_normal_impulse + p.tangent_impulse)
+                })
+                .sum();
+            let sign = if pair.collider2 == h.paws[leg] {
+                1.0
+            } else {
+                -1.0
+            };
+            on_second * sign / substep()
+        });
     }
     h.step += 1;
     let t = h.step as f32 / PHYSICS_HZ as f32;

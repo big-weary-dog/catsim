@@ -129,49 +129,58 @@ impl XpbdConstraint<2> for RevoluteJoint {
         let inv_angular_inertia1 = inertia1.effective_inv_angular_inertia();
         let inv_angular_inertia2 = inertia2.effective_inv_angular_inertia();
 
-        #[cfg(feature = "3d")]
-        {
-            // Constrain the relative rotation of the bodies, only allowing rotation around one free axis
-            let a1 = body1.delta_rotation * solver_data.a1;
-            let a2 = body2.delta_rotation * solver_data.a2;
-            let difference = a1.cross(a2);
+        // catsim patch: the position constraints run `position_iterations` times; the motor only in the
+        // first pass, so its strength doesn't depend on the count.
+        for pass in 0..self.position_iterations.max(1) {
+            #[cfg(feature = "3d")]
+            {
+                // Constrain the relative rotation of the bodies, only allowing rotation around one free axis
+                let a1 = body1.delta_rotation * solver_data.a1;
+                let a2 = body2.delta_rotation * solver_data.a2;
+                let difference = a1.cross(a2);
 
-            solver_data.total_align_lagrange += self.align_orientation(
+                solver_data.total_align_lagrange += self.align_orientation(
+                    body1,
+                    body2,
+                    inv_angular_inertia1,
+                    inv_angular_inertia2,
+                    difference,
+                    0.0,
+                    self.align_compliance,
+                    dt,
+                );
+            }
+
+            // Solve motors before limits to give limits higher priority.
+            if pass == 0 {
+                self.apply_motor(
+                    body1,
+                    body2,
+                    inv_angular_inertia1,
+                    inv_angular_inertia2,
+                    solver_data,
+                    dt,
+                );
+            }
+
+            // Apply angle limits when rotating around the free axis
+            self.apply_angle_limits(
                 body1,
                 body2,
                 inv_angular_inertia1,
                 inv_angular_inertia2,
-                difference,
-                0.0,
-                self.align_compliance,
+                solver_data,
+                dt,
+            );
+
+            // Align positions
+            solver_data.point_constraint.solve(
+                [&mut *body1, &mut *body2],
+                inertias,
+                self.point_compliance,
                 dt,
             );
         }
-
-        // Solve motors before limits to give limits higher priority.
-        self.apply_motor(
-            body1,
-            body2,
-            inv_angular_inertia1,
-            inv_angular_inertia2,
-            solver_data,
-            dt,
-        );
-
-        // Apply angle limits when rotating around the free axis
-        self.apply_angle_limits(
-            body1,
-            body2,
-            inv_angular_inertia1,
-            inv_angular_inertia2,
-            solver_data,
-            dt,
-        );
-
-        // Align positions
-        solver_data
-            .point_constraint
-            .solve([body1, body2], inertias, self.point_compliance, dt);
     }
 
     fn warm_start_motors(

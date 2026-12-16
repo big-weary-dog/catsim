@@ -72,6 +72,10 @@ pub struct RevoluteJoint {
     pub limit_compliance: f32,
     /// A motor for driving the joint.
     pub motor: AngularMotor,
+    /// How many times each substep the axis alignment, angle limit and point constraint are solved, in
+    /// turn, after the motor (catsim patch). The point constraint's correction turns the bodies, so one
+    /// pass leaves the axis out of line until the next substep; 1 is upstream's behaviour.
+    pub position_iterations: usize,
 }
 
 impl EntityConstraint<2> for RevoluteJoint {
@@ -101,6 +105,7 @@ impl RevoluteJoint {
             align_compliance: 0.0,
             limit_compliance: 0.0,
             motor: AngularMotor::new_disabled(MotorModel::DEFAULT),
+            position_iterations: 1,
         }
     }
 
@@ -319,6 +324,14 @@ impl RevoluteJoint {
             self.align_compliance = compliance;
         }
         self.limit_compliance = compliance;
+        self
+    }
+
+    /// Sets how many times each substep the joint's position constraints are solved (catsim patch); see
+    /// [`position_iterations`](Self::position_iterations).
+    #[inline]
+    pub const fn with_position_iterations(mut self, iterations: usize) -> Self {
+        self.position_iterations = iterations;
         self
     }
 

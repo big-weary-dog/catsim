@@ -668,6 +668,9 @@ pub struct ContactPoint {
     /// How far the contact points have slid apart along the surface since the contact last stuck,
     /// `point2 - point1` in world space: the static friction anchor (catsim patch).
     pub friction_drift: Vector,
+    /// The last substep's accumulated friction impulse in world space, the same impulse as
+    /// `warm_start_tangent_impulse` (catsim patch): it acts on the second body, and its opposite on the first.
+    pub tangent_impulse: Vector,
     /// The contact feature ID on the first shape. This indicates the ID of
     /// the vertex, edge, or face of the contact, if one can be determined.
     pub feature_id1: PackedFeatureId,
@@ -698,6 +701,7 @@ impl ContactPoint {
             #[cfg(feature = "3d")]
             warm_start_tangent_impulse: Vec2::ZERO,
             friction_drift: Vector::ZERO,
+            tangent_impulse: Vector::ZERO,
             feature_id1: PackedFeatureId::UNKNOWN,
             feature_id2: PackedFeatureId::UNKNOWN,
         }
@@ -721,6 +725,7 @@ impl ContactPoint {
         self.warm_start_normal_impulse = -self.warm_start_normal_impulse;
         self.warm_start_tangent_impulse = -self.warm_start_tangent_impulse;
         self.friction_drift = -self.friction_drift;
+        self.tangent_impulse = -self.tangent_impulse;
     }
 
     /// Returns a flipped copy of the contact data, swapping the points and feature IDs,
@@ -738,6 +743,7 @@ impl ContactPoint {
             warm_start_normal_impulse: -self.warm_start_normal_impulse,
             warm_start_tangent_impulse: -self.warm_start_tangent_impulse,
             friction_drift: -self.friction_drift,
+            tangent_impulse: -self.tangent_impulse,
             feature_id1: self.feature_id2,
             feature_id2: self.feature_id1,
         }
