@@ -16,14 +16,14 @@ use crate::analysis::metrics::Metric;
 pub const WIDTH: u32 = 1920;
 pub const MAX_FRAMES: usize = 3;
 pub const COLUMNS: u32 = 3;
-const PAD: u32 = 24;
+pub const PAD: u32 = 24;
 const HEADER_H: u32 = 96;
 const CHART_H: u32 = 440;
-const ROW_H: u32 = 36;
-const FAIL: RGBColor = RGBColor(210, 20, 20);
+pub const ROW_H: u32 = 36;
+pub const FAIL: RGBColor = RGBColor(210, 20, 20);
 const FAIL_ROW: RGBColor = RGBColor(253, 228, 228);
 const RULE: RGBColor = RGBColor(225, 225, 225);
-const TEXT: RGBColor = RGBColor(25, 25, 25);
+pub const TEXT: RGBColor = RGBColor(25, 25, 25);
 const FAMILY: &str = "sans-serif";
 /// Noto Sans Regular, SIL Open Font License (`assets/fonts/OFL.txt`).
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf");
@@ -164,20 +164,25 @@ pub struct Sheet<'a> {
     pub metrics: &'a [Metric],
 }
 
-fn font(size: u32, color: RGBColor) -> TextStyle<'static> {
+pub fn font(size: u32, color: RGBColor) -> TextStyle<'static> {
     (FAMILY, size).into_font().color(&color)
 }
 
-type Area<'b> = DrawingArea<BitMapBackend<'b>, Shift>;
+pub type Area<'b> = DrawingArea<BitMapBackend<'b>, Shift>;
 
-/// Draws `sheet` into an RGB8 buffer laid out by `layout`; frames must be `layout`'s frame size.
-pub fn draw(sheet: &Sheet, layout: &Layout) -> Result<Vec<u8>, String> {
+/// Registers the bundled font, once, before any text is drawn.
+pub fn register() {
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
         if register_font(FAMILY, FontStyle::Normal, FONT).is_err() {
             panic!("the bundled font does not parse");
         }
     });
+}
+
+/// Draws `sheet` into an RGB8 buffer laid out by `layout`; frames must be `layout`'s frame size.
+pub fn draw(sheet: &Sheet, layout: &Layout) -> Result<Vec<u8>, String> {
+    register();
     let (w, h) = (layout.width, layout.height);
     let mut buffer = vec![255u8; (w * h * 3) as usize];
     for (frame, rect) in sheet.frames.iter().zip(&layout.frames) {
@@ -218,16 +223,16 @@ pub fn draw(sheet: &Sheet, layout: &Layout) -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
-fn err(e: impl std::fmt::Debug) -> String {
+pub fn err(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
-fn sub<'b>(root: &Area<'b>, rect: &Rect) -> Area<'b> {
+pub fn sub<'b>(root: &Area<'b>, rect: &Rect) -> Area<'b> {
     root.clone().shrink((rect.x, rect.y), (rect.w, rect.h))
 }
 
 /// Copies `frame` into `rect` of an RGB8 buffer `width` wide, clipped to the rectangle.
-fn blit(buffer: &mut [u8], width: u32, frame: &Frame, rect: &Rect) {
+pub fn blit(buffer: &mut [u8], width: u32, frame: &Frame, rect: &Rect) {
     for y in 0..frame.height.min(rect.h) {
         let n = (frame.width.min(rect.w) * 3) as usize;
         let from = (y * frame.width * 3) as usize;
@@ -434,7 +439,7 @@ fn number(v: f64) -> String {
 }
 
 /// One row per metric: id, value, band, unit and source; a failing row is red on a pale red ground.
-fn draw_table(area: &Area, metrics: &[Metric]) -> Result<(), String> {
+pub fn draw_table(area: &Area, metrics: &[Metric]) -> Result<(), String> {
     let (w, _) = area.dim_in_pixel();
     let row_top = |i: usize| (i as u32 * ROW_H) as i32;
     for (name, x) in TABLE_COLUMNS {

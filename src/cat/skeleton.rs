@@ -92,9 +92,11 @@ const LIMB_X: f32 = 0.04;
 const SCAPULA_TOP_X: f32 = 0.03;
 /// Height of the toe tips over the ground: the pads under them, m.
 const PAD_M: f32 = 0.002;
-/// Pitch of the cervical column up from level, deg: it stands nearly vertical in stance, the visible
-/// slope of the neck being soft tissue (dossier § 1.2, `vertebrae.stance_curvature_deg_per_joint`).
-const NECK_PITCH_DEG: f32 = 80.0;
+/// Pitch of the neck up from level, deg. The spine here is the dorsal line (the blade's top is placed
+/// against it), so the neck follows the visible dorsal neck line, forward and up to the occiput; the
+/// cervical vertebral column under it stands nearly vertical from the shoulder joint (dossier § 1.2,
+/// § 1.5).
+const NECK_PITCH_DEG: f32 = 50.0;
 /// Pitch of each tail segment after the first: the tail droops at the base and lifts towards the tip.
 const TAIL_CURL_DEG: f32 = -6.0;
 /// The tail's bones, root to tip; each segment is an equal share of the reference tail.
@@ -296,12 +298,13 @@ impl Layout {
             Vec3::new(0.0, 0.0, -self.skull),
             Vec3::ZERO,
         );
-        // The ears stand up from the crown, splayed out and tipped back against the head's pitch.
-        for (name, x, splay) in [("ear_l", -0.022, 15.0), ("ear_r", 0.022, -15.0)] {
+        // The ears stand up at the sides of the crown, over the back of the cranium, splayed out and tipped
+        // back against the head's pitch.
+        for (name, x, splay) in [("ear_l", -0.026, 15.0), ("ear_r", 0.026, -15.0)] {
             put(
                 name,
                 Some("head"),
-                Vec3::new(x, 0.0275, 0.013),
+                Vec3::new(x, 0.0275, -0.006),
                 Vec3::new(16.0, 0.0, splay),
             );
         }
@@ -698,8 +701,9 @@ mod tests {
         };
         assert!(pitch("thoracic_1", "thoracic_2") < pitch("lumbar_2", "thoracolumbar") - 20.0);
         assert!(pitch("thoracic_4", "chest") > pitch("thoracic_1", "thoracic_2") + 30.0);
-        // A near-vertical neck, and the head hung forward nose down by 10-30°.
-        assert!(pitch("neck_1", "head") > 70.0);
+        // The dorsal neck line slopes forward and up, and the head hangs nose down by 10-30°.
+        let neck = pitch("neck_1", "head");
+        assert!((40.0..=60.0).contains(&neck), "{neck}");
         let nose_down = -pitch("head", "nose");
         assert!((10.0..=30.0).contains(&nose_down), "{nose_down}");
         // The blade's top stands 23 % of the blade above the spine under it.

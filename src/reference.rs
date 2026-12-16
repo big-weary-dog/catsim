@@ -14,6 +14,7 @@ static REFERENCE: OnceLock<CatReference> = OnceLock::new();
 #[allow(dead_code, reason = "later tasks read these fields")]
 pub struct CatReference {
     pub bones: Vec<Bone>,
+    pub body_shape: BodyShape,
     pub rest_pose: RestPose,
     pub joint_rom: JointRom,
     pub gaits: Gaits,
@@ -40,6 +41,38 @@ pub struct Bone {
     pub conf: String,
     pub src: Vec<String>,
     pub note: Option<String>,
+}
+
+/// The skin's shape at the standing rest pose: ratios and sizes with their bands, and outlines to draw.
+#[derive(Debug, Deserialize)]
+pub struct BodyShape {
+    /// Keyed by measure id, each the id of a test in `analysis::shape`.
+    pub measures: BTreeMap<String, ShapeMeasure>,
+    pub outlines: Outlines,
+}
+
+/// One shape measure: what is measured, its typical value and its band.
+#[derive(Debug, Deserialize)]
+#[allow(
+    dead_code,
+    reason = "the sheet shows value and range; conf and src document them"
+)]
+pub struct ShapeMeasure {
+    pub metric: String,
+    pub value: f64,
+    pub range: [f64; 2],
+    pub conf: String,
+    pub src: Vec<String>,
+}
+
+/// Normalised silhouettes as closed polygons: `side` and `top` run from the nose tip (x = 0) to the
+/// tail base (x = 1) over head-body length, with y up (side) or left (top); `front` is x left and y up
+/// over withers height.
+#[derive(Debug, Deserialize)]
+pub struct Outlines {
+    pub side: Vec<[f64; 2]>,
+    pub front: Vec<[f64; 2]>,
+    pub top: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +269,14 @@ impl CatReference {
             .unwrap_or_else(|| panic!("reference path `{path}` has no value"))
     }
 
+    /// The shape measure `id` in `body_shape`. Panics on an unknown id.
+    pub fn shape(&self, id: &str) -> &ShapeMeasure {
+        self.body_shape
+            .measures
+            .get(id)
+            .unwrap_or_else(|| panic!("unknown shape measure `{id}`"))
+    }
+
     /// The bone named `name` in `bones`. Panics on an unknown name.
     pub fn bone(&self, name: &str) -> &Bone {
         self.bones
@@ -288,6 +329,17 @@ mod tests {
         assert_eq!(r.value("body.shoulder_to_hip_joint_m"), 0.32);
         assert_eq!(r.value("vertebrae.formula.thoracic"), 13.0);
         assert_eq!(r.bone("humerus").length_m, Some(0.095));
+    }
+
+    #[test]
+    fn body_shape_bands_and_outlines() {
+        let r = CatReference::get();
+        for (id, m) in &r.body_shape.measures {
+            assert!(m.range[0] <= m.value && m.value <= m.range[1], "{id}");
+        }
+        assert_eq!(r.shape("head_width_over_chest_width").range, [0.65, 0.85]);
+        let o = &r.body_shape.outlines;
+        assert!(o.side.len() > 10 && o.front.len() > 10 && o.top.len() > 10);
     }
 
     #[test]

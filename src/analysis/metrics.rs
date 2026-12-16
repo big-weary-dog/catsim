@@ -103,7 +103,13 @@ pub struct Metric {
 }
 
 impl Metric {
-    fn new(id: impl Into<String>, value: f64, min: f64, max: f64, unit: &'static str) -> Self {
+    pub(crate) fn new(
+        id: impl Into<String>,
+        value: f64,
+        min: f64,
+        max: f64,
+        unit: &'static str,
+    ) -> Self {
         Self {
             id: id.into(),
             value,
@@ -115,7 +121,7 @@ impl Metric {
         }
     }
 
-    fn from(mut self, source: impl Into<String>) -> Self {
+    pub(crate) fn from(mut self, source: impl Into<String>) -> Self {
         self.source = source.into();
         self
     }
@@ -531,8 +537,12 @@ fn settled<'a>(records: &[&'a Record]) -> Vec<&'a Record> {
 }
 
 fn bone_ratios(r: &Record) -> Vec<(&'static str, f64)> {
-    let map = skeleton_map(r);
-    let sk = Skeleton(&map);
+    bone_ratios_of(&skeleton_map(r))
+}
+
+/// The bone-ratio checks of a skeleton: bone name to its transform, all in one space.
+pub(crate) fn bone_ratios_of(map: &BTreeMap<String, Transform>) -> Vec<(&'static str, f64)> {
+    let sk = Skeleton(map);
     let len = |a: &str, b: &str| -> f64 {
         match (sk.point(a, Side::Left), sk.point(b, Side::Left)) {
             (Some(a), Some(b)) => f64::from(a.distance(b)),
