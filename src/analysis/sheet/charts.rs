@@ -6,8 +6,8 @@ use bevy::math::Vec3;
 use plotters::style::RGBColor;
 
 use crate::analysis::metrics::{
-    self, BELOW_BOUND_M, CAMERA_EYE_BOUND_MPS, CURVE_BAND_DEG, Footfalls, Metric, SLIP_BOUND_M,
-    UPRIGHT_DEG,
+    self, BELOW_BOUND_M, CAMERA_EYE_BOUND_MPS, CURVE_BAND_DEG, Footfalls, Gait, Metric,
+    SLIP_BOUND_M, UPRIGHT_DEG,
 };
 use crate::reference::CatReference;
 use crate::telemetry::joints::{FORE_ANGLES, HIND_ANGLES, LEGS, Side, Skeleton};
@@ -51,12 +51,13 @@ pub struct Band {
     pub points: Vec<(f64, f64, f64)>,
 }
 
-/// One row of bars: spans of x.
+/// One row of bars: spans of x, solid or (for the reference) hatched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarRow {
     pub label: String,
     pub color: RGBColor,
     pub spans: Vec<(f64, f64)>,
+    pub hatched: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,10 +68,11 @@ pub enum Plot {
         /// A fixed y range instead of one fitted to the data.
         y_range: Option<(f64, f64)>,
     },
-    /// Rows top to bottom over `x_range`.
+    /// Rows top to bottom over `x_range`, with a vertical line at `marker`.
     Bars {
         rows: Vec<BarRow>,
         x_range: (f64, f64),
+        marker: Option<f64>,
     },
 }
 
@@ -166,7 +168,12 @@ pub fn charts(scene: &str, t: &Telemetry, scored: &[Metric]) -> Vec<Chart> {
             let window = metrics::gait_window(&frames, state);
             let ff = metrics::footfalls(&window);
             let mut out = joint_charts(scene, &window, &ff);
-            out.push(footfall_chart(scene, &ff));
+            let gait = match scene {
+                "a-trot" => Gait::Trot,
+                "a-gallop" => Gait::Gallop,
+                _ => Gait::Walk,
+            };
+            out.push(footfall_chart(gait, &ff));
             out
         }
         None => vec![
@@ -261,18 +268,26 @@ fn joint_charts(scene: &str, window: &[&Record], ff: &Footfalls) -> Vec<Chart> {
     out
 }
 
-/// Stance of each paw over the stride (LH touchdown = 0), the cat's mean bar above the reference's.
-fn footfall_chart(scene: &str, ff: &Footfalls) -> Chart {
+/// The reference footfalls of `gait`: its `gaits.*` key, touchdown phases in `LEGS` order (LH = 0, as
+/// recorded) and the middle of its duty-factor range. A gallop is the rotary one; a prowl, the walk.
+pub fn reference_footfalls(gait: Gait) -> (&'static str, [f64; 4], f64) {
     let reference = CatReference::get();
     let gaits = &reference.gaits;
-    let (key, phases) = match scene {
-        "a-trot" => ("trot", &gaits.trot.footfall_phase),
-        "a-gallop" => ("gallop_rotary", &gaits.gallop_rotary.footfall_phase),
-        _ => ("walk", &gaits.walk.footfall_phase),
+    let (key, p) = match gait {
+        Gait::Walk | Gait::Prowl => ("walk", &gaits.walk.footfall_phase),
+        Gait::Trot => ("trot", &gaits.trot.footfall_phase),
+        Gait::Pace => ("pace", &gaits.pace.footfall_phase),
+        Gait::HalfBound => ("half_bound", &gaits.half_bound.footfall_phase),
+        Gait::Gallop => ("gallop_rotary", &gaits.gallop_rotary.footfall_phase),
     };
     let (lo, hi) = reference.range(&format!("gaits.{key}.duty_factor"));
-    let ref_duty = (lo + hi) / 2.0;
-    let ref_phase = [phases.lf, phases.rf, phases.lh, phases.rh];
+    (key, [p.lf, p.rf, p.lh, p.rh], (lo + hi) / 2.0)
+}
+
+/// Stance of each paw over the stride (LH touchdown = 0), the cat's mean bar above the reference's
+/// (`reference_footfalls`), hatched.
+pub fn footfall_chart(gait: Gait, ff: &Footfalls) -> Chart {
+    let (key, ref_phase, ref_duty) = reference_footfalls(gait);
     let wrap = |on: f64, duty: f64| -> Vec<(f64, f64)> {
         if on.is_nan() || duty.is_nan() {
             return Vec::new();
@@ -291,11 +306,13 @@ fn footfall_chart(scene: &str, ff: &Footfalls) -> Chart {
             label: format!("{name} cat"),
             color: CAT,
             spans: wrap(ff.phase[leg], ff.duty[leg]),
+            hatched: false,
         });
         rows.push(BarRow {
             label: format!("{name} ref"),
             color: REFERENCE,
             spans: wrap(ref_phase[leg], ref_duty),
+            hatched: true,
         });
     }
     Chart {
@@ -308,6 +325,7 @@ fn footfall_chart(scene: &str, ff: &Footfalls) -> Chart {
         plot: Plot::Bars {
             rows,
             x_range: (0.0, 1.0),
+            marker: None,
         },
     }
 }
@@ -500,6 +518,7 @@ fn contact_chart(frames: &[&Record], span: (f64, f64)) -> Chart {
                 .iter()
                 .map(|s| (f64::from(s.t_on), s.t_off.map_or(end, f64::from)))
                 .collect(),
+            hatched: false,
         })
         .collect();
     Chart {
@@ -509,6 +528,7 @@ fn contact_chart(frames: &[&Record], span: (f64, f64)) -> Chart {
         plot: Plot::Bars {
             rows,
             x_range: span,
+            marker: None,
         },
     }
 }

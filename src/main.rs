@@ -19,8 +19,13 @@ use bevy::prelude::*;
 
 fn main() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--physcat-optimise") {
-        return match physcat::optimise::main(&args[1..]) {
+    let tool = match args.first().map(String::as_str) {
+        Some("--physcat-optimise") => Some(physcat::optimise::main as fn(&[String]) -> _),
+        Some("--physcat-clips") => Some(physcat::clips::main as fn(&[String]) -> _),
+        _ => None,
+    };
+    if let Some(tool) = tool {
+        return match tool(&args[1..]) {
             Ok(()) => AppExit::Success,
             Err(e) => {
                 eprintln!("{e}");

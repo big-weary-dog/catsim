@@ -253,7 +253,7 @@ fn padded((lo, hi): (f64, f64)) -> (f64, f64) {
     (lo - room, hi + room)
 }
 
-fn draw_chart(area: &Area, chart: &Chart) -> Result<(), String> {
+pub fn draw_chart(area: &Area, chart: &Chart) -> Result<(), String> {
     area.fill(&WHITE).map_err(err)?;
     area.draw(&Rectangle::new(
         [
@@ -369,7 +369,11 @@ fn draw_chart(area: &Area, chart: &Chart) -> Result<(), String> {
                 .draw()
                 .map_err(err)?;
         }
-        Plot::Bars { rows, x_range } => {
+        Plot::Bars {
+            rows,
+            x_range,
+            marker,
+        } => {
             let n = rows.len() as i32;
             let labels: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
             let mut ctx = builder
@@ -396,20 +400,60 @@ fn draw_chart(area: &Area, chart: &Chart) -> Result<(), String> {
                 // Rows go top to bottom; the axis counts up.
                 let at = n - 1 - i as i32;
                 let color = row.color;
-                ctx.draw_series(row.spans.iter().map(|(a, b)| {
-                    Rectangle::new(
-                        [
-                            (*a, SegmentValue::Exact(at)),
-                            (*b, SegmentValue::Exact(at + 1)),
-                        ],
-                        color.filled(),
-                    )
-                }))
+                if row.hatched {
+                    // Outlined, with 45° stripes, in pixels from the area's corner.
+                    let base = area.get_base_pixel();
+                    for (a, b) in &row.spans {
+                        let (x0, y0) = ctx.backend_coord(&(*a, SegmentValue::Exact(at + 1)));
+                        let (x1, y1) = ctx.backend_coord(&(*b, SegmentValue::Exact(at)));
+                        let rect = [(x0 - base.0, y0 - base.1), (x1 - base.0, y1 - base.1)];
+                        area.draw(&Rectangle::new(rect, color.stroke_width(2)))
+                            .map_err(err)?;
+                        for stripe in hatch(rect, HATCH_PX) {
+                            area.draw(&PathElement::new(stripe, color.stroke_width(2)))
+                                .map_err(err)?;
+                        }
+                    }
+                } else {
+                    ctx.draw_series(row.spans.iter().map(|(a, b)| {
+                        Rectangle::new(
+                            [
+                                (*a, SegmentValue::Exact(at)),
+                                (*b, SegmentValue::Exact(at + 1)),
+                            ],
+                            color.filled(),
+                        )
+                    }))
+                    .map_err(err)?;
+                }
+            }
+            if let Some(x) = marker {
+                ctx.draw_series(std::iter::once(PathElement::new(
+                    vec![(*x, SegmentValue::Exact(0)), (*x, SegmentValue::Exact(n))],
+                    TEXT.stroke_width(3),
+                )))
                 .map_err(err)?;
             }
         }
     }
     Ok(())
+}
+
+/// Spacing of a hatched bar's stripes, px.
+const HATCH_PX: i32 = 8;
+
+/// 45° stripes `spacing` apart across the pixel rectangle `[(x0, y0), (x1, y1)]` (y0 above y1), each
+/// clipped to it.
+fn hatch([(x0, y0), (x1, y1)]: [(i32, i32); 2], spacing: i32) -> Vec<Vec<(i32, i32)>> {
+    let h = y1 - y0;
+    // A stripe from (c, y1) up to (c + h, y0), clipped to x0..=x1.
+    (x0 - h..x1)
+        .step_by(spacing.max(1) as usize)
+        .filter_map(|c| {
+            let (s0, s1) = ((x0 - c).max(0), (x1 - c).min(h));
+            (s0 < s1).then(|| vec![(c + s0, y1 - s0), (c + s1, y1 - s1)])
+        })
+        .collect()
 }
 
 /// A tick label with as many decimals as an axis spanning `span` needs.
@@ -536,9 +580,26 @@ mod tests {
                     label: "LF".into(),
                     color: RGBColor(31, 100, 200),
                     spans: vec![(0.1, 0.6)],
+                    hatched: true,
                 }],
                 x_range: (0.0, 1.0),
+                marker: Some(0.3),
             },
+        }
+    }
+
+    #[test]
+    fn hatch_stripes_stay_inside_their_bar() {
+        let rect = [(10, 20), (50, 36)];
+        let stripes = hatch(rect, 8);
+        assert!(stripes.len() >= 5, "{stripes:?}");
+        for stripe in &stripes {
+            for (x, y) in stripe {
+                assert!((10..=50).contains(x) && (20..=36).contains(y), "{stripe:?}");
+            }
+            // 45°: as far across as up.
+            let [(xa, ya), (xb, yb)] = [stripe[0], stripe[1]];
+            assert_eq!(xb - xa, ya - yb);
         }
     }
 
