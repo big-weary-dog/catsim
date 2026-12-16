@@ -22,6 +22,7 @@ use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
 use super::PoseSet;
+use super::math::{BODY_PIVOT, blend, smoothstep, step_toward};
 
 /// The bones this layer poses. The tail and toes are left to the other layers.
 const POSED_BONES: [&str; 20] = [
@@ -60,8 +61,6 @@ const SPINE_BONES: [&str; 6] = [
     "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
 ];
 const NECK_BONES: [&str; 2] = ["neck_1", "neck_2"];
-/// Where the body pitches about, from the pelvis joint: about the middle of the trunk.
-const BODY_PIVOT: Vec3 = Vec3::new(0.0, 0.0, -0.18);
 
 /// One whole-body shape, as changes from the rest pose. Angles in degrees.
 #[derive(Reflect, Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
@@ -327,21 +326,6 @@ fn add_air_state(add: On<Add<Cat>>, mut commands: Commands) {
     commands.entity(add.entity).insert(AirPoseState::default());
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Moves `value` towards `target` at a rate that covers 0 to 1 in `secs`.
-fn approach(value: f32, target: f32, secs: f32, dt: f32) -> f32 {
-    let step = dt / secs.max(1e-3);
-    if target > value {
-        (value + step).min(target)
-    } else {
-        (value - step).max(target)
-    }
-}
-
 /// Whether the cat may be coiling for a jump: on its feet, below a gallop (a gallop leaps without one).
 fn can_charge(state: MoveState) -> bool {
     matches!(
@@ -417,14 +401,6 @@ fn shaped(name: &str, rest: Transform, shape: &BodyShape, head_level: f32) -> Tr
     }
 }
 
-fn blend(base: Transform, target: Transform, w: f32) -> Transform {
-    Transform {
-        translation: base.translation.lerp(target.translation, w),
-        rotation: base.rotation.slerp(target.rotation, w),
-        scale: base.scale,
-    }
-}
-
 fn pose_air(
     time: Res<Time>,
     input: Res<CatInput>,
@@ -442,14 +418,14 @@ fn pose_air(
         let charging = input.jump && movement.grounded && can_charge(movement.state);
         let airborne = movement.state == MoveState::Airborne;
         state.charge = if charging {
-            approach(state.charge, 1.0, tuning.charge_in_s, dt)
+            step_toward(state.charge, 1.0, dt / tuning.charge_in_s.max(1e-3))
         } else {
-            approach(state.charge, 0.0, tuning.charge_out_s, dt)
+            step_toward(state.charge, 0.0, dt / tuning.charge_out_s.max(1e-3))
         };
         state.air = if airborne {
-            approach(state.air, 1.0, tuning.air_in_s, dt)
+            step_toward(state.air, 1.0, dt / tuning.air_in_s.max(1e-3))
         } else {
-            approach(state.air, 0.0, tuning.air_out_s, dt)
+            step_toward(state.air, 0.0, dt / tuning.air_out_s.max(1e-3))
         };
         if airborne {
             state.flight = Flight {
@@ -658,23 +634,6 @@ mod tests {
         let still = mixed_shape(falling, 0.0, &tuning);
         let fast = mixed_shape(falling, 5.0, &tuning);
         assert!(fast.scapula_deg > still.scapula_deg + 10.0);
-    }
-
-    #[test]
-    fn blend_runs_from_base_to_target() {
-        let base = Transform::from_xyz(1.0, 0.0, 0.0);
-        let target = Transform::from_xyz(0.0, 1.0, 0.0).with_rotation(Quat::from_rotation_x(1.0));
-        assert_eq!(blend(base, target, 0.0), base);
-        let full = blend(base, target, 1.0);
-        assert!(full.translation.abs_diff_eq(target.translation, 1e-6));
-        assert!(full.rotation.abs_diff_eq(target.rotation, 1e-6));
-    }
-
-    #[test]
-    fn approach_is_rate_limited() {
-        assert_eq!(approach(0.0, 1.0, 0.5, 0.1), 0.2);
-        assert_eq!(approach(0.9, 1.0, 0.5, 0.1), 1.0);
-        assert_eq!(approach(0.1, 0.0, 0.5, 0.1), 0.0);
     }
 
     #[test]

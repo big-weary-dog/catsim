@@ -1,4 +1,4 @@
-//! Leg and spine pose for the ground gaits, in `PoseSet::Gait`.
+//! Leg and spine pose for the ground gaits: the solve's locomotion base (`solve.rs`).
 //!
 //! A stride clock runs at the stride frequency of `docs/design/cat-motion.md` § 1 (`λ = 2.3·h·Fr^0.3`,
 //! frequency `v / λ`), with the swing time held nearly fixed so the stance shrinks as speed rises. Each leg
@@ -7,17 +7,14 @@
 //! weights ease from one gait to the next, so the footfall pattern, paw lift, spine flex and bob blend.
 //!
 //! A paw in stance stays on its world point on the ground. A paw in swing arcs to where its hip or shoulder
-//! will be at touch-down, half a stance ahead. Two-bone IK (thigh and shin, or upper arm and forearm) puts
-//! the hock or wrist above the paw, and the last segment turns to reach it. The IK is written here: no IK
-//! crate supports Bevy 0.20 yet (`bevy_mod_inverse_kinematics` and `bevy_skeleton_modifiers` are on 0.19,
-//! `bevy_fabrik` on 0.15), and a cat leg needs only the closed-form two-bone solve.
+//! will be at touch-down, half a stance ahead. The solve puts the legs on the paws with two-bone IK.
 //!
 //! The body drops into the prowl crouch with `Movement::crouch`, flexes and extends its spine once per
 //! gallop stride, leans into turns by `atan(v·ω/g)` and bends sideways with the turn rate. The head stays
 //! level and looks into the turn. Knobs are in `GaitTuning` (`assets/tuning/gait.ron`).
 //!
 //! The capture scenes `gait-walk`, `gait-trot`, `gait-gallop` and `gait-prowl` run in an empty lane at
-//! z = -40. While the cat is in that lane during a `--scene` run, the camera follows it side-on.
+//! z = -40.
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -26,10 +23,10 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::PoseSet;
-use crate::capture::{self, AddCaptureScene, CAPTURE_HZ, CaptureScene, ScriptedInput};
-use crate::cat::Cat;
-use crate::cat::skeleton::{Bone, CatBones, bone_def, rest_root_space};
+use super::math::{angle_diff, ease, smoothstep, step_toward};
+use super::solve::{Body, LEGS, Locomotion, Paw, SourcePose, pelvis, rest_local, root_of};
+use crate::capture::{AddCaptureScene, CAPTURE_HZ, CaptureScene, ScriptedInput};
+use crate::cat::skeleton::{CatBones, rest_root_space};
 use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
@@ -176,47 +173,6 @@ const HALF_BOUND_FEET: [f32; 4] = [0.0, 0.5, 0.04, 0.62];
 /// Rotary gallop: LH → RH → RF → LF.
 const ROTARY_FEET: [f32; 4] = [0.0, 0.58, 0.08, 0.5];
 
-/// One leg's bones: two solved by IK, the segment turned to reach the paw, and the paw (the ground
-/// contact point is the paw bone's joint).
-struct Leg {
-    upper: &'static str,
-    lower: &'static str,
-    ankle: &'static str,
-    paw: &'static str,
-    scapula: Option<&'static str>,
-}
-
-const LEGS: [Leg; 4] = [
-    Leg {
-        upper: "femur_l",
-        lower: "tibia_l",
-        ankle: "tarsus_l",
-        paw: "hind_paw_l",
-        scapula: None,
-    },
-    Leg {
-        upper: "humerus_l",
-        lower: "radius_l",
-        ankle: "front_paw_l",
-        paw: "front_toes_l",
-        scapula: Some("scapula_l"),
-    },
-    Leg {
-        upper: "femur_r",
-        lower: "tibia_r",
-        ankle: "tarsus_r",
-        paw: "hind_paw_r",
-        scapula: None,
-    },
-    Leg {
-        upper: "humerus_r",
-        lower: "radius_r",
-        ankle: "front_paw_r",
-        paw: "front_toes_r",
-        scapula: Some("scapula_r"),
-    },
-];
-
 /// The bones between the pelvis and the shoulders that flex and bend.
 const SPINE: [&str; 6] = [
     "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
@@ -247,7 +203,7 @@ impl GaitTuning {
     /// Each leg's touch-down in the stride for gait weights `weights` at `speed`.
     fn footfalls(&self, weights: &[f32; 4], speed: f32) -> [f32; 4] {
         let span = (self.rotary_from_mps - self.half_bound_until_mps).max(1e-3);
-        let rotary = smoothstep((speed - self.half_bound_until_mps) / span);
+        let rotary = smoothstep(0.0, 1.0, (speed - self.half_bound_until_mps) / span);
         std::array::from_fn(|i| {
             let gallop = HALF_BOUND_FEET[i].lerp(ROTARY_FEET[i], rotary);
             weights[WALK] * WALK_FEET[i]
@@ -318,7 +274,7 @@ impl Default for GaitState {
 }
 
 /// What the gait reads from the body this frame.
-struct Frame {
+pub(super) struct Frame {
     dt: f32,
     /// The `Cat` root's world transform (yaw only).
     root: Transform,
@@ -327,15 +283,50 @@ struct Frame {
     crouch: f32,
 }
 
+impl Frame {
+    pub(super) fn new(time: &Time, root: &Transform, movement: &Movement) -> Self {
+        Self {
+            dt: time.delta_secs(),
+            root: *root,
+            velocity: movement.velocity,
+            state: movement.state,
+            crouch: movement.crouch,
+        }
+    }
+}
+
+/// The ground height under a world (x, z), cast down from above `root`, ignoring the cat itself.
+pub(super) fn ground_probe(
+    spatial: &SpatialQuery,
+    cat: Entity,
+    root: &Transform,
+    tuning: &GaitTuning,
+) -> impl Fn(Vec2) -> Option<f32> {
+    let filter = SpatialQueryFilter::from_excluded_entities([cat]);
+    let top = root.translation.y + PROBE_ABOVE_M;
+    let reach = PROBE_ABOVE_M + tuning.ride_height_m + PROBE_RANGE_M;
+    move |xz: Vec2| {
+        spatial
+            .cast_ray(
+                Vec3::new(xz.x, top, xz.y),
+                Dir3::NEG_Y,
+                reach,
+                true,
+                &filter,
+            )
+            .map(|hit| top - hit.distance)
+    }
+}
+
 impl GaitState {
-    /// Advances the stride by one frame and returns the local transforms of the bones it poses.
-    /// `ground` gives the ground height under a world (x, z), if any.
-    fn advance(
+    /// Advances the stride by one frame and returns the locomotion pose for the solve. `ground` gives the
+    /// ground height under a world (x, z), if any.
+    pub(super) fn advance(
         &mut self,
         t: &GaitTuning,
         frame: &Frame,
         ground: impl Fn(Vec2) -> Option<f32>,
-    ) -> HashMap<&'static str, Transform> {
+    ) -> Locomotion {
         let dt = frame.dt.max(0.0);
         let root = frame.root;
         let velocity = frame.velocity.with_y(0.0);
@@ -418,19 +409,17 @@ impl GaitState {
         let bend_max = t.bend_max_deg.to_radians();
         let bend = (turn * t.bend_deg_per_radps.to_radians()).clamp(-bend_max, bend_max);
 
-        let mut locals: HashMap<&'static str, Transform> = HashMap::new();
-        let pelvis_rest = rest_local("pelvis");
-        let height =
-            pelvis_rest.translation.y * 1.0.lerp(t.prowl_height_ratio, crouch) + bob - drop;
-        // Lean about the ground point, so the body shifts into the turn over the planted paws.
-        let lean_q = Quat::from_rotation_z(lean);
-        let pelvis = Transform {
-            translation: Vec3::new(0.0, ground_y - root.translation.y, 0.0)
-                + lean_q * Vec3::new(0.0, height, pelvis_rest.translation.z),
-            rotation: lean_q * Quat::from_rotation_x(flex / 2.0) * pelvis_rest.rotation,
-            ..pelvis_rest
+        let body = Body {
+            ground: ground_y - root.translation.y,
+            height: rest_local("pelvis").translation.y * 1.0.lerp(t.prowl_height_ratio, crouch)
+                + bob
+                - drop,
+            lean,
+            pitch: flex / 2.0,
         };
-        locals.insert("pelvis", pelvis);
+        // The pelvis is the solve's; it is here to keep the head level over it.
+        let mut locals: HashMap<&'static str, Transform> = HashMap::new();
+        locals.insert("pelvis", pelvis(&body));
         let per_joint = SPINE.len() as f32;
         for name in SPINE {
             let rest = rest_local(name);
@@ -460,7 +449,7 @@ impl GaitState {
             .try_normalize()
             .unwrap_or_else(|| root.forward().as_vec3());
         let half_stance = duty * stride / 2.0;
-        let mut paws = [(Vec3::ZERO, 0.0); 4];
+        let mut paws = [(Vec3::ZERO, 0.0, false); 4];
         for (i, leg) in LEGS.iter().enumerate() {
             let rest = self.rest[leg.paw].translation;
             let under_hip = root.transform_point(rest.with_y(0.0));
@@ -497,20 +486,24 @@ impl GaitState {
                 let land = neutral + velocity * to_touchdown + heading * half_stance;
                 let land = land.with_y(near_ground(land.xz()).map_or(neutral.y, |y| y + rest.y));
                 let arc = (PI * s).sin();
-                foot.at = foot.liftoff.lerp(land, smoothstep(s)) + Vec3::Y * lift * arc;
+                foot.at = foot.liftoff.lerp(land, smoothstep(0.0, 1.0, s)) + Vec3::Y * lift * arc;
                 curl = t.paw_curl_deg.to_radians() * arc;
             }
-            paws[i] = (neutral.lerp(foot.at, moving), curl * moving);
+            paws[i] = (
+                neutral.lerp(foot.at, moving),
+                curl * moving,
+                foot.planted.is_some(),
+            );
         }
 
-        // Legs: shoulder blade swing, two-bone IK to the hock or wrist, then the last segment to the paw.
+        // Legs: shoulder blade swing, and how far the hock or wrist tilts to reach the paw.
         let to_root = |world: Vec3| root.rotation.inverse() * (world - root.translation);
         let reach = half_stance.max(0.05);
-        for (leg, (paw_world, curl)) in LEGS.iter().zip(paws) {
-            let paw = to_root(paw_world);
-            let rest_paw = self.rest[leg.paw];
+        let mut targets = [Paw::default(); 4];
+        for ((leg, (paw_world, curl, planted)), target) in LEGS.iter().zip(paws).zip(&mut targets) {
+            let at = to_root(paw_world);
             // How far behind (positive) or ahead of its hip or shoulder the paw is, -1 to 1.
-            let behind = ((paw.z - rest_paw.translation.z) / reach).clamp(-1.0, 1.0);
+            let behind = ((at.z - self.rest[leg.paw].translation.z) / reach).clamp(-1.0, 1.0);
             if let Some(scapula) = leg.scapula {
                 let mut blade = rest_local(scapula);
                 blade.translation.y += t.prowl_scapula_rise_m * crouch;
@@ -521,133 +514,30 @@ impl GaitState {
                 blade.rotation *= Quat::from_rotation_x(swing);
                 locals.insert(scapula, blade);
             }
-            let tilt = Quat::from_rotation_x(-(curl + behind * t.stance_tilt_deg.to_radians()));
-            let ankle_target =
-                paw + tilt * (self.rest[leg.ankle].translation - rest_paw.translation);
-
-            let parent = root_of(&locals, bone_def(leg.upper).and_then(|b| b.parent).unwrap());
-            let upper = rest_local(leg.upper);
-            let lower = rest_local(leg.lower);
-            let ankle = rest_local(leg.ankle);
-            let hip = parent.transform_point(upper.translation);
-            let (r_upper, r_lower) = two_bone(
-                hip,
-                parent.rotation * upper.rotation,
-                lower.translation,
-                lower.rotation,
-                ankle.translation,
-                ankle_target,
-            );
-            locals.insert(
-                leg.upper,
-                upper.with_rotation(parent.rotation.inverse() * r_upper),
-            );
-            locals.insert(leg.lower, lower.with_rotation(r_upper.inverse() * r_lower));
-            let ankle_at = hip + r_upper * lower.translation + r_lower * ankle.translation;
-            let r_ankle_rest = r_lower * ankle.rotation;
-            let paw_local = rest_local(leg.paw);
-            let r_ankle = arc(r_ankle_rest * paw_local.translation, paw - ankle_at) * r_ankle_rest;
-            locals.insert(leg.ankle, ankle.with_rotation(r_lower.inverse() * r_ankle));
-            // The paw stays flat, curling under in the swing.
-            let r_paw = Quat::from_rotation_x(-curl) * rest_paw.rotation;
-            locals.insert(leg.paw, paw_local.with_rotation(r_ankle.inverse() * r_paw));
+            *target = Paw {
+                at,
+                tilt: curl + behind * t.stance_tilt_deg.to_radians(),
+                curl,
+                planted,
+            };
         }
-        locals
+        locals.remove("pelvis");
+        let base = SourcePose {
+            rotations: locals.iter().map(|(n, l)| (*n, l.rotation)).collect(),
+            translations: locals.iter().map(|(n, l)| (*n, l.translation)).collect(),
+            weight: 1.0,
+        };
+        Locomotion {
+            base,
+            body,
+            paws: targets,
+        }
     }
-}
-
-/// Root-space rotations of a two-bone chain (upper bone at `hip`, root-space rotation `r_upper`;
-/// lower bone at `lower_offset` in it with local rotation `lower_rotation`; end at `end_offset` in the
-/// lower bone) that put the end on `target`, or as near as the bones reach. The middle joint bends
-/// the way it does in the rest pose.
-fn two_bone(
-    hip: Vec3,
-    r_upper: Quat,
-    lower_offset: Vec3,
-    lower_rotation: Quat,
-    end_offset: Vec3,
-    target: Vec3,
-) -> (Quat, Quat) {
-    let (l1, l2) = (lower_offset.length(), end_offset.length());
-    let knee0 = hip + r_upper * lower_offset;
-    let end0 = knee0 + r_upper * lower_rotation * end_offset;
-    let to = target - hip;
-    let dir = to
-        .try_normalize()
-        .or((end0 - hip).try_normalize())
-        .unwrap_or(Vec3::NEG_Y);
-    let d = to.length().clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4);
-    let bend = knee0 - hip;
-    // The way the knee sticks out from the hip-to-end line as posed, kept square to the new line.
-    let line = (end0 - hip).try_normalize().unwrap_or(dir);
-    let pole = bend - line * line.dot(bend);
-    let pole = (pole - dir * dir.dot(pole))
-        .try_normalize()
-        .unwrap_or_else(|| dir.any_orthonormal_vector());
-    let cos = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
-    let knee = hip + l1 * (cos * dir + (1.0 - cos * cos).sqrt() * pole);
-    let r_upper = arc(bend, knee - hip) * r_upper;
-    let r_lower = r_upper * lower_rotation;
-    let r_lower = arc(r_lower * end_offset, hip + dir * d - knee) * r_lower;
-    (r_upper, r_lower)
-}
-
-/// The shortest rotation taking direction `from` to `to`.
-fn arc(from: Vec3, to: Vec3) -> Quat {
-    match (from.try_normalize(), to.try_normalize()) {
-        (Some(from), Some(to)) => Quat::from_rotation_arc(from, to),
-        _ => Quat::IDENTITY,
-    }
-}
-
-fn rest_local(name: &str) -> Transform {
-    bone_def(name)
-        .unwrap_or_else(|| panic!("no bone {name}"))
-        .rest_transform()
-}
-
-/// Bone `name` in the root's space, from `locals` where given and the rest pose elsewhere.
-fn root_of(locals: &HashMap<&'static str, Transform>, name: &str) -> Transform {
-    let def = bone_def(name).unwrap_or_else(|| panic!("no bone {name}"));
-    let local = locals
-        .get(name)
-        .copied()
-        .unwrap_or_else(|| def.rest_transform());
-    match def.parent {
-        Some(parent) => root_of(locals, parent).mul_transform(local),
-        None => local,
-    }
-}
-
-fn smoothstep(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
-fn step_toward(from: f32, to: f32, step: f32) -> f32 {
-    from + (to - from).clamp(-step, step)
-}
-
-/// Fraction of the way to close in `dt` for exponential smoothing with time constant `tau`.
-fn ease(dt: f32, tau: f32) -> f32 {
-    if tau <= 0.0 {
-        1.0
-    } else {
-        1.0 - (-dt / tau).exp()
-    }
-}
-
-/// `to - from`, wrapped into [-π, π].
-fn angle_diff(from: f32, to: f32) -> f32 {
-    (to - from + PI).rem_euclid(TAU) - PI
 }
 
 /// Where the gait scenes run: an empty strip of ground along +X at this z.
 const LANE_Z: f32 = -40.0;
 const LANE_START_X: f32 = -45.0;
-/// The side-on camera, relative to the point on the lane level with the cat.
-const LANE_CAMERA: Vec3 = Vec3::new(0.0, 0.12, 1.2);
-const LANE_FOCUS_Y: f32 = 0.13;
 
 /// A gait scene: the input, the speed the cat settles at under the default `RunTuning`, and when it
 /// has settled.
@@ -706,14 +596,10 @@ pub struct GaitPosePlugin;
 impl Plugin for GaitPosePlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<GaitTuning>(app, "gait");
-        app.add_observer(add_gait_state)
-            .add_systems(PostUpdate, pose_gait.in_set(PoseSet::Gait));
-        if capture::requested() {
-            app.add_systems(PostUpdate, follow_in_lane.in_set(PoseSet::Gait));
-        }
+        app.add_observer(add_gait_state);
         let tuning = app.world().resource::<GaitTuning>().clone();
         for scene in gait_scenes() {
-            // Facing +X, so the side-on camera (looking -Z) sees the cat run left to right.
+            // Facing +X, along the lane.
             app.add_capture_scene(
                 CaptureScene::new(scene.name, stride_snaps(&tuning, &scene))
                     .starting_at(Vec3::new(LANE_START_X, 0.3, LANE_Z), -FRAC_PI_2)
@@ -727,74 +613,10 @@ fn add_gait_state(add: On<Add<CatBones>>, mut commands: Commands) {
     commands.entity(add.entity).insert(GaitState::default());
 }
 
-fn pose_gait(
-    time: Res<Time>,
-    tuning: Res<GaitTuning>,
-    spatial: SpatialQuery,
-    mut cats: Query<(Entity, &Transform, &Movement, &CatBones, &mut GaitState), With<Cat>>,
-    mut bones: Query<&mut Transform, (With<Bone>, Without<Cat>)>,
-) {
-    for (cat, root, movement, cat_bones, mut gait) in &mut cats {
-        let filter = SpatialQueryFilter::from_excluded_entities([cat]);
-        let top = root.translation.y + PROBE_ABOVE_M;
-        let reach = PROBE_ABOVE_M + tuning.ride_height_m + PROBE_RANGE_M;
-        let ground = |xz: Vec2| {
-            spatial
-                .cast_ray(
-                    Vec3::new(xz.x, top, xz.y),
-                    Dir3::NEG_Y,
-                    reach,
-                    true,
-                    &filter,
-                )
-                .map(|hit| top - hit.distance)
-        };
-        let frame = Frame {
-            dt: time.delta_secs(),
-            root: *root,
-            velocity: movement.velocity,
-            state: movement.state,
-            crouch: movement.crouch,
-        };
-        for (name, local) in gait.advance(&tuning, &frame, ground) {
-            if let Some(mut bone) = cat_bones.get(name).and_then(|e| bones.get_mut(e).ok()) {
-                *bone = local;
-            }
-        }
-    }
-}
-
-/// In `--scene` runs, holds the camera side-on to the cat while it is in the gait lane, and puts it
-/// back when the cat leaves.
-fn follow_in_lane(
-    mut saved: Local<Option<Transform>>,
-    cats: Query<&Transform, With<Cat>>,
-    mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Cat>)>,
-) {
-    let in_lane = cats
-        .iter()
-        .map(|t| t.translation)
-        .find(|p| (p.z - LANE_Z).abs() < 2.0);
-    let Some(mut camera) = cameras.iter_mut().next() else {
-        return;
-    };
-    match in_lane {
-        Some(cat) => {
-            saved.get_or_insert(*camera);
-            let focus = Vec3::new(cat.x, LANE_FOCUS_Y, LANE_Z);
-            *camera = Transform::from_translation(focus + LANE_CAMERA).looking_at(focus, Vec3::Y);
-        }
-        None => {
-            if let Some(back) = saved.take() {
-                *camera = back;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pose::solve::solve;
 
     const DT: f32 = 1.0 / 60.0;
 
@@ -853,46 +675,6 @@ mod tests {
         assert_eq!(t.stride_frequency(0.0, 0.0), 0.0);
     }
 
-    #[test]
-    fn two_bone_reaches_and_keeps_the_knee_forward() {
-        let rest = rest_root_space();
-        let hip = rest["femur_l"].translation;
-        let lower = rest_local("tibia_l");
-        let ankle = rest_local("tarsus_l");
-        for target in [
-            hip + Vec3::new(0.0, -0.12, 0.0),
-            hip + Vec3::new(0.0, -0.1, -0.08),
-            hip + Vec3::new(0.0, -0.1, 0.08),
-        ] {
-            let (ru, rl) = two_bone(
-                hip,
-                Quat::IDENTITY,
-                lower.translation,
-                lower.rotation,
-                ankle.translation,
-                target,
-            );
-            let knee = hip + ru * lower.translation;
-            let end = knee + rl * ankle.translation;
-            assert!(end.distance(target) < 1e-4, "{end} for {target}");
-            // The knee bends forward (-Z) of the hip-to-hock line.
-            let mid = (hip + end) / 2.0;
-            assert!(knee.z < mid.z, "knee {knee} behind {mid}");
-        }
-        // Out of reach: the leg points straight at the target.
-        let far = hip + Vec3::new(0.0, -1.0, 0.0);
-        let (ru, rl) = two_bone(
-            hip,
-            Quat::IDENTITY,
-            lower.translation,
-            lower.rotation,
-            ankle.translation,
-            far,
-        );
-        let end = hip + ru * lower.translation + rl * ankle.translation;
-        assert!((end - hip).normalize().dot(Vec3::NEG_Y) > 0.999);
-    }
-
     /// Runs a cat across flat ground along -Z at `speed` for `secs`, calling `check` with the stride
     /// state and the paws' world positions every frame.
     fn stride(
@@ -924,7 +706,7 @@ mod tests {
                 state,
                 crouch,
             };
-            let locals = gait.advance(t, &frame, |_| Some(0.0));
+            let locals = solve(&gait.advance(t, &frame, |_| Some(0.0)), &[]);
             let paws = std::array::from_fn(|i| {
                 root.mul_transform(root_of(&locals, LEGS[i].paw))
                     .translation
@@ -1031,7 +813,7 @@ mod tests {
                 state: MoveState::Trot,
                 crouch: 0.0,
             };
-            pelvis = gait.advance(&t, &frame, |_| Some(0.0))["pelvis"];
+            pelvis = solve(&gait.advance(&t, &frame, |_| Some(0.0)), &[])["pelvis"];
         }
         // Left is -X: the body shifts and rolls that way, by about atan(v·ω/g) = 22°.
         assert!(pelvis.translation.x < -0.05, "{}", pelvis.translation);

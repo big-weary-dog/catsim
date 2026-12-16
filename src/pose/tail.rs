@@ -1,4 +1,4 @@
-//! Tail pose, in `PoseSet::Tail`: the tail as a counterbalance. Each of the eight tail segments is a
+//! Tail pose, a source the solve lays over the gait (`solve.rs`): the tail as a counterbalance. Each of the eight tail segments is a
 //! damped spring on its own yaw and pitch, so the chain lags body motion and the tip trails most.
 //!
 //! The body drives it three ways: its acceleration (the tail lags behind it), its turn rate and roll
@@ -14,7 +14,8 @@ use crate::cat::Cat;
 use crate::movement::Movement;
 use crate::tuning::register_tuning;
 
-use super::PoseSet;
+use super::math::{angle_diff, ease, smoothstep};
+use super::solve::SourcePose;
 
 const TAIL_BONES: [&str; 8] = [
     "tail_1", "tail_2", "tail_3", "tail_4", "tail_5", "tail_6", "tail_7", "tail_8",
@@ -91,7 +92,7 @@ impl Default for TailTuning {
 
 /// The spring chain's state, on the cat root.
 #[derive(Component, Debug, Clone, Default)]
-struct TailState {
+pub(super) struct TailState {
     yaw: [f32; 8],
     yaw_vel: [f32; 8],
     pitch: [f32; 8],
@@ -128,7 +129,6 @@ impl Plugin for TailPosePlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<TailTuning>(app, "tail");
         app.add_observer(add_tail_state)
-            .add_systems(PostUpdate, pose_tail.in_set(PoseSet::Tail))
             .add_capture_scene(turn_scene())
             .add_capture_scene(prowl_scene());
     }
@@ -138,21 +138,16 @@ fn add_tail_state(add: On<Add<Cat>>, mut commands: Commands) {
     commands.entity(add.entity).insert(TailState::default());
 }
 
-fn wrap(angle: f32) -> f32 {
-    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
-}
-
-fn pose_tail(
-    time: Res<Time>,
-    tuning: Res<TailTuning>,
-    mut cats: Query<(&Transform, &Movement, &mut TailState), With<Cat>>,
-    mut bones: Query<(&Name, &mut Transform), Without<Cat>>,
-) {
+/// Steps the chain by the frame and returns the tail's pose: every tail segment, at full weight.
+pub(super) fn pose(
+    state: &mut TailState,
+    tuning: &TailTuning,
+    time: &Time,
+    root: &Transform,
+    movement: &Movement,
+) -> SourcePose {
     let dt = time.delta_secs();
-    if dt <= 0.0 {
-        return;
-    }
-    for (root, movement, mut state) in &mut cats {
+    if dt > 0.0 {
         let forward = root.rotation * Vec3::NEG_Z;
         let now = Signals {
             velocity: root.rotation.inverse() * movement.velocity,
@@ -165,16 +160,16 @@ fn pose_tail(
                 Drive::default()
             }
             Some(prev) => {
-                let a = 1.0 - (-dt / tuning.signal_smoothing_s.max(1e-3)).exp();
+                let a = ease(dt, tuning.signal_smoothing_s.max(1e-3));
                 let old = *prev;
                 prev.velocity = old.velocity.lerp(now.velocity, a);
-                prev.yaw = old.yaw + wrap(now.yaw - old.yaw) * a;
+                prev.yaw = old.yaw + angle_diff(old.yaw, now.yaw) * a;
                 prev.lean = old.lean + (now.lean - old.lean) * a;
                 Drive {
                     // Velocity is in the body frame, so a turning body makes it rotate; the lag we want is
                     // of the tail against the body, which the frame change already shows.
                     accel: (prev.velocity - old.velocity) / dt,
-                    turn_rate: wrap(prev.yaw - old.yaw) / dt,
+                    turn_rate: angle_diff(old.yaw, prev.yaw) / dt,
                     lean: prev.lean,
                     speed: movement.ground_speed,
                     crouch: movement.crouch,
@@ -182,14 +177,20 @@ fn pose_tail(
                 }
             }
         };
-        step_chain(&mut state, &tuning, &drive, dt);
-        // The cat is one skeleton, so the bones are found by name.
-        for (name, mut transform) in &mut bones {
-            if let Some(i) = TAIL_BONES.iter().position(|b| *b == name.as_str()) {
-                transform.rotation = Quat::from_rotation_y(state.yaw[i])
+        step_chain(state, tuning, &drive, dt);
+    }
+    SourcePose {
+        rotations: TAIL_BONES
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let rotation = Quat::from_rotation_y(state.yaw[i])
                     * Quat::from_rotation_x(rest_pitch(i) + state.pitch[i]);
-            }
-        }
+                (*name, rotation)
+            })
+            .collect(),
+        translations: Default::default(),
+        weight: 1.0,
     }
 }
 
@@ -208,8 +209,7 @@ fn targets(i: usize, tuning: &TailTuning, drive: &Drive) -> (f32, f32) {
         * (1.0 - (drive.speed / tuning.lift_full_speed_mps.max(0.1)).clamp(0.0, 1.0));
     let yaw = swing / n + sway;
 
-    let lift = (drive.speed / tuning.lift_full_speed_mps.max(0.1)).clamp(0.0, 1.0);
-    let lift = lift * lift * (3.0 - 2.0 * lift);
+    let lift = smoothstep(0.0, tuning.lift_full_speed_mps.max(0.1), drive.speed);
     let crouch = drive.crouch.clamp(0.0, 1.0);
     let pitch = if i == 0 {
         crouch * tuning.prowl_base_deg - lift * tuning.lift_base_deg

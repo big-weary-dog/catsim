@@ -29,6 +29,7 @@ use crate::movement::{Landing, MoveSet, MoveState, Movement};
 use crate::tuning::register_tuning;
 
 use super::PoseSet;
+use super::math::{BODY_PIVOT, smoothstep};
 
 /// The bones this layer poses, parents before children.
 const POSED_BONES: [&str; 26] = [
@@ -64,8 +65,6 @@ const SPINE_BONES: [&str; 6] = [
     "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
 ];
 const NECK_BONES: [&str; 2] = ["neck_1", "neck_2"];
-/// Where the body somersaults about, from the pelvis joint: about the middle of the trunk.
-const BODY_PIVOT: Vec3 = Vec3::new(0.0, 0.0, -0.18);
 /// Where the righting drop starts: 3 m over the 1 m tower's landing pad in row F.
 const RIGHTING_DROP_START: Vec3 = Vec3::new(-9.0, 3.0, 39.5);
 
@@ -339,11 +338,6 @@ fn add_landing_pose(add: On<Add<Cat>>, mut commands: Commands) {
     commands
         .entity(add.entity)
         .insert((Righting::default(), LandingPoseState::default()));
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// The world axis that turns a body at `rotation` most directly towards upright: horizontal, and along
