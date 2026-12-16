@@ -304,12 +304,12 @@ struct Harness {
 
 /// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
 pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
-    run_on(scene, Controller::new(gains, 0.0), record)
+    run_on(scene, Controller::new(gains, 0.0), DROP_M, record)
 }
 
-/// Runs `scene` with `controller` (its standing height set from the spawn); with `record`, keeps a record
-/// of every physics step.
-pub fn run_on(scene: &Scene, mut controller: Controller, record: bool) -> Run {
+/// Runs `scene` with `controller` (its standing height set from the spawn), the lowest paw spawned `drop_m`
+/// above the ground; with `record`, keeps a record of every physics step.
+pub fn run_on(scene: &Scene, mut controller: Controller, drop_m: f32, record: bool) -> Run {
     let gains = controller.gains;
     let mut app = App::new();
     app.add_plugins((
@@ -332,7 +332,7 @@ pub fn run_on(scene: &Scene, mut controller: Controller, record: bool) -> Run {
     app.finish();
     app.cleanup();
 
-    let standing = spawn(app.world_mut(), scene.yaw);
+    let standing = spawn(app.world_mut(), scene.yaw, drop_m);
     let (bodies, joints, paws, ground) = standing.1;
     controller.standing_height = standing.0;
     let telemetry = record.then(|| {
@@ -391,13 +391,14 @@ pub fn run_on(scene: &Scene, mut controller: Controller, record: bool) -> Run {
     }
 }
 
-/// Spawns the ground and the cat facing `yaw`, its lowest paw `DROP_M` above the ground. Returns the
+/// Spawns the ground and the cat facing `yaw`, its lowest paw `drop_m` above the ground. Returns the
 /// standing height of the centre of mass over the paws, and the segment, hinge, paw-collider and ground
 /// entities.
 #[allow(clippy::type_complexity)]
 fn spawn(
     world: &mut World,
     yaw: f32,
+    drop_m: f32,
 ) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity; 4], Entity)) {
     let body = &*BODY;
     let (length, centre) = (GROUND_X.1 - GROUND_X.0, (GROUND_X.0 + GROUND_X.1) / 2.0);
@@ -431,7 +432,7 @@ fn spawn(
         .collect();
     let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     let mean_lowest = bottoms.iter().sum::<f32>() / bottoms.len() as f32;
-    let lift = Vec3::Y * (DROP_M - lowest);
+    let lift = Vec3::Y * (drop_m - lowest);
     let standing_height = body.com().y - mean_lowest;
 
     let cat = CollisionLayers::new(Layer::Cat, Layer::Ground);

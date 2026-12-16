@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use super::control::{ALPHA_STAND, Controller, LOAD_TAU_S, LegState};
 use super::spinal::Weights;
 use super::spinal::chacha::Stream;
-use super::{COURSE_YAW, PHYSICS_HZ, Perturbation, Run, Scene, gains, run_on, scene};
+use super::{COURSE_YAW, DROP_M, PHYSICS_HZ, Perturbation, Run, Scene, gains, run_on, scene};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
 
@@ -77,6 +77,8 @@ struct Cell {
     speed: f32,
     seed: u64,
     seconds: f32,
+    /// The lowest paw's spawn height, m.
+    drop_m: f32,
 }
 
 /// One leg's events in the kept window.
@@ -97,6 +99,9 @@ struct Leg {
 struct Outcome {
     fell: Option<f32>,
     legs: [Leg; 4],
+    /// The fore paws' contact switches (load zero <-> nonzero), both summed: before 1 s (the drop and
+    /// settling) and from 1 s on.
+    chatter: [usize; 2],
 }
 
 impl Outcome {
@@ -167,7 +172,7 @@ fn run_cell(c: &Cell) -> Run {
     );
     ctl.fixed_alpha = Some(c.alpha);
     let _slot = Slot::take();
-    run_on(&cell_scene(c), ctl, true)
+    run_on(&cell_scene(c), ctl, c.drop_m, true)
 }
 
 /// The leg events of `run` from `from` s on.
@@ -181,8 +186,14 @@ fn outcome(run: &Run, from: f32) -> Outcome {
     let mut last_td = [None::<f32>; 4];
     let mut stance_steps = [0usize; 4];
     let mut kept = 0usize;
+    let mut chatter = [0usize; 2];
     for w in run.trace.windows(2) {
         let (p, tr) = (&w[0], &w[1]);
+        for l in 0..2 {
+            if (p.load[l] > 0.0) != (tr.load[l] > 0.0) {
+                chatter[usize::from(tr.t >= 1.0)] += 1;
+            }
+        }
         for l in 0..4 {
             filtered[l] += a * (tr.load[l] - filtered[l]);
         }
@@ -224,6 +235,7 @@ fn outcome(run: &Run, from: f32) -> Outcome {
     Outcome {
         fell: run.fell_at,
         legs,
+        chatter,
     }
 }
 
@@ -298,6 +310,7 @@ fn calibration_report() {
     let stage = std::env::var("CAL_STAGE").unwrap_or_else(|_| "b".into());
     let r = match stage.as_str() {
         "b" => stage_b(),
+        "b1" => stage_b1(),
         "b5" => stage_b5(env_f64("CAL_WL"), env_f64("CAL_WH")),
         "c" => stage_c(env_f64("CAL_WL"), env_f64("CAL_WH"), env_f64("CAL_CAP")),
         "sigma" => sigma_n(),
@@ -370,9 +383,26 @@ fn sigma_n() -> String {
 /// (BW) and flexor output f(V_F) every 10 ms to the fall, with the centre of mass's height and the trunk
 /// halves' tilt.
 fn fall_trace() -> String {
-    let run = {
-        let _slot = Slot::take();
-        super::run(&scene("p-stand"), gains(), true)
+    // `$CAL_WL` (w_H 0) and `$CAL_DROP` swap the weights and the spawn height (seed 1, no kick).
+    let run = match (std::env::var("CAL_WL"), std::env::var("CAL_DROP")) {
+        (Ok(w), Ok(d)) => {
+            let ctl = Controller::with_network(
+                gains(),
+                0.0,
+                Weights {
+                    w_l: w.parse().expect("a number"),
+                    w_h: 0.0,
+                },
+                1.0,
+                1,
+            );
+            let _slot = Slot::take();
+            run_on(&scene("p-stand"), ctl, d.parse().expect("a number"), true)
+        }
+        _ => {
+            let _slot = Slot::take();
+            super::run(&scene("p-stand"), gains(), true)
+        }
     };
     let dt = 1.0 / PHYSICS_HZ as f32;
     let a = dt / (LOAD_TAU_S + dt);
@@ -392,7 +422,7 @@ fn fall_trace() -> String {
             break;
         }
         for l in 0..4 {
-            if tr.state[l] != last[l] && tr.t < 0.35 {
+            if tr.state[l] != last[l] && tr.t < end.min(3.0) {
                 let total: f32 = tr.load.iter().sum();
                 let _ = writeln!(
                     changes,
@@ -431,17 +461,61 @@ fn fall_trace() -> String {
     r
 }
 
-/// B1–B4 over the grid.
-fn stage_b() -> String {
-    let alpha_w = alpha_walk();
-    let behind = CatReference::get().value("gaits.walk.paw_liftoff_behind_hip_m") as f32;
-    let mut r = String::new();
+/// B1(a) alone, then p-stand spawned in contact against the drop (a diagnostic, reported only), at the
+/// current weights and at the least w_L passing B1(a), with the fore paws' contact switches.
+fn stage_b1() -> String {
+    let mut r = format!(
+        "# B1(a) on the physics body, and the drop against standing\n\nShipped gains held fixed, V 0, 11 s, onsets counted 1–11 s; seeds {SEEDS:?} (network noise seed plus a t = 0 trunk velocity kick, horizontal size uniform on [0, {KICK_MPS}] m/s in a uniform direction, vertical uniform on ±{KICK_MPS} m/s, approximating §2.8 A's spawn draws). Spawned {DROP_M} m up (the scenes' drop).\n\n"
+    );
+    let pass = b1a(&mut r);
+    let winner = W_L.iter().zip(&pass).find(|(_, p)| **p).map(|(w, _)| *w);
+    let mut weights = vec![(0.5, 0.05)];
+    if let Some(w) = winner {
+        weights.push((w, 0.0));
+    }
+    let drops = [DROP_M, 0.0];
+    let cells: Vec<Cell> = weights
+        .iter()
+        .flat_map(|&(w_l, w_h)| {
+            drops.iter().flat_map(move |&drop_m| {
+                SEEDS.map(|seed| Cell {
+                    w_l,
+                    w_h,
+                    alpha: ALPHA_STAND,
+                    speed: 0.0,
+                    seed,
+                    seconds: 11.0,
+                    drop_m,
+                })
+            })
+        })
+        .collect();
+    let out = par_from(&cells, 1.0);
     let _ = writeln!(
         r,
-        "# Calibration B1–B4 on the physics body (amendment §2.8 B)\n\nShipped gains held fixed; alpha_w = {alpha_w} (the isolated network's floor is slower than 1.37 Hz); {SECONDS} s runs, the first {DISCARD_S} s discarded; seeds {SEEDS:?}: network noise seed plus a t = 0 velocity kick to both trunk halves (horizontal direction uniform, horizontal size uniform on [0, {KICK_MPS}] m/s, vertical uniform on ±{KICK_MPS} m/s; an approximation of §2.8 A's heave/pitch/roll spawn draws, which this harness cannot make). A run that falls before {SECONDS} s fails its cell.\n"
+        "\n## Drop against in contact (diagnostic), alpha {ALPHA_STAND}, per seed\n\nWinner of B1(a): {}. Fell: the time, s. Onsets: flexion onsets in 1–11 s. Fore chatter: LF + RF contact switches before 1 s / from 1 s on.\n\n| w_L | w_H | spawn | fell | onsets | fore chatter |\n|---|---|---|---|---|---|",
+        winner.map_or("none".into(), |w| w.to_string())
     );
+    for (n, c) in cells.iter().enumerate() {
+        let o = &out[n];
+        let _ = writeln!(
+            r,
+            "| {} | {} | {} m, seed {} | {} | {} | {} / {} |",
+            c.w_l,
+            c.w_h,
+            c.drop_m,
+            c.seed,
+            o.fell.map_or("no".into(), |t| format!("{t:.3}")),
+            o.onsets().count(),
+            o.chatter[0],
+            o.chatter[1]
+        );
+    }
+    r
+}
 
-    // B1(a): static hold.
+/// B1(a), the static hold over the w_L grid (w_H 0), into `r`; a pass per w_L.
+fn b1a(r: &mut String) -> Vec<bool> {
     let cells: Vec<Cell> = W_L
         .iter()
         .flat_map(|&w_l| {
@@ -453,6 +527,7 @@ fn stage_b() -> String {
                     speed: 0.0,
                     seed,
                     seconds: 11.0,
+                    drop_m: DROP_M,
                 })
             })
         })
@@ -473,9 +548,13 @@ fn stage_b() -> String {
             let os = &out[base..base + SEEDS.len()];
             let n: usize = os.iter().map(|o| o.onsets().count()).sum();
             let falls = os.iter().filter(|o| o.fell.is_some()).count();
+            let first = os
+                .iter()
+                .filter_map(|o| o.fell)
+                .fold(f32::INFINITY, f32::min);
             pass &= n == 0 && falls == 0;
             cells_txt.push(if falls > 0 {
-                format!("{n} ({falls} fell)")
+                format!("{n} ({falls} fell, first {first:.2} s)")
             } else {
                 n.to_string()
             });
@@ -488,6 +567,20 @@ fn stage_b() -> String {
             if pass { "pass" } else { "fail" }
         );
     }
+    b1a
+}
+
+/// B1–B4 over the grid.
+fn stage_b() -> String {
+    let alpha_w = alpha_walk();
+    let behind = CatReference::get().value("gaits.walk.paw_liftoff_behind_hip_m") as f32;
+    let mut r = String::new();
+    let _ = writeln!(
+        r,
+        "# Calibration B1–B4 on the physics body (amendment §2.8 B)\n\nShipped gains held fixed; alpha_w = {alpha_w} (the isolated network's floor is slower than 1.37 Hz); {SECONDS} s runs, the first {DISCARD_S} s discarded; seeds {SEEDS:?}: network noise seed plus a t = 0 velocity kick to both trunk halves (horizontal direction uniform, horizontal size uniform on [0, {KICK_MPS}] m/s, vertical uniform on ±{KICK_MPS} m/s; an approximation of §2.8 A's heave/pitch/roll spawn draws, which this harness cannot make). A run that falls before {SECONDS} s fails its cell.\n"
+    );
+
+    let b1a = b1a(&mut r);
 
     // B2 (and B1(b), B3) at alpha_w over the w_L × w_H grid.
     let cells: Vec<Cell> = W_L
@@ -502,6 +595,7 @@ fn stage_b() -> String {
                         speed,
                         seed,
                         seconds: SECONDS,
+                        drop_m: DROP_M,
                     })
                 })
             })
@@ -645,6 +739,7 @@ fn stage_b5(w_l: f64, w_h: f64) -> String {
                     speed,
                     seed,
                     seconds: SECONDS,
+                    drop_m: DROP_M,
                 })
             })
         })
@@ -716,6 +811,7 @@ fn stage_c(w_l: f64, w_h: f64, cap: f64) -> String {
                     speed,
                     seed,
                     seconds: SECONDS,
+                    drop_m: DROP_M,
                 })
             })
         })
@@ -797,6 +893,7 @@ fn stage_c(w_l: f64, w_h: f64, cap: f64) -> String {
                 speed: 0.6,
                 seed,
                 seconds: SECONDS,
+                drop_m: DROP_M,
             })
         })
         .collect();
