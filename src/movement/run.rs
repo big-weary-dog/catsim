@@ -22,7 +22,7 @@ use super::body::CatControl;
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
-use crate::input::CatInput;
+use crate::input::{CatInput, ViewYaw, stick_world};
 use crate::tuning::register_tuning;
 
 /// Stick deflection below this counts as no input.
@@ -312,7 +312,8 @@ pub struct RunPlugin;
 impl Plugin for RunPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<RunTuning>(app, "run");
-        app.add_observer(add_heading)
+        app.init_resource::<ViewYaw>()
+            .add_observer(add_heading)
             .add_systems(FixedUpdate, decide_gait.in_set(MoveSet::Decide))
             .add_systems(FixedUpdate, run.in_set(MoveSet::Act))
             // Side-on to the placeholder camera, the cat starts facing +X (screen right).
@@ -396,17 +397,6 @@ fn decide_gait(
     }
 }
 
-/// The camera's facing flattened onto the ground, as (forward, right).
-fn camera_basis(camera: Option<&GlobalTransform>) -> (Vec3, Vec3) {
-    let forward = camera
-        .map(|camera| camera.forward().as_vec3())
-        .unwrap_or(Vec3::NEG_Z);
-    let forward = Vec3::new(forward.x, 0.0, forward.z)
-        .try_normalize()
-        .unwrap_or(Vec3::NEG_Z);
-    (forward, forward.cross(Vec3::Y))
-}
-
 /// What `run` reads and drives on each cat.
 type RunningCat = (
     &'static mut Movement,
@@ -420,12 +410,12 @@ fn run(
     time: Res<Time>,
     input: Res<CatInput>,
     tuning: Res<RunTuning>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    view: Res<ViewYaw>,
     mut cats: Query<RunningCat, With<Cat>>,
 ) {
     let dt = time.delta_secs();
-    let (forward, right) = camera_basis(camera.iter().next());
-    let wanted = right * input.move_dir.x + forward * input.move_dir.y;
+    let stick = stick_world(&input, *view);
+    let wanted = Vec3::new(stick.x, 0.0, stick.y);
     let deflection = input.move_dir.length();
     let target = tuning.target_speed(deflection, input.prowl, input.sprint);
 

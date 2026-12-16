@@ -39,7 +39,7 @@ use super::run::RunTuning;
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
-use crate::input::CatInput;
+use crate::input::{CatInput, ViewYaw, stick_world};
 use crate::tuning::register_tuning;
 
 /// Stick deflection below this counts as no input.
@@ -348,7 +348,8 @@ pub struct JumpPlugin;
 impl Plugin for JumpPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<JumpTuning>(app, "jump");
-        app.add_observer(add_jump)
+        app.init_resource::<ViewYaw>()
+            .add_observer(add_jump)
             .configure_sets(
                 FixedUpdate,
                 (
@@ -428,22 +429,6 @@ fn remember_state(mut cats: Query<(&mut Jump, &Movement), With<Cat>>) {
     }
 }
 
-/// The stick as a horizontal world direction (x/z) scaled by its deflection, from the camera's facing.
-fn stick_world(input: &CatInput, camera: Option<&GlobalTransform>) -> Vec2 {
-    let forward = camera
-        .map(|camera| camera.forward().as_vec3().xz())
-        .and_then(Vec2::try_normalize)
-        .unwrap_or(Vec2::NEG_Y);
-    // Right of a ground direction (x, z) is (-z, x).
-    let right = Vec2::new(-forward.y, forward.x);
-    let wanted = right * input.move_dir.x + forward * input.move_dir.y;
-    if wanted.length() <= DEADZONE {
-        Vec2::ZERO
-    } else {
-        wanted
-    }
-}
-
 /// What `decide_jump` reads and writes on each cat.
 type DecidingCat = (
     Entity,
@@ -460,12 +445,12 @@ fn decide_jump(
     run: Res<RunTuning>,
     gravity: Res<Gravity>,
     spatial: SpatialQuery,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    view: Res<ViewYaw>,
     mut cats: Query<DecidingCat, With<Cat>>,
 ) {
     let dt = time.delta_secs();
     let g = gravity.0.length();
-    let stick = stick_world(&input, camera.iter().next());
+    let stick = stick_world(&input, *view);
     for (entity, mut jump, mut movement, transform) in &mut cats {
         let jump = &mut *jump;
         let pressed = input.jump && !jump.held;
@@ -574,12 +559,12 @@ fn fly(
     input: Res<CatInput>,
     tuning: Res<JumpTuning>,
     gravity: Res<Gravity>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    view: Res<ViewYaw>,
     mut cats: Query<FlyingCat, With<Cat>>,
 ) {
     let dt = time.delta_secs();
     let g = gravity.0.length();
-    let stick = stick_world(&input, camera.iter().next());
+    let stick = stick_world(&input, *view);
     for (mut jump, movement, mut controller, mut motor, velocity) in &mut cats {
         // Coyote time is ours: the walk basis reads airborne as soon as the paws leave its reach.
         TnuaBuiltinWalk::violate_coyote_time(&mut controller.basis_memory);

@@ -23,6 +23,27 @@ pub struct CatInput {
     pub jump_released: bool,
 }
 
+/// Which way the player is looking round the cat, radians; 0 looks along -Z, positive turns left. Only look
+/// input (and a cut, or a scene's fixed camera) changes it, never the camera's look-ahead or collision, so
+/// movement reads "forward" from it without the camera's own motion feeding back into the steering.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct ViewYaw(pub f32);
+
+/// The stick below this deflection is no stick.
+const STICK_DEADZONE: f32 = 0.05;
+
+/// The stick as a horizontal world direction (x, z) scaled by its deflection, with forward being `view_yaw`.
+pub fn stick_world(input: &CatInput, view_yaw: ViewYaw) -> Vec2 {
+    let forward = Vec2::new(-view_yaw.0.sin(), -view_yaw.0.cos());
+    // Right of a ground direction (x, z) is (-z, x).
+    let right = Vec2::new(-forward.y, forward.x);
+    if input.move_dir.length() <= STICK_DEADZONE {
+        Vec2::ZERO
+    } else {
+        right * input.move_dir.x + forward * input.move_dir.y
+    }
+}
+
 /// Where `CatInput`'s held fields come from. Shot mode sets `Scripted` so devices are ignored.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputSource {
@@ -45,6 +66,7 @@ impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CatInput>()
             .init_resource::<InputSource>()
+            .init_resource::<ViewYaw>()
             .configure_sets(
                 PreUpdate,
                 (InputSystems::Read, InputSystems::Edges)
@@ -64,6 +86,22 @@ fn update_jump_edges(mut input: ResMut<CatInput>, mut was_held: Local<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stick_follows_the_view() {
+        let mut input = CatInput::default();
+        assert_eq!(stick_world(&input, ViewYaw(0.0)), Vec2::ZERO);
+        input.move_dir = Vec2::Y;
+        assert!((stick_world(&input, ViewYaw(0.0)) - Vec2::NEG_Y).length() < 1e-6);
+        input.move_dir = Vec2::X;
+        assert!((stick_world(&input, ViewYaw(0.0)) - Vec2::X).length() < 1e-6);
+        // A quarter turn left: forward is -X, right is -Z.
+        let quarter = ViewYaw(std::f32::consts::FRAC_PI_2);
+        input.move_dir = Vec2::Y;
+        assert!((stick_world(&input, quarter) - Vec2::NEG_X).length() < 1e-6);
+        input.move_dir = Vec2::X;
+        assert!((stick_world(&input, quarter) - Vec2::NEG_Y).length() < 1e-6);
+    }
 
     #[test]
     fn jump_edges_last_one_frame() {

@@ -44,12 +44,9 @@ use super::run::{Heading, RunTuning};
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::{Cat, CatBones, bone_def};
-use crate::input::CatInput;
+use crate::input::{CatInput, ViewYaw, stick_world};
 use crate::pose::PoseSet;
 use crate::tuning::register_tuning;
-
-/// Stick deflection below this counts as no input.
-const DEADZONE: f32 = 0.05;
 /// Up-component of a hit normal below which (either way) the surface counts as a wall.
 const WALL_NORMAL_Y: f32 = 0.3;
 /// The down cast lands this far in from the wall's face, past the probe's radius, m.
@@ -420,7 +417,8 @@ pub struct ClimbPlugin;
 impl Plugin for ClimbPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<ClimbTuning>(app, "climb");
-        app.add_observer(add_climb)
+        app.init_resource::<ViewYaw>()
+            .add_observer(add_climb)
             .add_systems(
                 FixedUpdate,
                 // After the jump decides (before `MoveSet::Act`), so a move here takes its press over.
@@ -522,21 +520,6 @@ fn yaw_of(dir: Vec3) -> f32 {
 /// `to - from`, wrapped into [-π, π].
 fn angle_diff(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(std::f32::consts::TAU) - PI
-}
-
-/// The stick as a horizontal world direction scaled by its deflection, from the camera's facing.
-fn stick_world(input: &CatInput, camera: Option<&GlobalTransform>) -> Vec3 {
-    let forward = camera
-        .map(|camera| camera.forward().as_vec3())
-        .and_then(|f| Vec3::new(f.x, 0.0, f.z).try_normalize())
-        .unwrap_or(Vec3::NEG_Z);
-    let right = forward.cross(Vec3::Y);
-    let wanted = right * input.move_dir.x + forward * input.move_dir.y;
-    if wanted.length() <= DEADZONE {
-        Vec3::ZERO
-    } else {
-        wanted
-    }
 }
 
 /// Whether the stick is let go or points within `cone_deg` of `dir`.
@@ -672,7 +655,7 @@ fn climb(
     run: Res<RunTuning>,
     gravity: Res<Gravity>,
     spatial: SpatialQuery,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    view: Res<ViewYaw>,
     mut cats: Query<ClimbingCat, With<Cat>>,
 ) {
     let dt = time.delta_secs();
@@ -701,7 +684,10 @@ fn climb(
             gravity: gravity.0,
             stand: BODY_RADIUS_M + run.step_height_m,
             step: run.step_height_m,
-            stick: stick_world(&input, camera.iter().next()),
+            stick: {
+                let stick = stick_world(&input, *view);
+                Vec3::new(stick.x, 0.0, stick.y)
+            },
             input: &input,
             pressed,
             tuning: &tuning,
