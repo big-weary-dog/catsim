@@ -7,16 +7,15 @@
 //!   m·α + b, a persistent sodium current in the 8 rhythm-generator centres.
 //! - Noise (§2.7): an Ornstein–Uhlenbeck current per population, τ 10 ms, knots every model ms and linear
 //!   between them, each population its own ChaCha20 stream (`chacha`).
-//! - Legs are in `LEGS` order (LF, RF, LH, RH). Cat time is model time × κ (§2.3); callers step by
-//!   their cat step / κ.
+//! - Legs are in `LEGS` order (LF, RF, LH, RH). Cat time is model time × κ (§2.3), κ from the flexion
+//!   run. `Spinal` is the controller's view: 1 ms steps, afferents 20 ms late, the weights a parameter.
+//! - w_L and w_H are not calibrated here: physcat-wire sets them on the physics body.
 //!
-//! `slip` is step 1's trunk and spring-leg model (§2.8 A), built for the tests only.
+//! `slip` and `step1` are step 1's trunk and spring-leg experiment (§2.8 A–C), kept as the record of
+//! its report; that body cannot calibrate load gating (its springs go slack behind the hip).
 #![cfg_attr(
     not(test),
-    allow(
-        dead_code,
-        reason = "physcat-spinal step 2 drives the cat from the network"
-    )
+    allow(dead_code, reason = "physcat-wire drives the cat from the network")
 )]
 
 pub mod chacha;
@@ -25,6 +24,8 @@ mod slip;
 
 #[cfg(test)]
 mod g0a;
+#[cfg(test)]
+mod g0b;
 #[cfg(test)]
 mod step1;
 
@@ -492,6 +493,119 @@ pub fn isolated_cycle(alpha: f64) -> Cycle {
     c
 }
 
+/// The cat's hind ankle F phase at a 0.73 s cycle (Halbertsma 1983; §2.3), s.
+pub const CAT_F_S: f64 = 0.154;
+
+/// κ (§2.3): cat time over model time, from the isolated network's flexion at α 0.02.
+pub static KAPPA: LazyLock<f64> = LazyLock::new(|| CAT_F_S * 1000.0 / isolated_cycle(0.02).t_f);
+
+/// One row of §2.5's table: the isolated network's flexion and extension at `alpha`, κ-scaled, s.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub alpha: f64,
+    pub t_f: f64,
+    pub t_e: f64,
+}
+
+/// §2.5's T_F/T_E table: 64 α values evenly from 0.02 to 1.05 (ModelDB's protocol range).
+pub static TIMINGS: LazyLock<Vec<Timing>> = LazyLock::new(|| {
+    let alphas: Vec<f64> = (0..64).map(|i| 0.02 + 1.03 * i as f64 / 63.0).collect();
+    let kappa = *KAPPA;
+    let cycles: Vec<Cycle> = std::thread::scope(|s| {
+        let parts: Vec<_> = alphas
+            .chunks(16)
+            .map(|c| s.spawn(move || c.iter().map(|a| isolated_cycle(*a)).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|h| h.join().expect("a timing thread"))
+            .collect()
+    });
+    alphas
+        .iter()
+        .zip(cycles)
+        .map(|(&alpha, c)| Timing {
+            alpha,
+            t_f: c.t_f * kappa / 1000.0,
+            t_e: c.t_e() * kappa / 1000.0,
+        })
+        .collect()
+});
+
+/// The table's T_F and T_E at `alpha`, linear between rows, clamped at the ends, s.
+pub fn timing(alpha: f64) -> (f64, f64) {
+    let t = &*TIMINGS;
+    let i = t
+        .partition_point(|r| r.alpha <= alpha)
+        .clamp(1, t.len() - 1);
+    let (a, b) = (t[i - 1], t[i]);
+    let u = ((alpha - a.alpha) / (b.alpha - a.alpha)).clamp(0.0, 1.0);
+    (a.t_f + u * (b.t_f - a.t_f), a.t_e + u * (b.t_e - a.t_e))
+}
+
+/// The sensory weights of §2.4 (w_LE = w_L).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weights {
+    /// Paw load, nS per BW.
+    pub w_l: f64,
+    /// Hip extension, nS.
+    pub w_h: f64,
+}
+
+impl Weights {
+    /// **Uncalibrated placeholder** (rev 3's withdrawn values). physcat-wire sets w_L and w_H on the
+    /// physics body (§2.8 B); nothing may cite these.
+    pub const UNCALIBRATED: Self = Self {
+        w_l: 0.5,
+        w_h: 0.05,
+    };
+}
+
+/// The controller step, s, and the afferent delay (the design's 20 ms spinal delay), in steps.
+pub const STEP_S: f64 = 0.001;
+pub const DELAY_STEPS: usize = 20;
+
+/// The network as the controller runs it: one RK4 step of `STEP_S`/κ model ms per controller step, the
+/// afferents delayed by `DELAY_STEPS`.
+#[derive(Clone, Debug)]
+pub struct Spinal {
+    pub net: Network,
+    pub weights: Weights,
+    h: f64,
+    /// Paw load (BW) and hip signal (0–1) per leg, the last `DELAY_STEPS` + 1 steps, by step mod length.
+    signals: [([f64; 4], [f64; 4]); DELAY_STEPS + 1],
+    k: usize,
+}
+
+impl Spinal {
+    /// The model file's state with the model's noise, seeded per scene (§2.7).
+    pub fn new(weights: Weights, seed: u64) -> Self {
+        Self {
+            net: Network::with_noise(seed, NOISE_PA),
+            weights,
+            h: STEP_S * 1000.0 / *KAPPA,
+            signals: [([0.0; 4], [0.0; 4]); DELAY_STEPS + 1],
+            k: 0,
+        }
+    }
+
+    /// One controller step at drive `alpha`, with this step's filtered paw load n̂ (BW) and hip signal
+    /// (§2.4's clamp, 0–1) per leg; the network sees the ones from `DELAY_STEPS` ago.
+    pub fn step(&mut self, alpha: f64, load: [f64; 4], hip: [f64; 4]) {
+        let n = self.signals.len();
+        self.signals[self.k % n] = (load, hip);
+        self.k += 1;
+        let (load, hip) = self.signals[self.k % n];
+        let aff = Afferents::from_signals(self.weights.w_l, self.weights.w_h, load, hip);
+        self.net.step(self.h, alpha, &aff);
+    }
+
+    /// Cat time since the start, s.
+    pub fn time(&self) -> f64 {
+        self.k as f64 * STEP_S
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +635,46 @@ mod tests {
             out
         };
         assert_eq!(trace(), trace());
+    }
+
+    /// The cost gate: under 50 µs per controller step (the median of 5 batches of 1000).
+    #[test]
+    fn controller_step_costs_under_50_us() {
+        let mut sp = Spinal::new(Weights::UNCALIBRATED, 3);
+        let load = [0.29, 0.29, 0.21, 0.21];
+        for _ in 0..200 {
+            sp.step(0.05, load, [0.0; 4]);
+        }
+        let mut batches: Vec<f64> = (0..5)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                for _ in 0..1000 {
+                    sp.step(0.05, load, [0.3; 4]);
+                }
+                t0.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        batches.sort_by(f64::total_cmp);
+        let us = batches[2];
+        println!("controller step: median of 5 batches {us:.2} µs");
+        assert!(us < 50.0, "controller step {us:.2} µs");
+    }
+
+    /// The afferents arrive `DELAY_STEPS` late: a load step changes nothing until then.
+    #[test]
+    fn afferents_arrive_twenty_steps_late() {
+        let mut a = Spinal::new(Weights { w_l: 4.0, w_h: 0.0 }, 5);
+        let mut b = a.clone();
+        for k in 0..40 {
+            let load = if k >= 10 {
+                [0.29, 0.29, 0.21, 0.21]
+            } else {
+                [0.0; 4]
+            };
+            a.step(0.02, load, [0.0; 4]);
+            b.step(0.02, [0.0; 4], [0.0; 4]);
+            let same = a.net.x == b.net.x;
+            assert_eq!(same, k < 10 + DELAY_STEPS, "step {k}");
+        }
     }
 }
