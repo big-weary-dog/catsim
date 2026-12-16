@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn record_step_samples_a_world_without_capture() {
-        use crate::cat::skeleton::{BONES, spawn_skeleton};
+        use crate::cat::skeleton::{BONES, rest_root_space, spawn_skeleton};
 
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
@@ -609,11 +609,12 @@ mod tests {
         assert_eq!(frame.bones.len(), BONES.len());
         assert_eq!(frame.root.at, Vec3::new(1.0, 0.0, 2.0));
         let pelvis = frame.bones["pelvis"].at;
+        let rest = rest_root_space()["pelvis"].translation;
         assert!(
-            pelvis.abs_diff_eq(Vec3::new(1.0, 0.22, 2.15), 1e-5),
+            pelvis.abs_diff_eq(Vec3::new(1.0, 0.0, 2.0) + rest, 1e-5),
             "{pelvis}"
         );
-        assert!((frame.legs["LF"].joints["elbow"] - 141.94).abs() < 0.05);
+        assert!((frame.legs["LF"].joints["elbow"] - 127.0).abs() < 0.05);
         assert!(frame.legs["RH"].joints.contains_key("stifle"));
         assert_eq!(frame.paws.len(), 4);
         // No colliders: no ground under the paws, and no skin to find the trunk on.

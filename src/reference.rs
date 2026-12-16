@@ -223,6 +223,26 @@ impl CatReference {
             .or_else(|| node.get("value").and_then(Value::as_f64).map(|v| (v, v)))
             .unwrap_or_else(|| panic!("reference path `{path}` has no range"))
     }
+
+    /// The number at a dot-separated path from the JSON root: a bare number, or an object's `value`.
+    /// Panics if the path is missing or has neither shape.
+    pub fn value(&self, path: &str) -> f64 {
+        let node = path
+            .split('.')
+            .try_fold(&self.root, |v, key| v.get(key))
+            .unwrap_or_else(|| panic!("no reference path `{path}`"));
+        node.as_f64()
+            .or_else(|| node.get("value").and_then(Value::as_f64))
+            .unwrap_or_else(|| panic!("reference path `{path}` has no value"))
+    }
+
+    /// The bone named `name` in `bones`. Panics on an unknown name.
+    pub fn bone(&self, name: &str) -> &Bone {
+        self.bones
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap_or_else(|| panic!("unknown reference bone `{name}`"))
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +280,14 @@ mod tests {
         assert_eq!(r.range("jump.com_rise_m"), (0.42, 0.86));
         assert_eq!(r.range("tail.vertebrae"), (20.0, 24.0));
         assert_eq!(r.range("jump.launch_duration_s"), (0.15, 0.15));
+    }
+
+    #[test]
+    fn values_by_path() {
+        let r = CatReference::get();
+        assert_eq!(r.value("body.shoulder_to_hip_joint_m"), 0.32);
+        assert_eq!(r.value("vertebrae.formula.thoracic"), 13.0);
+        assert_eq!(r.bone("humerus").length_m, Some(0.095));
     }
 
     #[test]

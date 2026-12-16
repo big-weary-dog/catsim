@@ -11,14 +11,10 @@ use bevy::prelude::*;
 
 use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{SourcePose, rest_local};
-use crate::cat::skeleton::BONES;
+use crate::cat::skeleton::{BONES, SPINE};
 use crate::cat::{Cat, bone_def};
 use crate::movement::{CatBody, Climb, ClimbShape, ClimbTuning, Keyed, WALL_GAP_M};
 
-/// The bones the body bends through, pelvis to shoulders.
-const SPINE_BONES: [&str; 6] = [
-    "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
-];
 /// Where the shoulders sit from the point the fore paws hold (the edge, or the wall in front of the
 /// nose), in the root's space: a little below and back, m.
 const SHOULDER_FROM_HOLD: Vec3 = Vec3::new(0.0, -0.06, 0.05);
@@ -129,7 +125,7 @@ fn pitch(deg: f32) -> Quat {
 fn chest_from_pelvis(spine_deg: f32) -> Vec3 {
     let mut at = Vec3::ZERO;
     let mut turn = Quat::IDENTITY;
-    for name in SPINE_BONES {
+    for name in SPINE {
         let rest = bone_def(name).map_or(Transform::IDENTITY, |def| def.rest_transform());
         at += turn * rest.translation;
         turn = turn * rest.rotation * pitch(spine_deg);
@@ -165,7 +161,7 @@ fn bone_deg(name: &str, frame: &ClimbFrame, t: &ClimbTuning) -> Option<f32> {
         "tibia" => shape.tibia_deg - hind,
         "tarsus" => shape.tarsus_deg,
         "neck_1" | "neck_2" => shape.neck_deg,
-        _ if SPINE_BONES.contains(&name) => shape.spine_deg,
+        _ if SPINE.contains(&name) => shape.spine_deg,
         _ => return None,
     })
 }

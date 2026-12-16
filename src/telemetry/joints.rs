@@ -47,8 +47,7 @@ const fn mid(joint: &'static str, bone: &'static str) -> JointBone {
     sided(joint, bone, bone)
 }
 
-/// Reference joint name to catsim bone. The fore digits have no bone of their own, so the toe tip is a
-/// point on the toes bone, at the end of the skin's fore paw (`cat/mesh.rs`).
+/// Reference joint name to catsim bone.
 pub const JOINTS: &[JointBone] = &[
     // Fore limb: withers (scapula top), shoulder, elbow, carpus, MCP, toe tip; the chest carries it.
     mid("fore_girdle", "chest"),
@@ -57,12 +56,7 @@ pub const JOINTS: &[JointBone] = &[
     sided("elbow", "radius_l", "radius_r"),
     sided("carpus", "front_paw_l", "front_paw_r"),
     sided("mcp", "front_toes_l", "front_toes_r"),
-    JointBone {
-        joint: "fore_toe_tip",
-        left: "front_toes_l",
-        right: "front_toes_r",
-        offset: Vec3::new(0.0, 0.0, -0.02),
-    },
+    sided("fore_toe_tip", "front_toe_tip_l", "front_toe_tip_r"),
     // Hind limb: hip, stifle, hock, MTP, toe tip; the pelvis carries it.
     mid("hind_girdle", "pelvis"),
     sided("hip", "femur_l", "femur_r"),
@@ -71,17 +65,19 @@ pub const JOINTS: &[JointBone] = &[
     sided("mtp", "hind_paw_l", "hind_paw_r"),
     sided("hind_toe_tip", "hind_toes_l", "hind_toes_r"),
     // Where a paw meets the ground.
-    sided("fore_contact", "front_toes_l", "front_toes_r"),
+    sided("fore_contact", "front_toe_tip_l", "front_toe_tip_r"),
     sided("hind_contact", "hind_toes_l", "hind_toes_r"),
     // Midline, tail to nose.
     mid("tail_base", "tail_1"),
     mid("tail_tip", "tail_tip"),
     mid("pelvis", "pelvis"),
-    mid("lumbar_1", "spine_1"),
-    mid("lumbar_2", "spine_2"),
-    mid("thoracolumbar", "spine_3"),
-    mid("thoracic_1", "spine_4"),
-    mid("thoracic_2", "spine_5"),
+    mid("lumbar_1", "lumbar_1"),
+    mid("lumbar_2", "lumbar_2"),
+    mid("thoracolumbar", "thoracolumbar"),
+    mid("thoracic_1", "thoracic_1"),
+    mid("thoracic_2", "thoracic_2"),
+    mid("thoracic_3", "thoracic_3"),
+    mid("thoracic_4", "thoracic_4"),
     mid("chest", "chest"),
     mid("neck_base", "neck_1"),
     mid("neck_mid", "neck_2"),
@@ -96,6 +92,8 @@ pub const SPINE: &[&str] = &[
     "thoracolumbar",
     "thoracic_1",
     "thoracic_2",
+    "thoracic_3",
+    "thoracic_4",
     "chest",
     "neck_base",
     "neck_mid",
@@ -110,6 +108,8 @@ pub const TRUNK: &[&str] = &[
     "thoracolumbar",
     "thoracic_1",
     "thoracic_2",
+    "thoracic_3",
+    "thoracic_4",
     "chest",
 ];
 
@@ -390,40 +390,42 @@ mod tests {
     }
 
     #[test]
-    fn rest_elbow_and_stifle_match_the_skeleton() {
-        // From `BONES`: shoulder (-0.04, 0.17, -0.13), elbow (-0.04, 0.10, -0.09), carpus
-        // (-0.035, 0.03, -0.10); hip (-0.04, 0.20, 0.16), stifle (-0.045, 0.13, 0.11), hock
-        // (-0.045, 0.07, 0.19). Included angles by the law of cosines on those segments.
+    fn rest_angles_read_the_reference_stance() {
+        // `BONES` is built from the reference's mid-stance segment angles; read back, they give its
+        // segment angles and the included angles between them.
         let bones = rest();
         let skeleton = Skeleton(&bones);
         let (fore, fore_segs) = skeleton.leg(Limb::Fore, Side::Left);
         let (hind, hind_segs) = skeleton.leg(Limb::Hind, Side::Left);
-        let cos_angle = |u: Vec3, w: Vec3| u.dot(w) / (u.length() * w.length());
-        let elbow = cos_angle(Vec3::new(0.0, 0.07, -0.04), Vec3::new(0.005, -0.07, -0.01))
-            .acos()
-            .to_degrees();
-        let stifle = cos_angle(Vec3::new(0.005, 0.07, 0.05), Vec3::new(0.0, -0.06, 0.08))
-            .acos()
-            .to_degrees();
+        let rest_pose = &crate::reference::CatReference::get().rest_pose;
+        for (name, deg) in &rest_pose.segment_angles_from_vertical_deg.midstance {
+            let read = fore_segs.get(name).or(hind_segs.get(name)).unwrap();
+            assert!(
+                (f64::from(*read) - deg).abs() < 0.01,
+                "{name} {read} vs {deg}"
+            );
+        }
+        let near = |read: f32, want: f32| (read - want).abs() < 0.05;
+        // Elbow: humerus -45 to radius +8 turns 53; stifle: femur +13 to tibia -51 turns 64.
+        assert!(near(fore["elbow"], 127.0), "{}", fore["elbow"]);
+        assert!(near(hind["stifle"], 116.0), "{}", hind["stifle"]);
+        assert!(near(hind["hock"], 116.0), "{}", hind["hock"]);
+        let joints = &rest_pose.joints_deg;
+        assert!(near(fore["mcp"], joints.mcp.value as f32));
+        assert!(near(hind["mtp"], joints.mtp.value as f32));
         assert!(
-            (fore["elbow"] - elbow).abs() < 0.05,
-            "{} vs {elbow}",
-            fore["elbow"]
+            near(hind["hip"], joints.hip.value as f32),
+            "{}",
+            hind["hip"]
         );
-        assert!(
-            (hind["stifle"] - stifle).abs() < 0.05,
-            "{} vs {stifle}",
-            hind["stifle"]
-        );
-        assert!((elbow - 141.9).abs() < 0.1 && (stifle - 91.3).abs() < 0.1);
+        // The carpus bends 3° past straight, radius +8 to metacarpus +11.
+        assert!(near(fore["carpus"], 183.0), "{}", fore["carpus"]);
+        // The scapula leans with its top behind the glenoid, as the reference's 20°.
+        let tilt = joints.scapula_spine_from_vertical.value as f32;
+        assert!(near(fore["scapula_tilt"], tilt));
         // Both sides read the same at rest.
         let (right, _) = skeleton.leg(Limb::Fore, Side::Right);
         assert!((right["elbow"] - fore["elbow"]).abs() < 1e-3);
-        // The scapula leans with its top behind the glenoid, as the reference's 20°.
-        let tilt = (0.03f32).atan2(0.08).to_degrees();
-        assert!((fore["scapula_tilt"] - tilt).abs() < 0.05);
-        // The humerus runs back to the elbow, the tibia back to the hock, the femur forward.
-        assert!(fore_segs["humerus"] < 0.0 && hind_segs["tibia"] < 0.0 && hind_segs["femur"] > 0.0);
         // Every joint but the carpus bends to its usual side at rest.
         for (name, value) in fore.iter().chain(&hind) {
             if name != "carpus" && name != "scapula_tilt" {

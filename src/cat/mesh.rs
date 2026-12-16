@@ -1,6 +1,6 @@
 //! The cat's skin: a low-poly mesh lofted in code along the skeleton and skinned to its bones.
 //!
-//! Each part (torso, head, legs, tail, ears, eyes, nose) is a closed tube: rings of vertices around a
+//! Each part (torso, head, legs, fore digits, tail, ears, eyes, nose) is a closed tube: rings of vertices around a
 //! line of sections, capped at both ends by a point. A ring's skin weights come from where its centre
 //! lies along the part's bone chain, blending into the neighbouring bone near each joint so bends
 //! deform smoothly. Faces are flat shaded; colour is per vertex, under one material.
@@ -292,34 +292,32 @@ fn torso() -> Tube {
     let g = GINGER;
     Tube {
         chain: vec![
-            "pelvis", "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest", "neck_1",
-            "neck_2", "head",
+            "pelvis",
+            "lumbar_1",
+            "lumbar_2",
+            "thoracolumbar",
+            "thoracic_1",
+            "thoracic_2",
+            "thoracic_3",
+            "thoracic_4",
+            "chest",
+            "neck_1",
+            "neck_2",
+            "head",
         ],
-        start: at(0, 0.0, v(0.0, -0.008, 0.078)),
+        start: at(0, 0.0, v(0.0, 0.0075, 0.0677)),
         sections: vec![
-            sec(at(0, 0.0, v(0.0, -0.012, 0.055)), 0.032, 0.026, 0.034, g),
-            sec(at(0, 0.0, v(0.0, -0.02, 0.02)), 0.050, 0.042, 0.052, g),
-            sec(
-                at(0, 0.747, v(0.0, -0.0352, -0.0176)),
-                0.050,
-                0.052,
-                0.056,
-                g,
-            ),
-            sec(
-                at(2, 0.485, v(0.0, -0.0574, -0.0058)),
-                0.045,
-                0.058,
-                0.052,
-                g,
-            ),
-            sec(at(4, 0.191, v(0.0, -0.061, 0.0076)), 0.050, 0.062, 0.064, g),
-            sec(at(5, 0.674, v(0.0, -0.0556, 0.007)), 0.054, 0.062, 0.070, g),
-            sec(at(5, 1.0, v(0.0, -0.04, -0.02)), 0.048, 0.056, 0.064, g),
-            sec(at(6, 1.0, v(0.0, -0.022, -0.018)), 0.040, 0.046, 0.048, g),
-            sec(at(7, 1.0, v(0.0, -0.008, -0.011)), 0.035, 0.036, 0.036, g),
+            sec(at(0, 0.0, v(0.0, 0.0055, 0.0487)), 0.032, 0.026, 0.034, g),
+            sec(at(0, 0.0, v(0.0, 0.0005, 0.0127)), 0.050, 0.042, 0.052, g),
+            sec(at(1, 0.111, v(0.0, -0.0352, 0.0)), 0.050, 0.046, 0.056, g),
+            sec(at(2, 0.323, v(0.0, -0.0403, 0.0)), 0.046, 0.050, 0.060, g),
+            sec(at(4, 0.015, v(0.0, -0.0529, 0.0)), 0.050, 0.064, 0.074, g),
+            sec(at(6, 0.808, v(0.0, -0.0411, 0.0)), 0.054, 0.070, 0.075, g),
+            sec(at(8, 0.78, v(0.0, -0.0386, 0.0)), 0.048, 0.058, 0.066, g),
+            sec(at(9, 0.061, v(0.0, 0.0, -0.0198)), 0.040, 0.046, 0.048, g),
+            sec(at(10, 0.076, v(0.0, 0.0, -0.0228)), 0.035, 0.036, 0.036, g),
         ],
-        end: at(8, 0.923, v(0.0, -0.0057, -0.0085)),
+        end: at(10, 0.761, v(0.0, 0.0, -0.028)),
         ring: TORSO_RING,
         reference: Vec3::Y,
         belly: Some(CREAM),
@@ -331,33 +329,15 @@ fn head() -> Tube {
     let g = GINGER;
     Tube {
         chain: vec!["head", "nose"],
-        start: at(0, 0.0, v(0.0, 0.015, 0.032)),
+        start: at(0, 0.0, v(0.0, 0.0056, 0.0426)),
         sections: vec![
-            sec(at(0, 0.0, v(0.0, 0.015, 0.02)), 0.034, 0.030, 0.032, g),
-            sec(at(0, 0.0, v(0.0, 0.012, 0.0)), 0.047, 0.040, 0.037, g),
-            sec(
-                at(0, 0.268, v(0.0, 0.0114, -0.0032)),
-                0.045,
-                0.034,
-                0.037,
-                g,
-            ),
-            sec(
-                at(0, 0.564, v(0.0, 0.0053, -0.0015)),
-                0.027,
-                0.018,
-                0.023,
-                g,
-            ),
-            sec(
-                at(0, 0.742, v(0.0, 0.0038, -0.0011)),
-                0.018,
-                0.012,
-                0.015,
-                CREAM,
-            ),
+            sec(at(0, 0.0, v(0.0, 0.0089, 0.0285)), 0.034, 0.030, 0.032, g),
+            sec(at(0, 0.0, v(0.0, 0.0115, 0.004)), 0.047, 0.040, 0.037, g),
+            sec(at(0, 0.268, v(0.0, 0.0118, 0.0)), 0.045, 0.034, 0.037, g),
+            sec(at(0, 0.564, v(0.0, 0.0055, 0.0)), 0.027, 0.018, 0.023, g),
+            sec(at(0, 0.742, v(0.0, 0.004, 0.0)), 0.018, 0.012, 0.015, CREAM),
         ],
-        end: at(0, 0.834, v(0.0, 0.0057, -0.0016)),
+        end: at(0, 0.834, v(0.0, 0.0059, 0.0)),
         ring: TORSO_RING,
         reference: Vec3::Y,
         belly: Some(CREAM),
@@ -365,7 +345,7 @@ fn head() -> Tube {
     }
 }
 
-/// The left foreleg, shoulder blade to toes.
+/// The left foreleg, shoulder blade to the knuckle (MCP) the digits bend at.
 fn foreleg() -> Tube {
     let g = GINGER;
     Tube {
@@ -411,9 +391,26 @@ fn foreleg() -> Tube {
                 CREAM,
             ),
         ],
-        end: at(4, 0.0, v(0.0, 0.002, -0.018)),
+        end: at(4, 0.0, v(0.0, 0.005, -0.012)),
         ring: LIMB_RING,
         reference: Vec3::Z,
+        belly: None,
+        tip: None,
+    }
+}
+
+/// The left fore digits, knuckle to toe tip, with the pads just above the ground.
+fn fore_digits() -> Tube {
+    Tube {
+        chain: vec!["front_toes_l", "front_toe_tip_l"],
+        start: at(0, 0.0, v(0.0, 0.006, 0.004)),
+        sections: vec![
+            sec(at(0, 0.3, v(0.0, 0.003, 0.0)), 0.015, 0.010, 0.006, CREAM),
+            sec(at(0, 0.75, v(0.0, 0.003, 0.0)), 0.014, 0.008, 0.005, CREAM),
+        ],
+        end: at(1, 0.0, v(0.0, 0.003, -0.004)),
+        ring: LIMB_RING,
+        reference: Vec3::Y,
         belly: None,
         tip: None,
     }
@@ -463,14 +460,14 @@ fn hind_leg() -> Tube {
                 CREAM,
             ),
             sec(
-                at(3, 0.066, v(0.0, 0.0023, -0.0004)),
+                at(3, 0.066, v(0.0, 0.0063, -0.0004)),
                 0.013,
                 0.014,
                 0.014,
                 CREAM,
             ),
             sec(
-                at(3, 0.864, v(0.0, 0.0025, -0.0004)),
+                at(3, 0.864, v(0.0, 0.0075, -0.0004)),
                 0.014,
                 0.010,
                 0.010,
@@ -568,16 +565,16 @@ fn mirror(mut tube: Tube) -> Tube {
 fn parts(rest: &HashMap<&'static str, Transform>) -> Vec<Tube> {
     let eye = button(
         "head",
-        v(-0.037, 0.017, -0.028),
-        v(-0.75, 0.15, -0.65),
+        v(-0.037, 0.024, -0.027),
+        v(-0.75, 0.323, -0.584),
         0.013,
         0.011,
         IRIS,
     );
     let nose = button(
         "head",
-        v(0.0, -0.003, -0.057),
-        v(0.0, 0.5, -1.0),
+        v(0.0, 0.0128, -0.068),
+        v(0.0, 0.756, -0.824),
         0.007,
         0.004,
         NOSE,
@@ -585,7 +582,7 @@ fn parts(rest: &HashMap<&'static str, Transform>) -> Vec<Tube> {
     let mut ear = ear();
     ear.reference = rest["ear_l"].rotation * Vec3::Z;
     let mut parts = vec![torso(), head(), tail(), nose];
-    for side in [foreleg(), hind_leg(), ear, eye] {
+    for side in [foreleg(), fore_digits(), hind_leg(), ear, eye] {
         parts.push(mirror(side.clone()));
         parts.push(side);
     }
