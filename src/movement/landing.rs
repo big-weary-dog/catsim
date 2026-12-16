@@ -27,7 +27,7 @@ use super::body::CatControl;
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
-use crate::input::CatInput;
+use crate::input::{CatInput, ViewYaw, stick_world};
 use crate::tuning::register_tuning;
 
 /// Stick deflection below this counts as no input.
@@ -158,7 +158,8 @@ pub struct LandingPlugin;
 impl Plugin for LandingPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<LandingTuning>(app, "landing");
-        app.register_type::<Landing>()
+        app.init_resource::<ViewYaw>()
+            .register_type::<Landing>()
             .add_observer(add_landing)
             .add_systems(
                 FixedUpdate,
@@ -237,29 +238,14 @@ fn track(mut cats: Query<(&mut Landing, &mut Movement), With<Cat>>) {
     }
 }
 
-/// The stick as a horizontal world direction, from the camera's facing.
-fn stick_world(input: &CatInput, camera: Option<&GlobalTransform>) -> Vec2 {
-    let forward = camera
-        .map(|camera| camera.forward().as_vec3().xz())
-        .and_then(Vec2::try_normalize)
-        .unwrap_or(Vec2::NEG_Y);
-    // Right of a ground direction (x, z) is (-z, x).
-    let right = Vec2::new(-forward.y, forward.x);
-    if input.move_dir.length() <= DEADZONE {
-        Vec2::ZERO
-    } else {
-        right * input.move_dir.x + forward * input.move_dir.y
-    }
-}
-
 /// After the gaits decide: a cat that was in the air and now stands takes the touch-down.
 fn touch_down(
     input: Res<CatInput>,
     tuning: Res<LandingTuning>,
-    camera: Query<&GlobalTransform, With<Camera3d>>,
+    view: Res<ViewYaw>,
     mut cats: Query<(&mut Landing, &mut Movement), With<Cat>>,
 ) {
-    let stick = stick_world(&input, camera.iter().next());
+    let stick = stick_world(&input, *view);
     for (mut landing, mut movement) in &mut cats {
         if landing.before != MoveState::Airborne
             || !movement.grounded
@@ -369,17 +355,6 @@ mod tests {
         assert_eq!(tuning.strength(2.0), 0.0);
         assert!((tuning.strength(9.5) - 0.5).abs() < 1e-6);
         assert_eq!(tuning.strength(30.0), 1.0);
-    }
-
-    #[test]
-    fn stick_follows_the_camera() {
-        let mut input = CatInput::default();
-        assert_eq!(stick_world(&input, None), Vec2::ZERO);
-        input.move_dir = Vec2::Y;
-        // No camera: forward is -Z.
-        assert_eq!(stick_world(&input, None), FORWARD);
-        input.move_dir = Vec2::X;
-        assert!((stick_world(&input, None) - Vec2::X).length() < 1e-6);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! The camera rig: a third-person orbit camera behind the cat.
 //!
 //! - **Look.** `CatInput::look` (mouse counts, right stick) turns the orbit: yaw round the cat, pitch up and
-//!   down within limits. Movement reads the camera's facing, so the rig's yaw is what "forward" means.
+//!   down within limits. Yaw lives in `ViewYaw`, which movement reads for "forward"; the look-ahead and
+//!   collision move the eye but never `ViewYaw`, so strafing does not curve the cat.
 //! - **Follow.** The point it looks at eases after the cat with a slight lag, and leads in the direction of
 //!   travel (look-ahead, scaled by speed and smoothed).
 //! - **Field of view** widens with speed, so a gallop or a long fall feels fast.
@@ -22,7 +23,7 @@ use bevy::transform::TransformSystems;
 use serde::{Deserialize, Serialize};
 
 use crate::cat::{CAT_SPAWN, Cat};
-use crate::input::CatInput;
+use crate::input::{CatInput, InputSystems, ViewYaw};
 use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
@@ -115,8 +116,6 @@ pub struct FixedCamera;
 #[derive(Component, Debug, Default)]
 struct CameraRig {
     started: bool,
-    /// Which way the camera looks round the cat, radians; 0 looks along -Z.
-    yaw: f32,
     /// Angle looking down, radians.
     pitch: f32,
     /// The lagged look-at point, before lead and shift.
@@ -135,8 +134,25 @@ impl Plugin for CameraRigPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<CameraTuning>(app, "camera");
         app.add_systems(Startup, spawn_camera)
+            .add_systems(
+                PreUpdate,
+                view_from_fixed_camera.in_set(InputSystems::Edges),
+            )
             .add_systems(PostUpdate, follow_cat.before(TransformSystems::Propagate));
         add_scenes(app);
+    }
+}
+
+/// A scene's fixed camera is what its stick is aimed by: `ViewYaw` follows where it looks.
+fn view_from_fixed_camera(
+    mut view: ResMut<ViewYaw>,
+    cameras: Query<&Transform, (With<FixedCamera>, With<Camera3d>)>,
+) {
+    if let Some(camera) = cameras.iter().next() {
+        let forward = camera.forward().as_vec3();
+        if let Some(flat) = Vec2::new(forward.x, forward.z).try_normalize() {
+            view.0 = (-flat.x).atan2(-flat.y);
+        }
     }
 }
 
@@ -195,11 +211,12 @@ fn orientation(yaw: f32, pitch: f32) -> Quat {
     Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.0)
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn follow_cat(
     time: Res<Time>,
     tuning: Res<CameraTuning>,
     input: Res<CatInput>,
+    mut view: ResMut<ViewYaw>,
     spatial: SpatialQuery,
     cats: Query<(Entity, &Transform, Option<&Movement>), (With<Cat>, Without<CameraRig>)>,
     children: Query<&Children>,
@@ -225,7 +242,7 @@ fn follow_cat(
         if cut {
             // Start behind the cat, looking where it faces.
             let facing = cat_transform.forward().as_vec3();
-            rig.yaw = (-facing.x).atan2(-facing.z);
+            view.0 = (-facing.x).atan2(-facing.z);
             rig.pitch = tuning.pitch_start_deg.to_radians();
             rig.focus = head;
             rig.ahead = Vec3::ZERO;
@@ -234,7 +251,7 @@ fn follow_cat(
             rig.started = true;
         }
 
-        rig.yaw -= input.look.x * tuning.look_sensitivity_rad;
+        view.0 -= input.look.x * tuning.look_sensitivity_rad;
         rig.pitch = (rig.pitch + input.look.y * -tuning.look_sensitivity_rad).clamp(
             tuning.pitch_min_deg.to_radians(),
             tuning.pitch_max_deg.to_radians(),
@@ -248,7 +265,7 @@ fn follow_cat(
         rig.shift += (shift - rig.shift) * ease(dt, tuning.shift_smooth_s);
 
         let look_at = rig.focus + rig.ahead + Vec3::Y * rig.shift;
-        let rotation = orientation(rig.yaw, rig.pitch);
+        let rotation = orientation(view.0, rig.pitch);
         let wanted = look_at - rotation * Vec3::NEG_Z * tuning.distance_m;
 
         // Cast from the cat's head, not the lagged point, so the camera is never behind a wall the cat is
@@ -366,6 +383,41 @@ mod tests {
         assert!((slow.length() - t.look_ahead_m / 2.0).abs() < 1e-5 && slow.y == 0.0);
         let fast = wanted_ahead(&t, Vec3::new(30.0, 0.0, 0.0));
         assert!((fast - Vec3::X * t.look_ahead_m).length() < 1e-5);
+    }
+
+    #[test]
+    fn strafing_with_the_look_ahead_offset_keeps_the_heading() {
+        use crate::input::stick_world;
+        let t = CameraTuning::default();
+        let view = ViewYaw(0.3);
+        let input = CatInput {
+            move_dir: Vec2::X,
+            ..default()
+        };
+        let heading = stick_world(&input, view).normalize();
+        // Strafing sideways: the lead builds up to the side, so a pulled-in camera aims off the view yaw.
+        let side = orientation(view.0, 0.0) * Vec3::X;
+        let mut ahead = Vec3::ZERO;
+        let mut drift = 0.0f32;
+        for _ in 0..200 {
+            ahead = ahead.lerp(
+                wanted_ahead(&t, side * 6.0),
+                ease(1.0 / 60.0, t.look_ahead_smooth_s),
+            );
+            let look_at = ahead;
+            // The camera pulled in by a wall, as `follow_cat` does from the head at the origin.
+            let wanted = look_at - orientation(view.0, 0.0) * Vec3::NEG_Z * t.distance_m;
+            let eye = wanted * 0.4;
+            let aim = (look_at - eye).normalize();
+            let aimed_yaw = (-aim.x).atan2(-aim.z);
+            drift = drift.max((aimed_yaw - view.0).abs());
+            // The heading is read from `ViewYaw` alone, whatever the eye does.
+            assert!((stick_world(&input, view).normalize() - heading).length() < 1e-6);
+        }
+        assert!(ahead.length() > 0.5 * t.look_ahead_m);
+        // The eye's aim did turn off the view yaw, and the heading stayed the stick's right of it.
+        assert!(drift > 0.01, "{drift}");
+        assert!((heading - Vec2::new(view.0.cos(), -view.0.sin())).length() < 1e-6);
     }
 
     #[test]
