@@ -31,6 +31,28 @@ fn stand() -> &'static Run {
     })
 }
 
+/// The run the measurements trace: `$PHYSCAT_SCENE` (default `p-stand`).
+fn traced() -> std::borrow::Cow<'static, Run> {
+    match std::env::var("PHYSCAT_SCENE") {
+        Ok(name) if name != "p-stand" => {
+            let _slot = Slot::take();
+            std::borrow::Cow::Owned(run(&scene(&name), gains(), true))
+        }
+        _ => std::borrow::Cow::Borrowed(stand()),
+    }
+}
+
+/// `p-push-strong` measured, not gated (design §6): 0.5 m/s pushes, a stepping regime no cat data covers.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn strong_push() {
+    let run = {
+        let _slot = Slot::take();
+        run(&scene("p-push-strong"), gains(), true)
+    };
+    eprintln!("p-push-strong: fell {:?}", run.fell_at);
+}
+
 fn fixed(run: &Run) -> Vec<&Record> {
     run.telemetry
         .as_ref()
@@ -54,7 +76,7 @@ fn pelvis_y(r: &Record) -> f32 {
 fn g1_stands_and_recovers() {
     let run = stand();
     let records = fixed(run);
-    let pushes = scene("p-stand").pushes;
+    let pushes = scene("p-stand").perturbations;
     // The standing height: the pelvis over the last second before the first push.
     let settled: Vec<f32> = records
         .iter()
@@ -85,7 +107,7 @@ fn g1_stands_and_recovers() {
         })
         .collect();
     eprintln!(
-        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, back after pushes {back:?} s, \
+        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, back after perturbations {back:?} s, \
          joint gap {:.2} mm, {:.3} ms per step",
         run.fell_at,
         band.min,
@@ -691,7 +713,7 @@ fn paw_bench_measures() {
 #[ignore = "a measurement, not a gate"]
 fn push_trace() {
     use std::fmt::Write;
-    let run = stand();
+    let run = &*traced();
     let names = ["fore_carrier", "humerus", "hind_carrier", "femur"];
     let segs: Vec<(String, usize)> = names
         .iter()
@@ -764,7 +786,7 @@ fn push_plot() {
         FontStyle::Normal,
         include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"),
     );
-    let run = stand();
+    let run = &*traced();
     let from: f32 = std::env::var("PHYSCAT_TRACE_FROM").map_or(9.9, |v| v.parse().unwrap());
     let to: f32 = std::env::var("PHYSCAT_TRACE_TO").map_or(10.6, |v| v.parse().unwrap());
     let rows: Vec<&super::Trace> = run
@@ -783,7 +805,8 @@ fn push_plot() {
     {
         let root = BitMapBackend::with_buffer(&mut rgb, (w, h)).into_drawing_area();
         let title = format!(
-            "p-stand side push: fell at {}",
+            "{}: fell at {}",
+            std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-stand".into()),
             run.fell_at.map_or("never".into(), |t| format!("{t:.3} s"))
         );
         let (head, body) = root.split_vertically(50);

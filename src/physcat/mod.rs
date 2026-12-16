@@ -5,7 +5,7 @@
 //! `run(scene, gains, record)` builds the harness app (design §6): `MinimalPlugins`, transforms, assets,
 //! meshes and avian, stepped by hand one physics step (`PHYSICS_HZ`, `SUBSTEPS`) per update. There is no
 //! `Cat`, Tnua, pose solve, camera or renderer. Each step the controller reads the bodies and last step's
-//! paw contacts, sets every hinge motor (`muscle::motor_setting`), and the scene script pushes; after
+//! paw contacts, sets every hinge motor (`muscle::motor_setting`), and the scene script perturbs; after
 //! avian's step the harness measures (fall, slip, work, head motion) and, with `record`, writes a
 //! `telemetry::Record` from the segments' bones (`Record::from_bones`), so `analysis::metrics` scores it.
 //!
@@ -90,13 +90,29 @@ pub enum Layer {
     Cat,
 }
 
+/// A scripted perturbation (design §6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Perturbation {
+    /// A velocity change given to both trunk halves at once.
+    Push(Vec3),
+    /// The ground translated by this displacement in `platform_velocity`'s ramp and hold.
+    Platform(Vec3),
+}
+
+/// A platform translation (Torres-Oviedo, Macpherson & Ting 2006, Methods): "ramp-and-hold displacements
+/// of 5-cm amplitude, 370-ms duration, and 15-cm/s mean peak velocity in 12 or 16 directions evenly spaced
+/// in the horizontal plane". Cats keep their paws in place under it.
+pub const PLATFORM_M: f32 = 0.05;
+pub const PLATFORM_S: f32 = 0.370;
+pub const PLATFORM_PEAK_MPS: f32 = 0.15;
+
 /// A harness scene (design §6).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub name: &'static str,
     pub seconds: f32,
-    /// Velocity changes given to both trunk halves: (time, Δv).
-    pub pushes: Vec<(f32, Vec3)>,
+    /// What happens to the cat, and when (s).
+    pub perturbations: Vec<(f32, Perturbation)>,
 }
 
 impl Scene {
@@ -109,11 +125,29 @@ impl Scene {
 /// The scenes by name.
 pub fn scene(name: &str) -> Scene {
     match name {
-        // 10 s standing, then 0.5 m/s pushes: to the right at 10 s, from behind (forward, -Z) at 14 s.
+        // 10 s standing, then the platform translations cats stand through: to the left at 10 s (the cat
+        // is carried left, its body lags to the right), and back and to the left at 14 s (the paper's
+        // 16 directions include the diagonals).
         "p-stand" => Scene {
             name: "p-stand",
             seconds: 18.0,
-            pushes: vec![(10.0, Vec3::X * 0.5), (14.0, Vec3::NEG_Z * 0.5)],
+            perturbations: vec![
+                (10.0, Perturbation::Platform(Vec3::NEG_X * PLATFORM_M)),
+                (
+                    14.0,
+                    Perturbation::Platform(Vec3::new(-1.0, 0.0, 1.0).normalize() * PLATFORM_M),
+                ),
+            ],
+        },
+        // A measurement, not a gate: 0.5 m/s pushes on the trunk halves, to the right at 10 s and from
+        // behind at 14 s. About 2.3× the platform's speed, so the cat must step; no cat data covers it.
+        "p-push-strong" => Scene {
+            name: "p-push-strong",
+            seconds: 18.0,
+            perturbations: vec![
+                (10.0, Perturbation::Push(Vec3::X * 0.5)),
+                (14.0, Perturbation::Push(Vec3::NEG_Z * 0.5)),
+            ],
         },
         other => panic!("no physcat scene `{other}`"),
     }
@@ -229,7 +263,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     )))
     .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
     .insert_resource(SubstepCount(SUBSTEPS))
-    .add_systems(FixedUpdate, (push, control).chain())
+    .add_systems(FixedUpdate, (perturb, control).chain())
     .add_systems(FixedPostUpdate, measure.after(PhysicsSystems::Last));
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
@@ -302,7 +336,8 @@ fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity;
     let (length, centre) = (GROUND_X.1 - GROUND_X.0, (GROUND_X.0 + GROUND_X.1) / 2.0);
     let ground = world
         .spawn((
-            RigidBody::Static,
+            // Kinematic: a platform the scene can translate.
+            RigidBody::Kinematic,
             Collider::cuboid(length, GROUND_DEPTH_M, GROUND_WIDTH_M),
             Position(Vec3::new(centre, -GROUND_DEPTH_M / 2.0, 0.0)),
             Friction::new(FRICTION),
@@ -426,11 +461,37 @@ fn sensed(h: &Harness, states: &Query<BodyState>) -> Vec<SegmentState> {
         .collect()
 }
 
-/// Before physics: the scene's pushes, as velocity changes to both trunk halves.
-fn push(harness: Res<Harness>, mut velocities: Query<&mut LinearVelocity>) {
+/// The ground's velocity at `t`: each platform translation's trapezoid, peaking at `PLATFORM_PEAK_MPS`
+/// and covering its displacement in `PLATFORM_S` (the ramps take the rest of the time).
+pub fn platform_velocity(scene: &Scene, t: f32) -> Vec3 {
+    let mut v = Vec3::ZERO;
+    for (at, p) in &scene.perturbations {
+        let Perturbation::Platform(d) = p else {
+            continue;
+        };
+        let u = t - at;
+        if !(0.0..PLATFORM_S).contains(&u) {
+            continue;
+        }
+        let ramp = PLATFORM_S - d.length() / PLATFORM_PEAK_MPS;
+        let share = (u / ramp).min((PLATFORM_S - u) / ramp).min(1.0);
+        v += d.normalize_or_zero() * PLATFORM_PEAK_MPS * share;
+    }
+    v
+}
+
+/// Before physics: the scene's perturbations: pushes as velocity changes to both trunk halves, and the
+/// ground's velocity.
+fn perturb(harness: Res<Harness>, mut velocities: Query<&mut LinearVelocity>) {
     let t = harness.step as f32 / PHYSICS_HZ as f32;
     let dt = 1.0 / PHYSICS_HZ as f32;
-    for (at, dv) in &harness.scene.pushes {
+    if let Ok(mut v) = velocities.get_mut(harness.ground) {
+        v.0 = platform_velocity(&harness.scene, t);
+    }
+    for (at, p) in &harness.scene.perturbations {
+        let Perturbation::Push(dv) = p else {
+            continue;
+        };
         if t <= *at && *at < t + dt {
             for half in [REAR, FRONT] {
                 if let Ok(mut v) = velocities.get_mut(harness.bodies[half]) {
@@ -567,7 +628,7 @@ fn measure(
             // The contact point's speed: the body's velocity there.
             let com = s[i].pos + s[i].rot * (body.segments[i].com - body.segments[i].origin);
             let contact = c - Vec3::Y * r;
-            let v = s[i].vel + s[i].ang.cross(contact - com);
+            let v = s[i].vel + s[i].ang.cross(contact - com) - platform_velocity(&h.scene, t);
             h.cost.slip_m += v.with_y(0.0).length() * dt;
         }
     }

@@ -23,7 +23,7 @@ moves once, in `mass-table`.
 
 | Question | Its one owner |
 |---|---|
-| Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, pushes. Stick → speed stays `RunTuning::target_speed`'s until in-game |
+| Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, perturbations. Stick → speed stays `RunTuning::target_speed`'s until in-game |
 | Where the body goes | **avian**, in the harness app. No velocity writes |
 | Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
 | Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
@@ -81,7 +81,8 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
   shrinks (Halbertsma 1983, Fig. 5; Goslow et al. 1973). T_sw is Halbertsma's Table 3 fit for cat SN at a 1 s
   stride (a slow walk): **0.229 s fore** (0.052·T_c + 0.177) and **0.288 s hind** (0.128·T_c + 0.160) [D]. Over
   0.5–2 s strides these span 0.20–0.28 s and 0.22–0.42 s. With swing at ω_min, a standing capture step took
-  π/ω_min ≈ 0.5 s, and the p-stand side push fell before the far leg landed.
+  π/ω_min ≈ 0.5 s. Under the 0.5 m/s side push (now `p-push-strong`) the far hind lands at 10.53 s instead of
+  10.72 s, but the trunk has rolled past 30° by 10.35 s either way.
 
 - A loaded leg is held in (3π/2, 2π), and unloading releases it. Late in swing, load speeds the phase into stance.
   There are no other phase rules.
@@ -166,13 +167,23 @@ continuity or a game asset. The ground is one flat cuboid,
 **Scenes.** Each starts with the cat **2 cm above the ground**, so its drop is the first touchdown and `footfalls`
 sees every stance begin.
 
-| Scene | Script (v*, ψ* = 0, pushes) |
+| Scene | Script (v*, ψ* = 0, perturbations) |
 |---|---|
-| `p-stand` | 10 s standing, then Δv 0.5 m/s impulses on the trunk halves: lateral at 10 s, rear at 14 s; 18 s in all |
+| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; 18 s in all |
+| `p-push-strong` | measured, not gated: Δv 0.5 m/s impulses on the trunk halves, lateral at 10 s and rear at 14 s; 18 s |
 | `p-walk` | 0.6 m/s for 40 s |
 | `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
 
 The ramp moves about 0.015–0.035 m/s per stride, so each transition is located to within a stride.
+
+**Platform translations** are the measured perturbation cats stand through: Torres-Oviedo, Macpherson & Ting
+2006 (Methods), "ramp-and-hold displacements of 5-cm amplitude, 370-ms duration, and 15-cm/s mean peak velocity
+in 12 or 16 directions evenly spaced in the horizontal plane". The ground is a kinematic body: it moves on a
+trapezoid that peaks at 15 cm/s and covers 5 cm in 370 ms, so each ramp takes 37 ms. Cats keep their paws in
+place under it, so G1 tests that feet-in-place response. G1's push was earlier an invented Δv 0.5 m/s on the
+trunk halves: 0.35 m/s whole body, about 2.3× the platform's peak, which needs a step. It is kept as
+`p-push-strong`, a stepping regime with no cat data, reported and not gated. Slip in the objective is the paw's
+speed over the ground's.
 
 **Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
 a bug to find, not a feature flag.
@@ -199,7 +210,7 @@ change, and their current callers pass today's values:
 
 **Harness-only measures** are constants in `physcat`, not cat data:
 - joint gap from segment poses, under 1 mm;
-- after each push, the pelvis **height** is back within 1 cm of standing height within 2 s.
+- after each perturbation, the pelvis **height** is back within 1 cm of standing height within 2 s.
 
 **Optimiser.** `catsim --physcat-optimise <p0|p1|p2>`, a flag on the existing binary.
 - It uses `cmaes` with `default-features = false`.
@@ -225,14 +236,14 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each push; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |
 
 - G3 and G4 share one cached `p-sweep` run (as `run::cached` does). The expected test time is about 15 s, and the
   `physcat-body` measurement restates it.
-- **Reported, not gated:** hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
+- **Reported, not gated:** `p-push-strong` (fall time); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
   on F1 or F2 (MM §3).
