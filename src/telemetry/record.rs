@@ -1,6 +1,8 @@
 //! The telemetry record: one `Record` per rendered frame and per fixed step, gathered into a `Telemetry`
 //! that serialises to JSON (`SCHEMA_VERSION`). `Recorder` holds the run being recorded; `record_step`
-//! samples the world into it, so any runner (capture, or an in-process test) can drive it.
+//! samples the world into it, so any runner (capture, or an in-process test) can drive it. What a record
+//! reads from the bones is `Record::from_bones`, which a runner without the game's cat can call with its
+//! own bones and `GroundProbe`.
 
 use std::collections::BTreeMap;
 use std::path::Path;

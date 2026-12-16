@@ -1,7 +1,10 @@
 //! Gait checks: walk, trot, gallop and prowl numbers from their lane runs, the walk's joint curves,
 //! and lean and lateral bend (turning).
 
-use super::{ALL, checks};
+use super::{ALL, Rate, checks, opts};
+use crate::analysis::metrics::{Gait, by_kind, gait_state, gait_window, label_gaits};
+use crate::analysis::run::cached;
+use crate::telemetry::RecordKind;
 
 /// The turning circles.
 const TURNS: &[&str] = &["a-turn-walk", "a-turn-trot", "a-turn-gallop"];
@@ -71,4 +74,27 @@ checks! {
     inv_lean: "inv_lean" in ALL, at Capture;
     #[ignore = "baseline 6.667 deg (worst, a-walk; 15 scenes fail), target 0-5 deg"]
     inv_bend: "inv_bend" in ALL, at Capture;
+}
+
+/// `label_gaits` names each lane run's strides (`gait_window`) as that run's gait. The window's first
+/// stride is left out: it still holds the start from the placed stand, where all four paws land together.
+#[test]
+fn steady_lane_strides_label_as_their_gait() {
+    for (scene, want) in [
+        ("a-walk", Gait::Walk),
+        ("a-trot", Gait::Trot),
+        ("a-gallop", Gait::Gallop),
+        ("a-prowl", Gait::Walk),
+    ] {
+        let t = cached(scene, opts(scene, Rate::Capture));
+        let frames = by_kind(t, RecordKind::Frame);
+        let state = gait_state(scene).expect("a lane run");
+        let labels = label_gaits(&gait_window(&frames, state));
+        assert!(labels.len() >= 3, "{scene}: {} strides", labels.len());
+        let wrong: Vec<_> = labels[1..]
+            .iter()
+            .filter(|l| l.gait != Some(want))
+            .collect();
+        assert!(wrong.is_empty(), "{scene}: {wrong:?}");
+    }
 }

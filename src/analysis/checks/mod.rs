@@ -2,7 +2,8 @@
 //! `#[test]` per metric id, passing when the id is in band in every scene it lists. One file per area.
 //!
 //! A check today's cat fails is `#[ignore]`d with its baseline and target; turn it on by deleting the
-//! ignore once the cat meets it. `every_metric_is_checked` fails when `score` grows an id with no check.
+//! ignore once the cat meets it. `every_metric_is_checked` fails when `score` grows an id with no check,
+//! and `baseline` fails when any scene's metrics differ from the stored ones.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};

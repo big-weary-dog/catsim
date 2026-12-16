@@ -14,7 +14,10 @@
 //!   phase (paw contact to paw contact), averaged over strides and both sides, against
 //!   `gaits.walk.joint_curves`; RMS in degrees, passing under `CURVE_BAND_DEG` (the curves give no range).
 //!
-//! Paw contact (`footfalls`) is the one source of stances, strides, footfall phases and duty factors.
+//! Paw contact (`footfalls`) is the one source of stances, strides, footfall phases and duty factors, and
+//! so of each stride's gait label (`label_gaits`). The gait metrics take their window (`score_gait`): a
+//! scene's `gait_window`, or a run of labelled strides (`label_windows`); `transitions` scores the
+//! walk-trot and trot-gallop speeds from the labels.
 //! A value of NaN means the scene should have measured it but the run never showed it; it fails.
 
 use std::collections::BTreeMap;
@@ -310,62 +313,76 @@ pub fn score(scene: &str, t: &Telemetry) -> Vec<Metric> {
     let frames: Vec<&Record> = by_kind(t, RecordKind::Frame);
     let fixed: Vec<&Record> = by_kind(t, RecordKind::Fixed);
     let mut out = Vec::new();
-    let mut check = |id: &str, value: f64, unit: &'static str| {
-        let c = reference.check(id);
-        out.push(
-            Metric::new(id, value, c.min, c.max, unit)
-                .from(format!("checks.{id} [{}]", c.src.join(", "))),
-        );
-    };
 
     if let Some(first) = frames.iter().find(|r| !r.bones.is_empty()) {
         for (id, value) in bone_ratios(first) {
-            check(id, value, "ratio");
+            out.push(checked(id, value, "ratio"));
         }
     }
     let standing = settled(&frames);
     if !standing.is_empty() {
         for (id, value, unit) in stance(&standing) {
-            check(id, value, unit);
+            out.push(checked(id, value, unit));
         }
     }
-    check("rom_all_joints", rom_violation(reference, &frames), "deg");
+    out.push(checked(
+        "rom_all_joints",
+        rom_violation(reference, &frames),
+        "deg",
+    ));
 
-    if let Some(gait) = gait_of(scene) {
-        for (id, value, unit) in gait_metrics(gait, &frames, &standing) {
-            check(id, value, unit);
-        }
+    if let Some((gait, state)) = gait_of(scene) {
+        out.extend(score_gait(gait, &gait_window(&frames, state), &standing));
     }
     if ["a-charge", "a-jump-ledge", "a-jump-long"].contains(&scene) {
         let since = frames.get(placed(&frames)).map_or(0.0, |r| r.t);
         let frames: Vec<&Record> = frames.iter().copied().filter(|r| r.t >= since).collect();
         let fixed: Vec<&Record> = fixed.iter().copied().filter(|r| r.t >= since).collect();
         let (speed, launch, gravity) = jump(&frames, &fixed);
-        check("jump_takeoff_speed", speed, "m/s");
-        check("jump_launch_duration", launch, "s");
-        check("jump_gravity", gravity, "m/s^2");
+        out.push(checked("jump_takeoff_speed", speed, "m/s"));
+        out.push(checked("jump_launch_duration", launch, "s"));
+        out.push(checked("jump_gravity", gravity, "m/s^2"));
     }
     if ["a-drop-05", "a-drop-10", "a-jump-long"].contains(&scene) {
         let (fore_first, buffer) = landing(&frames);
-        check("landing_fore_first", fore_first, "s");
-        check("landing_fore_buffer", buffer, "s");
+        out.push(checked("landing_fore_first", fore_first, "s"));
+        out.push(checked("landing_fore_buffer", buffer, "s"));
     }
     if scene == "a-righting" {
         let (front_before_rear, total) = righting(&frames);
-        check("righting_front_before_rear", front_before_rear, "s");
-        check("righting_total", total, "s");
+        out.push(checked(
+            "righting_front_before_rear",
+            front_before_rear,
+            "s",
+        ));
+        out.push(checked("righting_total", total, "s"));
     }
     let bend = max_bend(&frames);
     if scene.starts_with("a-turn-") {
-        check("turn_lean", lean_error(&frames), "deg");
-        check("spine_lateral_per_joint", bend, "deg");
+        out.push(checked("turn_lean", lean_error(&frames), "deg"));
+        out.push(checked("spine_lateral_per_joint", bend, "deg"));
     }
 
     out.extend(invariants(scene, t, &frames, &fixed, bend));
-    if gait_of(scene) == Some(Gait::Walk) {
+    if gait_of(scene).is_some_and(|(gait, _)| gait == Gait::Walk) {
         out.extend(curve_errors(reference, &gait_window(&frames, "Walk")));
     }
     out
+}
+
+/// Reference check `id` at `value`, with its band and sources.
+fn checked(id: &str, value: f64, unit: &'static str) -> Metric {
+    let c = CatReference::get().check(id);
+    Metric::new(id, value, c.min, c.max, unit).from(format!("checks.{id} [{}]", c.src.join(", ")))
+}
+
+/// The metrics of `gait` measured over `window`: a scene's `gait_window`, or a run of strides from
+/// `label_windows`. `standing` is the settled stand a prowl's crouch is measured against.
+pub fn score_gait(gait: Gait, window: &[&Record], standing: &[&Record]) -> Vec<Metric> {
+    gait_metrics(gait, window, standing)
+        .into_iter()
+        .map(|(id, value, unit)| checked(id, value, unit))
+        .collect()
 }
 
 /// A markdown table of `metrics`.
@@ -385,36 +402,29 @@ pub fn table(metrics: &[Metric]) -> String {
     s
 }
 
+/// A gait: one of Hildebrand's footfall patterns (`label_gaits`), or the prowl a scene measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gait {
+pub enum Gait {
     Walk,
     Trot,
+    Pace,
+    HalfBound,
     Gallop,
     Prowl,
 }
 
 /// The movement state a gait scene measures, by name (`MoveState`).
 pub fn gait_state(scene: &str) -> Option<&'static str> {
-    gait_of(scene).map(Gait::state)
+    gait_of(scene).map(|(_, state)| state)
 }
 
-impl Gait {
-    fn state(self) -> &'static str {
-        match self {
-            Gait::Walk => "Walk",
-            Gait::Trot => "Trot",
-            Gait::Gallop => "Gallop",
-            Gait::Prowl => "Prowl",
-        }
-    }
-}
-
-fn gait_of(scene: &str) -> Option<Gait> {
+/// A gait scene's gait, and the movement state whose steady run (`gait_window`) measures it.
+fn gait_of(scene: &str) -> Option<(Gait, &'static str)> {
     match scene {
-        "a-walk" => Some(Gait::Walk),
-        "a-trot" => Some(Gait::Trot),
-        "a-gallop" => Some(Gait::Gallop),
-        "a-prowl" => Some(Gait::Prowl),
+        "a-walk" => Some((Gait::Walk, "Walk")),
+        "a-trot" => Some((Gait::Trot, "Trot")),
+        "a-gallop" => Some((Gait::Gallop, "Gallop")),
+        "a-prowl" => Some((Gait::Prowl, "Prowl")),
         _ => None,
     }
 }
@@ -698,13 +708,128 @@ pub fn gait_window<'a>(records: &[&'a Record], state: &str) -> Vec<&'a Record> {
     }
 }
 
+/// One stride (`Footfalls::strides`, LH touchdown to the next) and the gait its footfalls make; `None` when
+/// a paw does not touch down inside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Labelled {
+    pub stride: Stride,
+    pub gait: Option<Gait>,
+}
+
+/// Labels each stride of `records` (from `footfalls`) by Hildebrand's footfall patterns: each paw's
+/// touchdown phase in the stride (LH = 0) against the reference's `gaits.*.footfall_phase` for walk,
+/// trot, pace, half-bound and the rotary and transverse gallops, as recorded and mirrored left for right;
+/// the nearest pattern, by summed phase distance, names the stride. The phases alone separate these
+/// gaits; duty factor does not change the label.
+pub fn label_gaits(records: &[&Record]) -> Vec<Labelled> {
+    let g = &CatReference::get().gaits;
+    let patterns = [
+        (Gait::Walk, &g.walk.footfall_phase),
+        (Gait::Trot, &g.trot.footfall_phase),
+        (Gait::Pace, &g.pace.footfall_phase),
+        (Gait::HalfBound, &g.half_bound.footfall_phase),
+        (Gait::Gallop, &g.gallop_rotary.footfall_phase),
+        (Gait::Gallop, &g.gallop_transverse.footfall_phase),
+    ]
+    .map(|(gait, p)| (gait, [p.lf, p.rf, p.lh, p.rh]));
+    let ff = footfalls(records);
+    ff.strides
+        .iter()
+        .map(|s| {
+            let phases: Option<Vec<f64>> = ff
+                .stances
+                .iter()
+                .map(|stances| {
+                    let touch = stances
+                        .iter()
+                        .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)?;
+                    Some(f64::from((touch.t_on - s.t0) / (s.t1 - s.t0)))
+                })
+                .collect();
+            let gait = phases.map(|p| {
+                let [lf, rf, _, rh] = [p[0], p[1], p[2], p[3]];
+                // Left for right: RH becomes the stride's start.
+                let mirrored = [rf - rh, lf - rh, 0.0, -rh];
+                let distance = |pattern: &[f64; 4]| {
+                    [[lf, rf, 0.0, rh], mirrored]
+                        .iter()
+                        .map(|q| {
+                            (0..4)
+                                .map(|leg| phase_gap(q[leg], pattern[leg]))
+                                .sum::<f64>()
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                };
+                patterns
+                    .iter()
+                    .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+                    .map_or(Gait::Walk, |(gait, _)| *gait)
+            });
+            Labelled { stride: *s, gait }
+        })
+        .collect()
+}
+
+/// The runs of consecutive strides labelled `gait`, each as the records `score_gait` measures it over:
+/// from the record before its first touchdown (so `footfalls` sees that touchdown) to its last stride's
+/// closing touchdown.
+pub fn label_windows<'a>(
+    records: &[&'a Record],
+    labels: &[Labelled],
+    gait: Gait,
+) -> Vec<Vec<&'a Record>> {
+    labels
+        .chunk_by(|a, b| a.gait == b.gait)
+        .filter(|run| run[0].gait == Some(gait))
+        .map(|run| records[run[0].stride.i0 - 1..=run[run.len() - 1].stride.i1].to_vec())
+        .collect()
+}
+
+/// `walk_trot_transition` and `trot_gallop_transition`: the body's mean speed over the two strides where
+/// the label first changes between those gaits, in either direction (strides of other gaits, or
+/// unlabelled, are skipped). For the trot-gallop change "gallop" is the first asymmetrical gait, half-bound
+/// or gallop. NaN when the labels never make the change.
+pub fn transitions(records: &[&Record], labels: &[Labelled]) -> [Metric; 2] {
+    let change = |slow: &[Gait], fast: &[Gait]| {
+        let side = |l: &Labelled| match l.gait {
+            Some(g) if slow.contains(&g) => Some((false, l.stride)),
+            Some(g) if fast.contains(&g) => Some((true, l.stride)),
+            _ => None,
+        };
+        let sides: Vec<(bool, Stride)> = labels.iter().filter_map(side).collect();
+        sides
+            .windows(2)
+            .find(|w| w[0].0 != w[1].0)
+            .map_or(f64::NAN, |w| {
+                let (a, b) = (w[0].1, w[1].1);
+                mean(
+                    records[a.i0..=a.i1]
+                        .iter()
+                        .chain(&records[b.i0..=b.i1])
+                        .filter_map(|r| r.body.map(|b| f64::from(b.velocity.xz().length()))),
+                )
+            })
+    };
+    [
+        checked(
+            "walk_trot_transition",
+            change(&[Gait::Walk], &[Gait::Trot]),
+            "m/s",
+        ),
+        checked(
+            "trot_gallop_transition",
+            change(&[Gait::Trot], &[Gait::HalfBound, Gait::Gallop]),
+            "m/s",
+        ),
+    ]
+}
+
 fn gait_metrics(
     gait: Gait,
-    frames: &[&Record],
+    window: &[&Record],
     standing: &[&Record],
 ) -> Vec<(&'static str, f64, &'static str)> {
-    let window = gait_window(frames, gait.state());
-    let ff = footfalls(&window);
+    let ff = footfalls(window);
     let period = ff.period();
     let frequency = 1.0 / period;
     let stride_length = mean(ff.strides.iter().map(|s| {
@@ -733,7 +858,7 @@ fn gait_metrics(
                 let map = skeleton_map(r);
                 both_sides(&Skeleton(&map), "scapula_top").map(|p| p.y)
             };
-            let (width, register) = prints(&window, &ff, stride_length);
+            let (width, register) = prints(window, &ff, stride_length);
             vec![
                 ("walk_stride_length_at_0.6", stride_length, "m"),
                 ("walk_frequency_at_0.6", frequency, "Hz"),
@@ -754,33 +879,29 @@ fn gait_metrics(
                 ("walk_register", register, "fraction"),
                 (
                     "foot_slip_stance",
-                    slips(&window, &ff).into_iter().fold(f64::NAN, f64::max),
+                    slips(window, &ff).into_iter().fold(f64::NAN, f64::max),
                     "m",
                 ),
-                ("walk_paw_clearance", clearance(&window, &ff), "m"),
-                (
-                    "walk_com_bob_pp",
-                    per_stride_pp(&window, &ff, pelvis_y),
-                    "m",
-                ),
+                ("walk_paw_clearance", clearance(window, &ff), "m"),
+                ("walk_com_bob_pp", per_stride_pp(window, &ff, pelvis_y), "m"),
                 (
                     "walk_shoulder_bob_pp",
-                    per_stride_pp(&window, &ff, withers_y),
+                    per_stride_pp(window, &ff, withers_y),
                     "m",
                 ),
                 (
                     "walk_head_vertical_pp",
-                    per_stride_pp(&window, &ff, |r| r.bones.get("head").map(|p| p.at.y)),
+                    per_stride_pp(window, &ff, |r| r.bones.get("head").map(|p| p.at.y)),
                     "m",
                 ),
                 (
                     "walk_head_pitch_pp",
-                    per_stride_pp(&window, &ff, |r| Some(r.head.pitch_deg)),
+                    per_stride_pp(window, &ff, |r| Some(r.head.pitch_deg)),
                     "deg",
                 ),
                 (
                     "walk_spine_pitch_pp",
-                    per_stride_pp(&window, &ff, spine_pitch),
+                    per_stride_pp(window, &ff, spine_pitch),
                     "deg",
                 ),
             ]
@@ -794,6 +915,12 @@ fn gait_metrics(
             ),
             ("trot_frequency", frequency, "Hz"),
         ],
+        Gait::Pace => Vec::new(),
+        Gait::HalfBound => vec![(
+            "halfbound_hind_sep",
+            phase_gap(ff.phase[rh], ff.phase[lh]),
+            "phase",
+        )],
         Gait::Gallop => vec![
             ("gallop_frequency", frequency, "Hz"),
             ("gallop_duty", duty_all, "fraction"),
@@ -809,12 +936,12 @@ fn gait_metrics(
             ),
             (
                 "gallop_com_bob_pp",
-                per_stride_pp(&window, &ff, pelvis_y),
+                per_stride_pp(window, &ff, pelvis_y),
                 "m",
             ),
             (
                 "gallop_spine_pitch_pp",
-                per_stride_pp(&window, &ff, spine_pitch),
+                per_stride_pp(window, &ff, spine_pitch),
                 "deg",
             ),
         ],
@@ -829,7 +956,7 @@ fn gait_metrics(
             vec![
                 (
                     "crouch_hip_height_ratio",
-                    joint_height(&window, "hip") / joint_height(standing, "hip"),
+                    joint_height(window, "hip") / joint_height(standing, "hip"),
                     "ratio",
                 ),
                 ("crouch_stride_scale", stride_length / walk_stride, "ratio"),
@@ -1493,11 +1620,16 @@ mod tests {
     /// A walk along +X at `speed` with stride period `period`, LH first, each leg touching down at its
     /// `phase` and standing for `duty` of the stride. `slide` moves the LF paw this far over each stance.
     fn walk(phase: [f32; 4], duty: f32, slide: f32) -> Vec<Record> {
-        let (speed, period, seconds) = (0.6, 0.75, 6.0);
+        with_paw_velocities(stepping(phase, duty, slide, 0.6, 0.0))
+    }
+
+    /// `walk`'s paws at `speed` for 6 s from game time `from`, without paw velocities.
+    fn stepping(phase: [f32; 4], duty: f32, slide: f32, speed: f32, from: f32) -> Vec<Record> {
+        let (period, seconds) = (0.75, 6.0);
         let stride = speed * period;
-        let records = (0..(seconds * HZ) as usize)
+        (0..(seconds * HZ) as usize)
             .map(|i| {
-                let t = i as f32 / HZ;
+                let t = from + i as f32 / HZ;
                 let mut r = record(t, "Walk");
                 r.root.at = Vec3::new(speed * t, 0.0, 0.0);
                 r.input.move_dir = Vec2::X;
@@ -1532,8 +1664,7 @@ mod tests {
                 }
                 r
             })
-            .collect();
-        with_paw_velocities(records)
+            .collect()
     }
 
     const LATERAL_SEQUENCE: [f32; 4] = [0.2, 0.7, 0.0, 0.5];
@@ -1543,6 +1674,89 @@ mod tests {
             .iter()
             .find(|m| m.id == id)
             .unwrap_or_else(|| panic!("no metric `{id}`"))
+    }
+
+    /// Touchdown phases (LF, RF, LH, RH) of the reference's patterns, and a right-lead rotary gallop.
+    const TROT: [f32; 4] = [0.52, 0.02, 0.0, 0.5];
+    const PACE: [f32; 4] = [0.05, 0.55, 0.0, 0.5];
+    const HALF_BOUND: [f32; 4] = [0.5, 0.75, 0.0, 0.02];
+    const GALLOP_RIGHT_LEAD: [f32; 4] = [0.5, 0.25, 0.0, 0.89];
+
+    fn labels_of(records: &[Record]) -> Vec<Option<Gait>> {
+        let refs: Vec<&Record> = records.iter().collect();
+        label_gaits(&refs).iter().map(|l| l.gait).collect()
+    }
+
+    #[test]
+    fn strides_are_labelled_by_their_footfall_pattern() {
+        for (phase, duty, want) in [
+            (LATERAL_SEQUENCE, 0.65, Gait::Walk),
+            (TROT, 0.45, Gait::Trot),
+            (PACE, 0.6, Gait::Pace),
+            (HALF_BOUND, 0.3, Gait::HalfBound),
+            (GALLOP_RIGHT_LEAD, 0.3, Gait::Gallop),
+        ] {
+            let labels = labels_of(&walk(phase, duty, 0.0));
+            assert!(labels.len() >= 6, "{want:?}: {labels:?}");
+            assert!(
+                labels.iter().all(|l| *l == Some(want)),
+                "{want:?}: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_labelled_walk_window_scores_as_the_scene_does() {
+        let records = walk(LATERAL_SEQUENCE, 0.65, 0.0);
+        let refs: Vec<&Record> = records.iter().collect();
+        let labels = label_gaits(&refs);
+        let windows = label_windows(&refs, &labels, Gait::Walk);
+        assert_eq!(windows.len(), 1);
+        assert!(label_windows(&refs, &labels, Gait::Trot).is_empty());
+        let metrics = score_gait(Gait::Walk, &windows[0], &[]);
+        let ff = footfalls(&windows[0]);
+        assert_eq!(
+            ff.strides.len(),
+            labels.len(),
+            "the window keeps every stride"
+        );
+        for id in [
+            "walk_LF_phase",
+            "walk_RH_phase",
+            "walk_duty_hind",
+            "walk_frequency_at_0.6",
+        ] {
+            assert!(find(&metrics, id).pass, "{:?}", find(&metrics, id));
+        }
+    }
+
+    #[test]
+    fn transitions_are_the_speed_where_the_label_changes_either_way() {
+        let up = |a: [f32; 4], da: f32, b: [f32; 4], db: f32, v: [f32; 2]| {
+            let mut records = stepping(a, da, 0.0, v[0], 0.0);
+            records.extend(stepping(b, db, 0.0, v[1], 6.0));
+            with_paw_velocities(records)
+        };
+        let score = |records: Vec<Record>| {
+            let refs: Vec<&Record> = records.iter().collect();
+            transitions(&refs, &label_gaits(&refs)).map(|m| m.value)
+        };
+        let between = |v: f64, lo: f64, hi: f64| v > lo && v < hi;
+
+        let [walk_trot, trot_gallop] = score(up(LATERAL_SEQUENCE, 0.65, TROT, 0.45, [0.8, 1.2]));
+        assert!(
+            between(walk_trot, 0.8, 1.2) && trot_gallop.is_nan(),
+            "{walk_trot} {trot_gallop}"
+        );
+        let [walk_trot, _] = score(up(TROT, 0.45, LATERAL_SEQUENCE, 0.65, [1.2, 0.8]));
+        assert!(between(walk_trot, 0.8, 1.2), "{walk_trot}");
+        let [walk_trot, trot_gallop] = score(up(TROT, 0.45, HALF_BOUND, 0.3, [1.6, 2.4]));
+        assert!(
+            walk_trot.is_nan() && between(trot_gallop, 1.6, 2.4),
+            "{trot_gallop}"
+        );
+        let [_, trot_gallop] = score(up(GALLOP_RIGHT_LEAD, 0.3, TROT, 0.45, [2.4, 1.6]));
+        assert!(between(trot_gallop, 1.6, 2.4), "{trot_gallop}");
     }
 
     #[test]
