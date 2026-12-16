@@ -9,7 +9,7 @@
 //! avian's step the harness measures (fall, slip, work, head motion) and, with `record`, writes a
 //! `telemetry::Record` from the segments' bones (`Record::from_bones`), so `analysis::metrics` scores it.
 //!
-//! `optimise` is `catsim --physcat-optimise p0`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
+//! `optimise` is `catsim --physcat-optimise <p0|p1>`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
 //! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
 
 pub mod body;

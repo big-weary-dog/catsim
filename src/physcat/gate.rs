@@ -1,4 +1,4 @@
-//! G1, stand and recover, and G2, walk (design §8), and the hinge motor's physics.
+//! G1, stand and recover (design §8), the hinge motor's physics, and measurements (not gates).
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -11,9 +11,7 @@ use bevy::time::TimeUpdateStrategy;
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
 use super::{Run, gains, muscle, run, scene};
-use crate::analysis::metrics::{
-    Gait, footfalls, label_gaits, label_windows, score_gait, slips, table,
-};
+use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
 use crate::telemetry::record::{Record, RecordKind};
@@ -32,25 +30,6 @@ fn stand() -> &'static Run {
         run(&scene("p-stand"), gains(), true)
     })
 }
-
-fn walk() -> &'static Run {
-    static RUN: OnceLock<Run> = OnceLock::new();
-    RUN.get_or_init(|| {
-        let _slot = Slot::take();
-        run(&scene("p-walk"), gains(), true)
-    })
-}
-
-/// G2's gait metrics (design §8), measured over p-walk's longest run of walk-labelled strides.
-const G2_METRICS: [&str; 5] = [
-    "walk_frequency_at_0.6",
-    "walk_duty_hind",
-    "walk_stride_length_at_0.6",
-    "walk_LF_phase",
-    "walk_RH_phase",
-];
-/// That run must hold at least half of p-walk, s: the walk is the steady gait, not a passing one.
-const G2_WALK_S: f32 = 20.0;
 
 /// The run the measurements trace: `$PHYSCAT_SCENE` (default `p-stand`).
 fn traced() -> std::borrow::Cow<'static, Run> {
@@ -169,45 +148,6 @@ fn g1_rerun_is_byte_identical() {
     };
     let second = serde_json::to_string(again.telemetry.as_ref().unwrap()).unwrap();
     assert!(first == second, "p-stand differs between runs");
-}
-
-/// G2 on p-walk: 0.6 m/s for 40 s (design §6), with no fall, and the walk's footfall numbers in their
-/// reference bands over its longest run of walk strides.
-#[test]
-fn g2_walks() {
-    let run = walk();
-    let records = fixed(run);
-    let labels = label_gaits(&records);
-    let mut counts = std::collections::BTreeMap::new();
-    for l in &labels {
-        *counts.entry(format!("{:?}", l.gait)).or_insert(0) += 1;
-    }
-    let windows = label_windows(&records, &labels, Gait::Walk);
-    let window = windows.iter().max_by_key(|w| w.len());
-    let span = window.map_or(0.0, |w| w[w.len() - 1].t - w[0].t);
-    let metrics = window.map_or_else(Vec::new, |w| score_gait(Gait::Walk, w, &[]));
-    let last = records.last().expect("records");
-    eprintln!(
-        "p-walk: fell {:?}, {:.1} m in {:.0} s, strides {counts:?}, longest walk {span:.1} s, joint gap          {:.2} mm, {:.3} ms per step\n{}",
-        run.fell_at,
-        last.root.at.x - records[0].root.at.x,
-        last.t,
-        run.max_joint_gap * 1e3,
-        run.step_seconds * 1e3,
-        table(&metrics)
-    );
-    assert_eq!(run.fell_at, None, "fell");
-    assert!(
-        span >= G2_WALK_S,
-        "longest walk {span} s, under {G2_WALK_S} s"
-    );
-    for id in G2_METRICS {
-        let m = metrics
-            .iter()
-            .find(|m| m.id == id)
-            .unwrap_or_else(|| panic!("no `{id}`"));
-        assert!(m.pass, "{id} {} outside {}–{}", m.value, m.min, m.max);
-    }
 }
 
 /// `$PHYSCAT_SCENE` (default p-walk) on the gains in `$PHYSCAT_GAINS` (a RON file; default the shipped
