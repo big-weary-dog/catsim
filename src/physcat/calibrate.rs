@@ -381,7 +381,18 @@ fn sigma_n() -> String {
     r
 }
 
-/// p-stand on the shipped gains for a diagnostic: `$CAL_WL` (w_H 0) and `$CAL_DROP` swap the weights and
+/// Standing still 30 s, facing as p-stand does.
+fn still() -> Scene {
+    Scene {
+        name: "p-stand-still",
+        seconds: 30.0,
+        perturbations: Vec::new(),
+        speed: Vec::new(),
+        yaw: scene("p-stand").yaw,
+    }
+}
+
+/// p-stand on the shipped gains for a diagnostic (with `$CAL_WL`, 30 s standing still instead): `$CAL_WL` (w_H 0) and `$CAL_DROP` swap the weights and
 /// the spawn height (seed 1, no kick); without them, the shipped controller and the scenes' drop.
 fn diagnostic_run() -> Run {
     match (std::env::var("CAL_WL"), std::env::var("CAL_DROP")) {
@@ -397,7 +408,7 @@ fn diagnostic_run() -> Run {
                 1,
             );
             let _slot = Slot::take();
-            run_on(&scene("p-stand"), ctl, d.parse().expect("a number"), true)
+            run_on(&still(), ctl, d.parse().expect("a number"), true)
         }
         _ => {
             let _slot = Slot::take();

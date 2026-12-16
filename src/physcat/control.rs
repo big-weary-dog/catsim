@@ -875,6 +875,45 @@ mod tests {
         assert!((0.5..0.7).contains(&fore), "{fore}");
     }
 
+    /// The fore–aft term holds the standing load split (amendment §3.1, R5): 30 s standing still from
+    /// contact, the fore pair's share of the ground's vertical force, in 1 s means from 1 s on, within
+    /// `SPLIT_BAND` of the standing share.
+    #[test]
+    fn standing_holds_the_load_split() {
+        const SPLIT_BAND: f32 = 0.05;
+        let loads = BODY.standing_loads();
+        let standing = loads[0] + loads[1];
+        let stand = super::super::scene("p-stand");
+        let scene = super::super::Scene {
+            name: "p-stand-still",
+            seconds: 30.0,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: stand.yaw,
+        };
+        let run = super::super::run_on(
+            &scene,
+            Controller::new(super::super::gains(), 0.0),
+            0.0,
+            true,
+        );
+        assert_eq!(run.fell_at, None, "fell");
+        let per_s = super::super::PHYSICS_HZ as usize;
+        for (k, second) in run.trace.chunks(per_s).enumerate().skip(1) {
+            let (fore, all) = second.iter().fold((0.0, 0.0), |(f, a), tr| {
+                (
+                    f + tr.grf[0].y + tr.grf[1].y,
+                    a + tr.grf.iter().map(|g| g.y).sum::<f32>(),
+                )
+            });
+            let share = fore / all;
+            assert!(
+                (share - standing).abs() <= SPLIT_BAND,
+                "second {k}: fore share {share:.3}, standing {standing:.3}"
+            );
+        }
+    }
+
     #[test]
     fn ik_at_the_rest_paw_gives_the_rest_pose() {
         let s = rest_state();
