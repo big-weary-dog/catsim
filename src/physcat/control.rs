@@ -176,6 +176,8 @@ pub struct Controller {
     pub phase: [f32; 4],
     /// Each swing's start: the paw centre where it lifted.
     lift: [Vec3; 4],
+    /// Each stance's anchor: the paw centre where it touched down, on the ground.
+    anchor: [Option<Vec3>; 4],
     loads: VecDeque<[f32; 4]>,
     trunks: VecDeque<Trunk>,
     drive_integral: f32,
@@ -267,6 +269,7 @@ impl Controller {
             gains,
             phase,
             lift: [Vec3::ZERO; 4],
+            anchor: [None; 4],
             loads: VecDeque::new(),
             trunks: VecDeque::new(),
             drive_integral: 0.0,
@@ -335,6 +338,11 @@ impl Controller {
             let after = (before + rate * dt).rem_euclid(TAU);
             if before >= PI && after < PI {
                 self.lift[leg] = paw_centre(body, s, leg).0;
+                self.anchor[leg] = None;
+            }
+            if after >= PI && self.anchor[leg].is_none() {
+                let (c, r) = paw_centre(body, s, leg);
+                self.anchor[leg] = Some(c.with_y(r));
             }
             self.phase[leg] = after;
         }
@@ -489,13 +497,17 @@ impl Controller {
                 let force = Vec3::Y * vertical(leg) + (heading * push + right * lateral) / n;
                 let contact = paw - Vec3::Y * r;
                 ground.push((contact, force));
-                for &seg in segs {
+                // The posture the hinges hold: the paw at its anchor, so a planted paw feels only the
+                // asked force and an unloaded one stays where it landed.
+                let anchor = self.anchor[leg].expect("a stance leg is anchored");
+                let set = leg_ik(body, s, leg, anchor);
+                for (&seg, theta) in segs.iter().zip(set) {
                     let h = body.segments[seg].hinge.expect("leg hinge");
                     let parent = body.segments[seg].parent.expect("leg parent");
                     let a = s[parent].rot * h.axis;
                     let tau = a.cross(contact - s[seg].pos).dot(-force);
                     let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                    cmd.theta_eq = self.standing_angles[seg] + tau / cmd.k;
+                    cmd.theta_eq = theta + tau / cmd.k;
                     out[seg] = Some(cmd);
                 }
             } else {

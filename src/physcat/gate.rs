@@ -684,8 +684,8 @@ fn paw_bench_measures() {
     }
 }
 
-/// The side push measured (an open G1 finding): every step from 9.8 s to 12 s of `p-stand` as CSV in
-/// `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and the centre of mass against the stance paws' span,
+/// The side push measured (an open G1 finding): every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to
+/// `$PHYSCAT_TRACE_TO`) of `p-stand` as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and the centre of mass against the stance paws' span,
 /// each leg's phase and load, and each ab/adduction and hip hinge's commanded torque against its cap.
 #[test]
 #[ignore = "a measurement, not a gate"]
@@ -712,7 +712,9 @@ fn push_trace() {
         write!(out, ",paw{leg}_x,paw{leg}_y").unwrap();
     }
     out.push('\n');
-    for tr in run.trace.iter().filter(|tr| (9.8..12.0).contains(&tr.t)) {
+    let from: f32 = std::env::var("PHYSCAT_TRACE_FROM").map_or(9.8, |v| v.parse().unwrap());
+    let to: f32 = std::env::var("PHYSCAT_TRACE_TO").map_or(12.0, |v| v.parse().unwrap());
+    for tr in run.trace.iter().filter(|tr| (from..to).contains(&tr.t)) {
         let b = tr.balance;
         let (lo, hi) = b.base.unwrap_or((f32::NAN, f32::NAN));
         write!(
