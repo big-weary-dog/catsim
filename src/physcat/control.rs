@@ -15,8 +15,9 @@
 //!   belongs to placement) and one fore–aft term F_x* = m·(K_v·(v* − v) + K_x·∫(v* − v)), the only owner of
 //!   fore–aft motion (standing, its integral holds position). The effort QP (`qp`, §3.2) shares it over the
 //!   paws on the ground, each weighted by its support cᵢ = clamp(f(V_E)/0.15, 0.05, 1). A stance leg follows
-//!   its paw: its set-point is the IK of the paw where it is with the girdle at standing height, plus
-//!   Jᵀ·(−F)/k, so the hip extends as the trunk passes over the paw.
+//!   its paw: its set-point is its own posture plus (Jᵀ·(−F) + its segments' weight)/k, so it holds no
+//!   posture of its own (an IK posture there pushed fore–aft against F_x*) and the hip extends as the trunk
+//!   passes over the paw.
 //! - **Swing** (F): the paw moves from where it lifted to the placement target (design §4, Kim et al. 2019:
 //!   the girdle, plus half the leg's last stance time's travel, the capture term and the heading term) on
 //!   a sine arc over s = (t − t_F,on)/T̂_F, clamped at 1, T̂_F the leg's last flexion. Before the predicted
@@ -51,8 +52,12 @@ pub const ALPHA_STAND: f64 = 0.02;
 pub const ALPHA_KNOTS_MPS: [f32; 4] = [0.3, 0.6, 1.5, 3.0];
 /// The highest α commanded (amendment §2.8 B5, measured on this body).
 pub const ALPHA_CAP: f64 = 0.4;
-/// The network's sensory weights (amendment §2.8 B4).
-pub const WEIGHTS: Weights = Weights::UNCALIBRATED;
+/// The network's sensory weights (amendment §2.8 B4): w_L 10 until calibration, the w_L that stood on the
+/// physics body before P0.
+pub const WEIGHTS: Weights = Weights {
+    w_l: 10.0,
+    ..Weights::UNCALIBRATED
+};
 /// The network's noise seed (amendment §2.7: fixed per scene).
 pub const SPINAL_SEED: u64 = 1;
 /// The network settles this long at α 0.02 and standing loads before the scene starts, s.
@@ -244,8 +249,6 @@ pub struct Controller {
     speed_integral: f32,
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
-    /// Each girdle's standing height over its paw's lowest point, m.
-    girdle_height: [f32; 4],
     /// The hip signal's angles (amendment §2.4): the girdle-to-paw line from vertical, standing and with
     /// the paw `paw_liftoff_behind_hip_m` behind the girdle, rad.
     hip_rest: [f32; 4],
@@ -349,7 +352,6 @@ impl Controller {
         let pose = body.pose(&body.standing_angles());
         let paws = body.standing_paws();
         let behind = CatReference::get().value("gaits.walk.paw_liftoff_behind_hip_m") as f32;
-        let mut girdle_height = [0.0; 4];
         let mut hip_rest = [0.0; 4];
         let mut hip_limit = [0.0; 4];
         for leg in 0..4 {
@@ -358,7 +360,6 @@ impl Controller {
             let girdle = pose[girdle_point(body, leg)].0;
             let paw = paws[leg] - Vec3::Y * r;
             let down = girdle.y - paw.y;
-            girdle_height[leg] = down;
             // Standing faces −Z: behind is +Z.
             hip_rest[leg] = (paw.z - girdle.z).atan2(down);
             hip_limit[leg] = behind.atan2(down);
@@ -383,7 +384,6 @@ impl Controller {
             trunks: VecDeque::new(),
             speed_integral: 0.0,
             standing_height,
-            girdle_height,
             hip_rest,
             hip_limit,
             standing_paws: paws,
@@ -622,6 +622,19 @@ impl Controller {
             base,
         };
 
+        // The torque a leg hinge needs to hold up the segments below it (the lever's sign).
+        let weight = |seg: usize| {
+            let a = s[body.segments[seg].parent.expect("leg parent")].rot
+                * body.segments[seg].hinge.expect("leg hinge").axis;
+            let mut moment = Vec3::ZERO;
+            for (i, part) in body.segments.iter().enumerate() {
+                if super::body::descends(body, i, seg) {
+                    moment += (world(body, s, i, part.com) - s[seg].pos)
+                        .cross(Vec3::NEG_Y * part.mass * G);
+                }
+            }
+            -a.dot(moment)
+        };
         for leg in 0..4 {
             let segs = &body.legs[leg];
             let (_, r) = paw_centre(body, s, leg);
@@ -629,13 +642,12 @@ impl Controller {
             let contact = contact_of(leg);
             match self.state[leg] {
                 LegState::Stance => {
-                    // The paw where it is, the girdle at its standing height over it.
-                    let girdle = s[girdle_point(body, leg)].pos;
-                    let target = contact.with_y(girdle.y - self.girdle_height[leg] + r);
-                    let set = leg_ik(body, s, leg, target);
+                    // The leg's own posture, so the set-point is Jᵀ F / k (and the leg's weight) alone: the QP
+                    // owns height, pitch and F_x* (amendment §3.1); an IK posture here pushed fore–aft too.
+                    let set = segs.iter().map(|&seg| hinge_angle(body, s, seg).0);
                     for (&seg, theta) in segs.iter().zip(set) {
                         let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, theta);
-                        cmd.theta_eq += lever(seg, contact).dot(force) / cmd.k;
+                        cmd.theta_eq += (lever(seg, contact).dot(force) + weight(seg)) / cmd.k;
                         out[seg] = Some(cmd);
                     }
                 }

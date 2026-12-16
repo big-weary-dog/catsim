@@ -315,6 +315,8 @@ fn calibration_report() {
         "c" => stage_c(env_f64("CAL_WL"), env_f64("CAL_WH"), env_f64("CAL_CAP")),
         "sigma" => sigma_n(),
         "fall" => fall_trace(),
+        "foreaft" => fore_aft(),
+        "limits" => limits(),
         other => panic!("no stage {other}"),
     };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".scratch/calibrate");
@@ -379,12 +381,10 @@ fn sigma_n() -> String {
     r
 }
 
-/// Why p-stand falls on the shipped gains: each leg's state (F flexion, S search, T stance), filtered n̂
-/// (BW) and flexor output f(V_F) every 10 ms to the fall, with the centre of mass's height and the trunk
-/// halves' tilt.
-fn fall_trace() -> String {
-    // `$CAL_WL` (w_H 0) and `$CAL_DROP` swap the weights and the spawn height (seed 1, no kick).
-    let run = match (std::env::var("CAL_WL"), std::env::var("CAL_DROP")) {
+/// p-stand on the shipped gains for a diagnostic: `$CAL_WL` (w_H 0) and `$CAL_DROP` swap the weights and
+/// the spawn height (seed 1, no kick); without them, the shipped controller and the scenes' drop.
+fn diagnostic_run() -> Run {
+    match (std::env::var("CAL_WL"), std::env::var("CAL_DROP")) {
         (Ok(w), Ok(d)) => {
             let ctl = Controller::with_network(
                 gains(),
@@ -403,7 +403,116 @@ fn fall_trace() -> String {
             let _slot = Slot::take();
             super::run(&scene("p-stand"), gains(), true)
         }
-    };
+    }
+}
+
+/// The fore–aft balance of a diagnostic run every 0.25 s: the centre of mass along the heading from the
+/// stance paws' centre, the fore–aft force the QP asked (Σ F·heading) against what the ground gave, each
+/// girdle's asked and given fore–aft force, and the fore share of the vertical load asked and given.
+fn fore_aft() -> String {
+    let run = diagnostic_run();
+    let yaw = scene("p-stand").yaw;
+    let heading = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+    let mut r = format!(
+        "# Fore-aft balance, p-stand; fell {:?}\n\nx: COM - paw centre along the heading, mm. F_x asked / given: all four, fore pair, hind pair, N. Fore share of vertical load asked / given. Pitch: front half's dorsal axis tilt toward the heading, deg.\n\n| t | x mm | F_x all | F_x fore | F_x hind | fore share | pitch | QP residual | asked pitch moment about the COM: total, of F_y, of F_x, N m | F_y sum asked, N | fore/hind paws from COM, mm | world along the heading: COM, fore pair, hind pair, mm |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        run.fell_at
+    );
+    let end = run.fell_at.unwrap_or(f32::INFINITY);
+    let mut next = 0.0;
+    for tr in &run.trace {
+        if tr.t < next || tr.t > end {
+            continue;
+        }
+        next += std::env::var("CAL_EVERY").map_or(0.25, |v| v.parse().expect("a number"));
+        let paws = tr.paws.iter().sum::<Vec3>() / 4.0;
+        let x = (tr.com - paws).dot(heading) * 1000.0;
+        let sum = |f: &[Vec3; 4], legs: &[usize]| legs.iter().map(|l| f[*l]).sum::<Vec3>();
+        let q = &tr.qp.forces;
+        let fx = |f: &[Vec3; 4], legs: &[usize]| sum(f, legs).dot(heading);
+        let share = |f: &[Vec3; 4]| {
+            let all = sum(f, &[0, 1, 2, 3]).y;
+            if all > 0.0 {
+                sum(f, &[0, 1]).y / all
+            } else {
+                0.0
+            }
+        };
+        let pitch = tr.up[1].dot(heading).asin().to_degrees();
+        let right = heading.cross(Vec3::Y);
+        let (mut m_tot, mut m_y, mut m_x) = (0.0, 0.0, 0.0);
+        for l in 0..4 {
+            let d = tr.paws[l] - tr.com;
+            m_tot += d.cross(q[l]).dot(right);
+            m_y += d.cross(Vec3::Y * q[l].y).dot(right);
+            m_x += d.cross(heading * q[l].dot(heading)).dot(right);
+        }
+        let fore_d = ((tr.paws[0] + tr.paws[1]) / 2.0 - tr.com).dot(heading) * 1000.0;
+        let hind_d = ((tr.paws[2] + tr.paws[3]) / 2.0 - tr.com).dot(heading) * 1000.0;
+        let _ = writeln!(
+            r,
+            "| {:.2} | {x:.1} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {pitch:.1} | {:.3} | {m_tot:.3} {m_y:.3} {m_x:.3} | {:.1} | {fore_d:.0} / {hind_d:.0} | {:.0} {:.0} {:.0} |",
+            tr.t,
+            fx(q, &[0, 1, 2, 3]),
+            fx(&tr.grf, &[0, 1, 2, 3]),
+            fx(q, &[0, 1]),
+            fx(&tr.grf, &[0, 1]),
+            fx(q, &[2, 3]),
+            fx(&tr.grf, &[2, 3]),
+            share(q),
+            share(&tr.grf),
+            tr.qp.residual,
+            sum(q, &[0, 1, 2, 3]).y,
+            tr.com.dot(heading) * 1000.0,
+            (tr.paws[0] + tr.paws[1]).dot(heading) * 500.0,
+            (tr.paws[2] + tr.paws[3]).dot(heading) * 500.0
+        );
+    }
+    r
+}
+
+/// Each leg hinge's angle against its limits and its commanded torque against its cap, every 0.5 s of a
+/// diagnostic run: hinges within 0.02 rad of a limit or at 95% of the cap.
+fn limits() -> String {
+    let run = diagnostic_run();
+    let body = &*super::body::BODY;
+    let mut r = format!(
+        "# Hinges near a limit or cap, p-stand; fell {:?}\n\n",
+        run.fell_at
+    );
+    let mut next = 0.0;
+    for tr in &run.trace {
+        if tr.t < next {
+            continue;
+        }
+        next += 0.5;
+        let _ = write!(r, "- {:.1} s:", tr.t);
+        for (l, segs) in body.legs.iter().enumerate() {
+            for &seg in segs {
+                let Some(h) = body.segments[seg].hinge else {
+                    continue;
+                };
+                let a = tr.angles[seg];
+                let (tau, cap) = tr.hinges[seg];
+                let near = a - h.lo < 0.02 || h.hi - a < 0.02;
+                if near || (cap > 0.0 && tau.abs() >= 0.95 * cap) {
+                    let _ = write!(
+                        r,
+                        " {} {} angle {a:.3} in [{:.3}, {:.3}] tau {tau:.2}/{cap:.2};",
+                        NAMES[l], body.segments[seg].name, h.lo, h.hi
+                    );
+                }
+            }
+        }
+        let _ = writeln!(r);
+    }
+    r
+}
+
+/// Why p-stand falls on the shipped gains: each leg's state (F flexion, S search, T stance), filtered n̂
+/// (BW) and flexor output f(V_F) every 10 ms to the fall, with the centre of mass's height and the trunk
+/// halves' tilt.
+fn fall_trace() -> String {
+    let run = diagnostic_run();
     let dt = 1.0 / PHYSICS_HZ as f32;
     let a = dt / (LOAD_TAU_S + dt);
     let end = run.fell_at.unwrap_or(2.0) + 0.05;
