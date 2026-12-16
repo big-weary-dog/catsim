@@ -224,6 +224,20 @@ pub struct Check {
     pub min: f64,
     pub max: f64,
     pub src: Vec<String>,
+    /// Speed spans (m/s) backed by `src`; empty means the band applies at all speeds.
+    #[serde(default)]
+    pub speed_spans_mps: Vec<[f64; 2]>,
+}
+
+impl Check {
+    /// Whether `speed_mps` falls inside at least one sourced speed span, or the check is unscoped.
+    pub fn covers_speed(&self, speed_mps: f64) -> bool {
+        self.speed_spans_mps.is_empty()
+            || self
+                .speed_spans_mps
+                .iter()
+                .any(|&[lo, hi]| (lo..=hi).contains(&speed_mps))
+    }
 }
 
 impl CatReference {
@@ -376,5 +390,19 @@ mod tests {
                     .all(|v| (0.0..1.0).contains(v))
             );
         }
+    }
+
+    #[test]
+    fn recomputed_gait_bands_and_speed_scope() {
+        let r = CatReference::get();
+        assert_eq!(r.gaits.walk.duty_factor.hind_formula, "0.888 - 0.173*f");
+        assert_eq!(r.range("gaits.trot.duty_factor"), (0.34, 0.56));
+        assert_eq!(r.range("gaits.gallop_rotary.duty_factor"), (0.29, 0.44));
+        assert_eq!(r.value("gaits.gallop_rotary.halbertsma_cycle_s"), 0.308);
+        let gd = r.check("gallop_duty");
+        assert_eq!((gd.min, gd.max), (0.29, 0.44));
+        assert_eq!(gd.speed_spans_mps, vec![[2.0, 2.6]]);
+        assert!(gd.covers_speed(2.2));
+        assert!(!gd.covers_speed(5.0));
     }
 }

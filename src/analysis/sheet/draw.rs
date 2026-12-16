@@ -10,7 +10,7 @@ use plotters::prelude::*;
 use plotters::style::register_font;
 
 use super::charts::{Chart, Plot};
-use crate::analysis::metrics::Metric;
+use crate::analysis::metrics::{Metric, Status};
 
 /// Sheet width, px.
 pub const WIDTH: u32 = 1920;
@@ -22,6 +22,8 @@ const CHART_H: u32 = 440;
 pub const ROW_H: u32 = 36;
 pub const FAIL: RGBColor = RGBColor(210, 20, 20);
 const FAIL_ROW: RGBColor = RGBColor(253, 228, 228);
+const UNSCOPED: RGBColor = RGBColor(135, 92, 18);
+const UNSCOPED_ROW: RGBColor = RGBColor(250, 243, 224);
 const RULE: RGBColor = RGBColor(225, 225, 225);
 pub const TEXT: RGBColor = RGBColor(25, 25, 25);
 const FAMILY: &str = "sans-serif";
@@ -191,18 +193,46 @@ pub fn draw(sheet: &Sheet, layout: &Layout) -> Result<Vec<u8>, String> {
     {
         let root = BitMapBackend::with_buffer(&mut buffer, (w, h)).into_drawing_area();
         let header = &layout.header;
-        let passed = sheet.metrics.iter().filter(|m| m.pass).count();
+        let passed = sheet
+            .metrics
+            .iter()
+            .filter(|m| m.status == Status::Pass)
+            .count();
+        let failed = sheet
+            .metrics
+            .iter()
+            .filter(|m| m.status == Status::Fail)
+            .count();
+        let unscoped = sheet
+            .metrics
+            .iter()
+            .filter(|m| m.status == Status::OutsideSourcedSpeedSpan)
+            .count();
         root.draw(&Text::new(
             sheet.title.clone(),
             (header.x as i32, header.y as i32),
             font(44, TEXT),
         ))
         .map_err(err)?;
-        let failed = sheet.metrics.len() - passed;
+        let summary = if unscoped > 0 {
+            format!(
+                "{passed} of {} scored metrics pass ({unscoped} outside sourced speed span)",
+                passed + failed
+            )
+        } else {
+            format!("{passed} of {} metrics pass", sheet.metrics.len())
+        };
+        let summary_color = if failed > 0 {
+            FAIL
+        } else if unscoped > 0 {
+            UNSCOPED
+        } else {
+            TEXT
+        };
         root.draw(&Text::new(
-            format!("{passed} of {} metrics pass", sheet.metrics.len()),
+            summary,
             (header.x as i32, header.y as i32 + 54),
-            font(30, if failed > 0 { FAIL } else { TEXT }),
+            font(30, summary_color),
         ))
         .map_err(err)?;
         for (frame, rect) in sheet.frames.iter().zip(&layout.frames) {
@@ -482,7 +512,8 @@ fn number(v: f64) -> String {
     }
 }
 
-/// One row per metric: id, value, band, unit and source; a failing row is red on a pale red ground.
+/// One row per metric: id, value, band, unit and source; failing rows are red, and rows outside
+/// every sourced speed span are amber so they stay distinct from both pass and fail.
 pub fn draw_table(area: &Area, metrics: &[Metric]) -> Result<(), String> {
     let (w, _) = area.dim_in_pixel();
     let row_top = |i: usize| (i as u32 * ROW_H) as i32;
@@ -497,10 +528,10 @@ pub fn draw_table(area: &Area, metrics: &[Metric]) -> Result<(), String> {
     .map_err(err)?;
     for (i, m) in metrics.iter().enumerate() {
         let y = row_top(i + 1);
-        let (ground, ink) = if m.pass {
-            (WHITE, TEXT)
-        } else {
-            (FAIL_ROW, FAIL)
+        let (ground, ink) = match m.status {
+            Status::Pass => (WHITE, TEXT),
+            Status::Fail => (FAIL_ROW, FAIL),
+            Status::OutsideSourcedSpeedSpan => (UNSCOPED_ROW, UNSCOPED),
         };
         area.draw(&Rectangle::new(
             [(0, y), (w as i32, y + ROW_H as i32 - 1)],
@@ -512,12 +543,16 @@ pub fn draw_table(area: &Area, metrics: &[Metric]) -> Result<(), String> {
             RULE,
         ))
         .map_err(err)?;
+        let band = match m.status {
+            Status::OutsideSourcedSpeedSpan => m.status.label().to_string(),
+            Status::Pass | Status::Fail => format!("{} .. {}", number(m.min), number(m.max)),
+        };
         let cells = [
             fit(&m.id, 36),
             number(m.value),
-            format!("{} .. {}", number(m.min), number(m.max)),
+            band,
             m.unit.to_string(),
-            fit(&m.source, 50),
+            fit(&m.source, 58),
         ];
         for ((_, x), cell) in TABLE_COLUMNS.iter().zip(cells) {
             area.draw(&Text::new(cell, (*x as i32 + 6, y + 4), font(24, ink)))
@@ -540,7 +575,21 @@ mod tests {
             max: 1.0,
             unit: "m",
             pass,
+            status: if pass { Status::Pass } else { Status::Fail },
             source: "test".into(),
+        }
+    }
+
+    fn unscoped_metric(id: &str, value: f64) -> Metric {
+        Metric {
+            id: id.into(),
+            value,
+            min: 0.29,
+            max: 0.44,
+            unit: "fraction",
+            pass: false,
+            status: Status::OutsideSourcedSpeedSpan,
+            source: "checks.gallop_duty [AfeltKasicki1975] (5.00 vs 2.0-2.6 m/s)".into(),
         }
     }
 
@@ -647,7 +696,11 @@ mod tests {
             (draw(&sheet, &layout).unwrap(), layout)
         };
 
-        let (buffer, layout) = render(&[metric("ok", 0.5, true), metric("bad", f64::NAN, false)]);
+        let (buffer, layout) = render(&[
+            metric("ok", 0.5, true),
+            metric("bad", f64::NAN, false),
+            unscoped_metric("gallop_duty", 0.2669),
+        ]);
         assert_eq!(buffer.len(), (layout.width * layout.height * 3) as usize);
         let row = |i: u32| Rect {
             y: layout.table.y + ROW_H * (i + 1),
@@ -656,6 +709,17 @@ mod tests {
         };
         assert_eq!(red_pixels(&buffer, layout.width, &row(0)), 0);
         assert!(red_pixels(&buffer, layout.width, &row(1)) > 50);
+        assert_eq!(red_pixels(&buffer, layout.width, &row(2)), 0);
+        let unscoped_bg = (row(2).y..row(2).bottom())
+            .flat_map(|y| {
+                (row(2).x..row(2).right()).map(move |x| ((y * layout.width + x) * 3) as usize)
+            })
+            .filter(|i| buffer[*i..*i + 3] == [UNSCOPED_ROW.0, UNSCOPED_ROW.1, UNSCOPED_ROW.2])
+            .count();
+        assert!(
+            unscoped_bg > 1000,
+            "unscoped row must be distinct from pass"
+        );
 
         // The line chart's spike stays inside its chart: the padding above it (less the border's spill)
         // is still white.

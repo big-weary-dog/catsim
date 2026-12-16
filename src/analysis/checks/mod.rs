@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
-use super::metrics::{self, Metric};
+use super::metrics::{self, Metric, Status};
 use super::run::{RunOpts, cached};
 use crate::telemetry::scenes::lab_scenes;
 
@@ -90,6 +90,8 @@ fn scored(scene: &str, rate: Rate) -> &'static [Metric] {
 }
 
 /// Asserts metric `id` is measured and in band in every one of `scenes` run at `rate`.
+/// Where a scene's speed falls outside every sourced speed span of `id`, the measurement is
+/// reported visibly as outside the sourced speed span rather than counted as a pass or failure.
 fn check(id: &str, scenes: &[&str], rate: Rate) {
     let mut band = None;
     let mut fails = Vec::new();
@@ -99,8 +101,20 @@ fn check(id: &str, scenes: &[&str], rate: Rate) {
             .find(|m| m.id == id)
             .unwrap_or_else(|| panic!("`{scene}` does not measure `{id}`"));
         band = Some((metric.min, metric.max, metric.unit));
-        if !metric.pass {
-            fails.push(format!("{scene} {:.4}", metric.value));
+        match metric.status {
+            Status::Pass => {}
+            Status::OutsideSourcedSpeedSpan => {
+                eprintln!(
+                    "{id} ({scene}): {} — measured {:.4} {} ({})",
+                    metric.status.label(),
+                    metric.value,
+                    metric.unit,
+                    metric.source
+                );
+            }
+            Status::Fail => {
+                fails.push(format!("{scene} {:.4}", metric.value));
+            }
         }
     }
     let (min, max, unit) = band.expect("a check lists scenes");
