@@ -192,52 +192,81 @@ pub const HIND_SEGMENTS: &[(&str, &str, &str)] = &[
     ("metatarsus", "hock", "mtp"),
 ];
 
-/// A body segment for the centre of mass: its mass sits midway between two joints.
+/// A body segment for the centre of mass and the physical body: its mass and how it spreads along the
+/// segment between two joints.
 #[derive(Debug, Clone, Copy)]
 pub struct MassSegment {
     pub from: &'static str,
     pub to: &'static str,
     /// Share of body mass, for each side when `sided`.
     pub fraction: f32,
+    /// Where the centre of mass sits from `from` toward `to`, as a fraction of the segment's length.
+    pub com: f32,
+    /// Radius of gyration about the centre of mass, about a transverse (medio-lateral) axis, as a
+    /// fraction of the segment's length.
+    pub radius_of_gyration: f32,
     pub sided: bool,
 }
 
-const fn mass(from: &'static str, to: &'static str, fraction: f32, sided: bool) -> MassSegment {
+const fn mass(
+    from: &'static str,
+    to: &'static str,
+    fraction: f32,
+    com: f32,
+    radius_of_gyration: f32,
+    sided: bool,
+) -> MassSegment {
     MassSegment {
         from,
         to,
         fraction,
+        com,
+        radius_of_gyration,
         sided,
     }
 }
 
-/// Mass fractions per segment, summing to 1. Estimates (reference confidence E): head 7 %, neck 3 %,
-/// tail 2 % (`tail.mass_fraction`), each fore leg 5.2 % (upper arm with scapula 3.5, forearm 1.2, paw
-/// 0.5), each hind leg 9.4 % (thigh 6, shank 2.5, foot 0.9), and the trunk the rest (58.8 %), split
-/// between its rear and front halves.
+/// Mass fractions per segment, summing to 1.
+///
+/// - **Mass**: Hoy & Zernicke 1985's cat segment fractions, as tabulated by Minetti & Ruggiero 2022
+///   (Table 2, "Ref"): head 7.9 %, neck 4.9 %, each fore leg 6.8 % (arm with scapula 4.9, forearm 1.3,
+///   carpals and digits 0.6), each hind leg 8.4 % (thigh 5.0, leg 2.4, tarsals and digits 1.0). The tail
+///   is 2 % (`tail.mass_fraction`, E) and the trunk the rest, 54.8 % (Hoy & Zernicke 54.7 %), split
+///   between its rear and front halves 44:56 (E; no source splits it).
+/// - **Scapula and humerus**: Hoy & Zernicke's one arm-with-scapula fraction split 44:56 by the scapula
+///   (63.1 g) and upper arm (81.0 g) that Rahmati et al. 2025 (Table 3) compute with Hoy & Zernicke's
+///   regressions for 3.2 kg cats.
+/// - **Centre of mass**: Rahmati et al. 2025 for the scapula, upper arm and forearm (forearm 0.454, as Hoy
+///   & Zernicke); Hoy & Zernicke via Minetti & Ruggiero for the thigh and leg; mid-segment (E) elsewhere.
+/// - **Radius of gyration**: √(I/m) from Rahmati et al. 2025's Hoy & Zernicke moments of inertia for the
+///   scapula, upper arm and forearm. Hoy & Zernicke's hind values were not to hand, so the other segments
+///   take Minetti & Ruggiero 2022's cat-mesh estimates for the same segments (D), the trunk halves their
+///   whole-trunk 0.295 (E), and the tail a uniform rod, 1/√12 (E).
 pub const MASSES: &[MassSegment] = &[
     // head
-    mass("head", "nose", 0.07, false),
+    mass("head", "nose", 0.079, 0.5, 0.264, false),
     // neck
-    mass("neck_base", "head", 0.03, false),
+    mass("neck_base", "head", 0.049, 0.5, 0.323, false),
     // rear trunk
-    mass("pelvis", "thoracolumbar", 0.258, false),
+    mass("pelvis", "thoracolumbar", 0.240, 0.5, 0.295, false),
     // front trunk
-    mass("thoracolumbar", "neck_base", 0.33, false),
+    mass("thoracolumbar", "neck_base", 0.308, 0.5, 0.295, false),
     // tail
-    mass("tail_base", "tail_tip", 0.02, false),
-    // upper arm with scapula
-    mass("scapula_top", "elbow", 0.035, true),
+    mass("tail_base", "tail_tip", 0.02, 0.5, 0.289, false),
+    // scapula
+    mass("scapula_top", "shoulder", 0.0215, 0.477, 0.408, true),
+    // upper arm
+    mass("shoulder", "elbow", 0.0275, 0.488, 0.293, true),
     // forearm
-    mass("elbow", "carpus", 0.012, true),
-    // fore paw
-    mass("carpus", "fore_toe_tip", 0.005, true),
+    mass("elbow", "carpus", 0.013, 0.454, 0.308, true),
+    // fore paw: carpals and digits
+    mass("carpus", "fore_toe_tip", 0.006, 0.5, 0.318, true),
     // thigh
-    mass("hip", "stifle", 0.06, true),
-    // shank
-    mass("stifle", "hock", 0.025, true),
-    // hind foot
-    mass("hock", "hind_toe_tip", 0.009, true),
+    mass("hip", "stifle", 0.050, 0.443, 0.516, true),
+    // leg (shank)
+    mass("stifle", "hock", 0.024, 0.423, 0.341, true),
+    // hind foot: tarsals and digits
+    mass("hock", "hind_toe_tip", 0.010, 0.5, 0.325, true),
 ];
 
 /// The bone and offset of `joint` on `side`.
@@ -318,8 +347,8 @@ impl Skeleton<'_> {
                 &[Side::Left]
             };
             for side in sides {
-                let mid = (self.point(m.from, *side)? + self.point(m.to, *side)?) / 2.0;
-                sum += mid * m.fraction;
+                let (from, to) = (self.point(m.from, *side)?, self.point(m.to, *side)?);
+                sum += from.lerp(to, m.com) * m.fraction;
             }
         }
         Some(sum)
@@ -471,5 +500,10 @@ mod tests {
         let (hip, chest) = (bones["pelvis"].translation, bones["chest"].translation);
         assert!(com.z < hip.z && com.z > chest.z - 0.1, "{com}");
         assert!((0.1..0.25).contains(&com.y), "{com}");
+        for m in MASSES {
+            assert!((0.0..=1.0).contains(&m.com), "{} {}", m.from, m.com);
+            // Between a thin rod's 0.29 and a segment's whole length.
+            assert!((0.25..0.6).contains(&m.radius_of_gyration), "{}", m.from);
+        }
     }
 }
