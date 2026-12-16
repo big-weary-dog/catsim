@@ -174,6 +174,35 @@ These are included angles, where 180° means straight.
 
 Fung & Macpherson (1995) found that cats keep this within-limb geometry across different stance widths: they rotate the whole limb at the girdles instead [M, abstract].
 
+### 1.5 Body shape (the skin)
+
+The skeleton fixes where the outline is anchored; the outline itself is soft tissue. `body_shape` in the reference holds what catsim's skin is checked against at the standing rest pose (`src/analysis/shape.rs`, one test per measure). No paper we hold measures these. They are E, read off scaled side, front and top photographs of standing domestic shorthairs (withers ≈ 26 cm) and cross-checked against § 1.1 and the skull length (8.9 cm [M, Ramos2021]; its 4.3 cm width is the braincase, the cheekbones span about 0.7 of the length). The tail length ratio is D, from § 1.1.
+
+| What | Target (range) | Why |
+|---|---|---|
+| Chest depth / withers height | 0.52 (0.45–0.60) | A deep chest; the brisket hangs to about the elbow |
+| Waist depth / chest depth | 0.72 (0.60–0.82) | A tucked waist behind the last rib |
+| Haunch width / waist width | 1.25 (1.10–1.50) | Thigh muscle widens the hindquarters |
+| Chest width / chest depth | 0.80 (0.65–0.95) | A cat's chest is deeper than wide |
+| Back dip behind the withers | 6 mm (2–15) | The back line falls behind the shoulder blades... |
+| Back rise over the loin | 12 mm (4–30) | ...and rises over the lumbar spine to the hips |
+| Head width / chest width | 0.75 (0.65–0.85) | Cheekbones about 6.3 cm apart, plus cheek and skin |
+| Muzzle / head length | 0.25 (0.15–0.33) | A short muzzle in front of a round cranium |
+| Cranium roundness (side area / box) | 0.80 (0.72–0.88) | Near an ellipse (0.785), not a box |
+| Ear base from midline / half head width | 0.60 (0.40–0.85) | Ears at the sides of the top of the head |
+| Ear base along the head / head length | 0.32 (0.18–0.45) | Over the back of the cranium |
+| Neck length / head length | 0.70 (0.50–0.95) | Withers top to the back of the cranium: a short neck |
+| Neck width / head width | 0.95 (0.80–1.15) | As thick as the head |
+| Neck angle from level | 40° (25–55°) | The head is carried low and forward |
+| Tail length / head–body length | 0.61 (0.50–0.75) | § 1.1 |
+| Tail diameter at 10% / 90% | 2.6 cm / 1.2 cm | Round (width / height 0.85–1.18), tapering |
+| Limb girths, top / bottom of each segment | upper arm 5.0 / 2.8 cm, forearm 2.4 / 1.7, thigh 6.2 / 3.4, shank 3.0 / 1.6, pasterns 1.5–1.9 | Muscle sits high on the limb; the lower limb is tendon and bone |
+| Largest girth step 10% of a segment apart | ≤ 30% | Each limb tapers smoothly |
+| Fore paw length × width × height | 4.0 × 3.0 × 1.7 cm | Rounded from above (hull / box ≈ 0.8) |
+| Hind paw | 4.2 × 2.7 × 1.6 cm | Longer and narrower than the fore paw |
+
+**Dorsal line and vertebral column.** § 1.2 says the cervical column stands nearly vertical. That is the vertebral bodies, which rise from low in the chest, near the shoulder joints, to the skull. The visible neck is the dorsal line above them: from the withers forward and up to the back of the skull, sloping about 40° (25–55°) as above. Catsim's spine bones follow the dorsal line (the shoulder blade's top is placed against them, § 2.2), so its neck bones run along the visible neck, about 50° from level, not along the column.
+
 ---
 
 ## 2. Joint ranges of motion

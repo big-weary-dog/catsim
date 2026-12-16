@@ -6,6 +6,7 @@
 //! - `sheet`: the per-move sheets drawn from those numbers.
 //! - `checks`: every metric as a `cargo test` check over in-process scene runs.
 //! - `run`: runs a lab scene in-process (no window, no GPU) and returns its telemetry.
+//! - `shape`: the skin's shape at rest, measured against the reference's `body_shape`.
 
 #[cfg(test)]
 mod checks;
@@ -13,6 +14,7 @@ mod checks;
 pub mod metrics;
 #[cfg(test)]
 mod run;
+pub mod shape;
 pub mod sheet;
 
 use bevy::prelude::*;

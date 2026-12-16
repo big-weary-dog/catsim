@@ -19,19 +19,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
-use crate::cat::skeleton::BONES;
+use crate::cat::skeleton::{BONES, NECK, SPINE};
 use crate::input::CatInput;
 use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
 use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{Shift, SourcePose};
-
-/// The bones the body pitches through.
-const SPINE_BONES: [&str; 6] = [
-    "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
-];
-const NECK_BONES: [&str; 2] = ["neck_1", "neck_2"];
 
 /// One whole-body shape, as changes from the rest pose. Angles in degrees.
 #[derive(Reflect, Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq)]
@@ -95,11 +89,11 @@ impl BodyShape {
             "head" => {
                 -level
                     * (self.body_pitch_deg
-                        + self.spine_deg * SPINE_BONES.len() as f32
-                        + self.neck_deg * NECK_BONES.len() as f32)
+                        + self.spine_deg * SPINE.len() as f32
+                        + self.neck_deg * NECK.len() as f32)
             }
-            _ if SPINE_BONES.contains(&name) => self.spine_deg,
-            _ if NECK_BONES.contains(&name) => self.neck_deg,
+            _ if SPINE.contains(&name) => self.spine_deg,
+            _ if NECK.contains(&name) => self.neck_deg,
             _ => return None,
         })
     }

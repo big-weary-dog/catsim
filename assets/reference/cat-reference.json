@@ -757,6 +757,780 @@
    ]
   }
  },
+ "body_shape": {
+  "definition": "measured on the skin at the standing rest pose; trunk sections are vertical slices across the body axis; 'width' is left-right, 'depth' top to bottom",
+  "measures": {
+   "chest_depth_over_withers_height": {
+    "value": 0.52,
+    "range": [
+     0.45,
+     0.6
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "deepest trunk depth between the shoulder joint and the last rib / skin height at the withers"
+   },
+   "waist_depth_over_chest_depth": {
+    "value": 0.72,
+    "range": [
+     0.6,
+     0.82
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "least trunk depth between the last rib and the hip joint / chest depth"
+   },
+   "haunch_width_over_waist_width": {
+    "value": 1.25,
+    "range": [
+     1.1,
+     1.5
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "width across trunk and thighs at the hip joint / trunk width at the waist"
+   },
+   "chest_width_over_chest_depth": {
+    "value": 0.8,
+    "range": [
+     0.65,
+     0.95
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "trunk width / trunk depth at the chest; a cat's chest is deeper than wide"
+   },
+   "back_dip_at_withers_m": {
+    "value": 0.006,
+    "range": [
+     0.002,
+     0.015
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "deepest point of the back line below the straight line from withers to sacrum (hip joint), front 40% of it, m"
+   },
+   "back_rise_over_loin_m": {
+    "value": 0.012,
+    "range": [
+     0.004,
+     0.03
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "highest point of the back line above that line, rear 60% of it, m"
+   },
+   "head_width_over_chest_width": {
+    "value": 0.75,
+    "range": [
+     0.65,
+     0.85
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "widest head (cheeks, eyes) / chest width; the zygomatic arches span about 0.7 of skull length (about 6.3 cm; Ramos2021's 4.3 cm width is the braincase), plus about 1 cm of cheek and skin"
+   },
+   "muzzle_length_over_head_length": {
+    "value": 0.25,
+    "range": [
+     0.15,
+     0.33
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "length of the head in front of where it narrows below 60% of its widest / head length (back of cranium to nose tip)"
+   },
+   "cranium_roundness": {
+    "value": 0.8,
+    "range": [
+     0.72,
+     0.88
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "side outline of the head behind the muzzle: area / (length x height); an ellipse is 0.785, a box 1"
+   },
+   "ear_base_lateral": {
+    "value": 0.6,
+    "range": [
+     0.4,
+     0.85
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "ear base centre's distance from the midline / half the head width; the ears sit at the sides of the top"
+   },
+   "ear_base_along_head": {
+    "value": 0.32,
+    "range": [
+     0.18,
+     0.45
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "ear base centre along the head from the back of the cranium / head length"
+   },
+   "neck_length_over_head_length": {
+    "value": 0.7,
+    "range": [
+     0.5,
+     0.95
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "straight distance from the withers skin top to the back of the cranium / head length"
+   },
+   "neck_width_over_head_width": {
+    "value": 0.95,
+    "range": [
+     0.8,
+     1.15
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "neck width halfway from withers to cranium / head width; the neck is as thick as the head"
+   },
+   "neck_angle_deg": {
+    "value": 40,
+    "range": [
+     25,
+     55
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "rise of the line from withers skin top to the back of the cranium, deg from horizontal; the head is carried low and forward"
+   },
+   "tail_length_over_head_body": {
+    "value": 0.61,
+    "range": [
+     0.5,
+     0.75
+    ],
+    "conf": "D",
+    "src": [
+     "MadrigalValverde2025"
+    ],
+    "note": "body.tail_length_m over body.head_body_length_m; widened for the spread between cats",
+    "metric": "tail skin length along its bones (base to tip) / head-body length (nose tip to tail base)"
+   },
+   "tail_base_diameter_m": {
+    "value": 0.026,
+    "range": [
+     0.02,
+     0.032
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and height of the tail cross-section at 10% of its length, m"
+   },
+   "tail_tip_diameter_m": {
+    "value": 0.012,
+    "range": [
+     0.008,
+     0.016
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "the same at 90% of its length, m"
+   },
+   "tail_section_aspect": {
+    "value": 1.0,
+    "range": [
+     0.85,
+     1.18
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "width / height of the tail cross-section at half its length; round, not a ribbon"
+   },
+   "humerus_girth_top_m": {
+    "value": 0.05,
+    "range": [
+     0.04,
+     0.065
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the upper arm skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "humerus_girth_bottom_m": {
+    "value": 0.028,
+    "range": [
+     0.022,
+     0.035
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the upper arm skin cross-section, perpendicular to the bone, 85% of its length, m"
+   },
+   "radius_girth_top_m": {
+    "value": 0.024,
+    "range": [
+     0.019,
+     0.03
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the forearm skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "radius_girth_bottom_m": {
+    "value": 0.017,
+    "range": [
+     0.013,
+     0.021
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the forearm skin cross-section, perpendicular to the bone, 85% of its length, m"
+   },
+   "metacarpus_girth_top_m": {
+    "value": 0.017,
+    "range": [
+     0.013,
+     0.021
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the fore pastern skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "metacarpus_girth_bottom_m": {
+    "value": 0.019,
+    "range": [
+     0.014,
+     0.024
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the fore pastern skin cross-section, perpendicular to the bone, 60% of its length (lower down, the section is the paw), m"
+   },
+   "femur_girth_top_m": {
+    "value": 0.062,
+    "range": [
+     0.05,
+     0.08
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the thigh skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "femur_girth_bottom_m": {
+    "value": 0.034,
+    "range": [
+     0.026,
+     0.042
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the thigh skin cross-section, perpendicular to the bone, 85% of its length, m"
+   },
+   "tibia_girth_top_m": {
+    "value": 0.03,
+    "range": [
+     0.023,
+     0.038
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the shank skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "tibia_girth_bottom_m": {
+    "value": 0.016,
+    "range": [
+     0.012,
+     0.021
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the shank skin cross-section, perpendicular to the bone, 85% of its length, m"
+   },
+   "metatarsus_girth_top_m": {
+    "value": 0.015,
+    "range": [
+     0.011,
+     0.019
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the hind pastern skin cross-section, perpendicular to the bone, 15% of its length, m"
+   },
+   "metatarsus_girth_bottom_m": {
+    "value": 0.016,
+    "range": [
+     0.012,
+     0.021
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "mean of width and depth of the hind pastern skin cross-section, perpendicular to the bone, 60% of its length (lower down, the section is the paw), m"
+   },
+   "limb_taper_step_max": {
+    "value": 0.18,
+    "range": [
+     0.0,
+     0.3
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "largest change in girth between neighbouring cross-sections 10% of a segment apart, shoulder or haunch to paw, as a fraction; smooth tapering"
+   },
+   "fore_paw_length_m": {
+    "value": 0.04,
+    "range": [
+     0.032,
+     0.048
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "fore-aft length of the fore paw's skin below 2.5 cm, m"
+   },
+   "fore_paw_width_m": {
+    "value": 0.03,
+    "range": [
+     0.024,
+     0.036
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "its width, m"
+   },
+   "fore_paw_height_m": {
+    "value": 0.017,
+    "range": [
+     0.012,
+     0.022
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "skin top halfway between the knuckle (MCP) and the toe tip, m"
+   },
+   "fore_paw_roundness": {
+    "value": 0.8,
+    "range": [
+     0.68,
+     0.92
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "top outline: convex hull area / (length x width); an ellipse is 0.785, a wedge 0.5"
+   },
+   "hind_paw_length_m": {
+    "value": 0.042,
+    "range": [
+     0.034,
+     0.052
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "fore-aft length of the hind paw's skin below 2.5 cm, m"
+   },
+   "hind_paw_width_m": {
+    "value": 0.027,
+    "range": [
+     0.021,
+     0.033
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "its width, m"
+   },
+   "hind_paw_height_m": {
+    "value": 0.016,
+    "range": [
+     0.011,
+     0.021
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "skin top halfway between the MTP joint and the toe tip, m"
+   },
+   "hind_paw_roundness": {
+    "value": 0.8,
+    "range": [
+     0.68,
+     0.92
+    ],
+    "conf": "E",
+    "src": [],
+    "note": "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length",
+    "metric": "top outline: convex hull area / (length x width)"
+   }
+  },
+  "outlines": {
+   "conf": "E",
+   "note": "schematic, drawn from body_shape.measures and body.*; for display beside the skin's silhouettes",
+   "side": [
+    [
+     0.0,
+     0.543
+    ],
+    [
+     0.026,
+     0.591
+    ],
+    [
+     0.065,
+     0.652
+    ],
+    [
+     0.12,
+     0.678
+    ],
+    [
+     0.174,
+     0.659
+    ],
+    [
+     0.239,
+     0.622
+    ],
+    [
+     0.304,
+     0.6
+    ],
+    [
+     0.38,
+     0.587
+    ],
+    [
+     0.5,
+     0.6
+    ],
+    [
+     0.652,
+     0.624
+    ],
+    [
+     0.783,
+     0.617
+    ],
+    [
+     0.913,
+     0.591
+    ],
+    [
+     1.0,
+     0.57
+    ],
+    [
+     1.022,
+     0.5
+    ],
+    [
+     1.004,
+     0.37
+    ],
+    [
+     1.039,
+     0.174
+    ],
+    [
+     1.022,
+     0.0
+    ],
+    [
+     0.913,
+     0.0
+    ],
+    [
+     0.957,
+     0.13
+    ],
+    [
+     0.87,
+     0.283
+    ],
+    [
+     0.761,
+     0.359
+    ],
+    [
+     0.652,
+     0.37
+    ],
+    [
+     0.522,
+     0.304
+    ],
+    [
+     0.391,
+     0.272
+    ],
+    [
+     0.326,
+     0.217
+    ],
+    [
+     0.326,
+     0.0
+    ],
+    [
+     0.228,
+     0.0
+    ],
+    [
+     0.261,
+     0.217
+    ],
+    [
+     0.239,
+     0.348
+    ],
+    [
+     0.185,
+     0.457
+    ],
+    [
+     0.109,
+     0.489
+    ],
+    [
+     0.043,
+     0.496
+    ]
+   ],
+   "top": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.026,
+     0.035
+    ],
+    [
+     0.076,
+     0.065
+    ],
+    [
+     0.13,
+     0.072
+    ],
+    [
+     0.196,
+     0.061
+    ],
+    [
+     0.283,
+     0.087
+    ],
+    [
+     0.37,
+     0.126
+    ],
+    [
+     0.478,
+     0.126
+    ],
+    [
+     0.63,
+     0.1
+    ],
+    [
+     0.761,
+     0.12
+    ],
+    [
+     0.87,
+     0.13
+    ],
+    [
+     0.957,
+     0.098
+    ],
+    [
+     1.0,
+     0.026
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     1.0,
+     -0.026
+    ],
+    [
+     0.957,
+     -0.098
+    ],
+    [
+     0.87,
+     -0.13
+    ],
+    [
+     0.761,
+     -0.12
+    ],
+    [
+     0.63,
+     -0.1
+    ],
+    [
+     0.478,
+     -0.126
+    ],
+    [
+     0.37,
+     -0.126
+    ],
+    [
+     0.283,
+     -0.087
+    ],
+    [
+     0.196,
+     -0.061
+    ],
+    [
+     0.13,
+     -0.072
+    ],
+    [
+     0.076,
+     -0.065
+    ],
+    [
+     0.026,
+     -0.035
+    ]
+   ],
+   "front": [
+    [
+     0.0,
+     1.269
+    ],
+    [
+     0.1,
+     1.392
+    ],
+    [
+     0.131,
+     1.223
+    ],
+    [
+     0.135,
+     1.115
+    ],
+    [
+     0.108,
+     0.981
+    ],
+    [
+     0.192,
+     0.904
+    ],
+    [
+     0.231,
+     0.769
+    ],
+    [
+     0.223,
+     0.577
+    ],
+    [
+     0.192,
+     0.423
+    ],
+    [
+     0.2,
+     0.0
+    ],
+    [
+     0.108,
+     0.0
+    ],
+    [
+     0.1,
+     0.385
+    ],
+    [
+     0.0,
+     0.469
+    ],
+    [
+     -0.1,
+     0.385
+    ],
+    [
+     -0.108,
+     0.0
+    ],
+    [
+     -0.2,
+     0.0
+    ],
+    [
+     -0.192,
+     0.423
+    ],
+    [
+     -0.223,
+     0.577
+    ],
+    [
+     -0.231,
+     0.769
+    ],
+    [
+     -0.192,
+     0.904
+    ],
+    [
+     -0.108,
+     0.981
+    ],
+    [
+     -0.135,
+     1.115
+    ],
+    [
+     -0.131,
+     1.223
+    ],
+    [
+     -0.1,
+     1.392
+    ]
+   ]
+  }
+ },
  "rest_pose": {
   "definition": "included joint angle, 180 = straight; carpus >180 = dorsiflexed (hyperextended). Walking midstance values are the reference standing pose.",
   "joints_deg": {

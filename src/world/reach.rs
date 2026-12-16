@@ -46,7 +46,7 @@ const EPS: f32 = 1e-3;
 ///
 /// Heights are of tops, measured from the top the cat stands on. With the shipped tuning (`g` = 9.81
 /// m/s², the physics default) they come to roughly: climb 1.79 m, standing level gap 1.45 m, running
-/// level gap 2.5 m, safe drop 4.1 m, smallest top 0.24 m and headroom 0.38 m; the test
+/// level gap 2.5 m, safe drop 4.1 m, smallest top 0.24 m and headroom 0.47 m; the test
 /// `shipped_limits` pins these, so a retune that moves them shows up there.
 #[derive(Debug, Clone)]
 #[allow(
@@ -384,7 +384,7 @@ mod tests {
         near(l.running_gap_m, 2.48, "running gap");
         near(l.safe_drop_m, 4.08, "safe drop");
         near(l.min_top_m, 0.24, "smallest top");
-        near(l.headroom_m, 0.38, "headroom");
+        near(l.headroom_m, 0.47, "headroom");
         // A drop lengthens the flight, so the reach.
         assert!(l.max_gap(-1.0) > l.max_gap(0.0));
         assert!(l.max_gap(0.0) >= l.max_gap(0.5));

@@ -4,15 +4,18 @@
 //! 1. the locomotion base pose from the gait (`gait.rs`);
 //! 2. masked, weighted overlays from the pose sources, in order: the tail (`tail.rs`), the air shapes
 //!    (`air.rs`), righting and touch-down (`landing.rs`) and the climb (`climb.rs`);
-//! 3. the pelvis: the gait's height and pitch over the ground, moved by each source's `Shift` and held
+//! 3. the spine and shoulder blades kept in their range: each spine joint's sideways bend and each
+//!    thoracic torsion joint's twist (`joint_rom.spine`), and each blade's slide along the ribs
+//!    (`joint_rom.scapula`), which is the one way a blade moves besides turning about its top;
+//! 4. the pelvis: the gait's height and pitch over the ground, moved by each source's `Shift` and held
 //!    where a source pins it;
-//! 4. the paws placed by two-bone IK (thigh and shin, or upper arm and forearm) to put the hock or wrist
+//! 5. the paws placed by two-bone IK (thigh and shin, or upper arm and forearm) to put the hock or wrist
 //!    above each paw, and the last segment turned to reach it, with the hock or wrist tilted where that
 //!    keeps the leg's joints in range without moving the paw. A source that poses the legs itself (in
 //!    the air, curled in a roll, on a wall) frees them from the paws by its weight, but a freed paw that
 //!    would go through the ground is put on it;
-//! 5. each joint of a leg whose paw is off the ground clamped to its range of motion (`joint_rom` in
-//!    `crate::reference`). A planted leg was kept in range in step 4 as far as its paw allows: clamping
+//! 6. each joint of a leg whose paw is off the ground clamped to its range of motion (`joint_rom` in
+//!    `crate::reference`). A planted leg was kept in range in step 5 as far as its paw allows: clamping
 //!    it further would push the paw through the floor.
 //!
 //! A source returns its pose instead of writing bones: per-bone local rotations, whose bones are its
@@ -35,10 +38,13 @@ use super::math::{BODY_PIVOT, Clock, blend};
 use super::tail::{self, TailState, TailTuning};
 use crate::analysis::metrics::rom_limits;
 use crate::cat::Cat;
-use crate::cat::skeleton::{BONES, Bone, CatBones, bone_def, rest_root_space};
+use crate::cat::skeleton::{
+    BONES, Bone, CatBones, SPINE, TORSION, bone_def, rest_root_space, scapula_slide_axis,
+    scapula_slide_limit,
+};
 use crate::input::CatInput;
 use crate::movement::{CatBody, Climb, ClimbTuning, Landing, Movement};
-use crate::reference::CatReference;
+use crate::reference::{CatReference, Rom};
 use crate::telemetry::joints::{
     AngleDef, FORE_ANGLES, HIND_ANGLES, Limb, Side, Skeleton, bone_of, included_deg,
 };
@@ -223,7 +229,11 @@ pub(super) fn solve(
     for overlay in overlays {
         put(&mut locals, overlay);
     }
-    // 3. Pelvis.
+    // 3. Spine and shoulder blades.
+    let reference = CatReference::get();
+    clamp_spine(&mut locals, reference);
+    clamp_scapulae(&mut locals);
+    // 4. Pelvis.
     let shift = overlays.iter().fold(Shift::default(), |shift, o| {
         shift.add(&o.shift, o.weight.clamp(0.0, 1.0))
     });
@@ -234,13 +244,12 @@ pub(super) fn solve(
         }
     }
     locals.insert("pelvis", at);
-    // 4. Paws, as far as no source frees the legs from them.
+    // 5. Paws, as far as no source frees the legs from them.
     let held = overlays.iter().fold(1.0, |held, o| {
         held * (1.0 - (o.weight * o.free).clamp(0.0, 1.0))
     });
     let free = 1.0 - held;
     let posed = locals.clone();
-    let reference = CatReference::get();
     for (leg, paw) in LEGS.iter().zip(locomotion.paws) {
         place_paw_in_range(&mut locals, leg, paw, reference);
         if free > 0.0 {
@@ -259,7 +268,7 @@ pub(super) fn solve(
             }
         }
     }
-    // 5. Range of motion.
+    // 6. Range of motion.
     for (leg, paw) in LEGS.iter().zip(locomotion.paws) {
         if !paw.planted || free > 0.0 {
             clamp_rom(&mut locals, leg, paw.at.y, reference);
@@ -440,11 +449,14 @@ const ROM_PASSES: usize = 3;
 const ROM_SLACK_DEG: f32 = 0.05;
 
 /// The joints of `limb` with a range, proximal first, with their flexion and extension limits, deg.
+/// The ranges are `rom_limits`', and the MCP's: `joint_rom` has none, so it takes the MTP's, the same
+/// joint of the hind paw (dossier § 2.1).
 fn leg_joints(
     limb: Limb,
     reference: &CatReference,
 ) -> impl Iterator<Item = (&'static AngleDef, f32, f32)> {
-    let limits = rom_limits(reference);
+    let mut limits: Vec<(&str, &Rom)> = rom_limits(reference).into();
+    limits.push(("mcp", &reference.joint_rom.mtp));
     let angles = match limb {
         Limb::Fore => FORE_ANGLES,
         Limb::Hind => HIND_ANGLES,
@@ -479,6 +491,53 @@ fn joint_angle(
         right,
         def.flex,
     ))
+}
+
+/// Keeps each spine joint's sideways bend (yaw from rest) within `joint_rom.spine`'s limit per joint,
+/// and each torsion joint's twist (roll from rest) within its share of the spine's total torsion. The
+/// lumbar and thoracolumbar joints' twist has no value in `joint_rom` and is left as posed.
+fn clamp_spine(locals: &mut HashMap<&'static str, Transform>, reference: &CatReference) {
+    let bend = reference
+        .value("joint_rom.spine.lateral_flexion_per_joint_deg_max")
+        .to_radians() as f32;
+    let twist = reference
+        .value("joint_rom.spine.torsion_total_deg")
+        .to_radians() as f32
+        / TORSION.len() as f32;
+    for name in SPINE {
+        let Some(local) = locals.get_mut(name) else {
+            continue;
+        };
+        let rest = rest_local(name).rotation;
+        let (yaw, pitch, roll) = (rest.inverse() * local.rotation).to_euler(EulerRot::YXZ);
+        let twist = if TORSION.contains(&name) {
+            twist
+        } else {
+            f32::INFINITY
+        };
+        let (kept_yaw, kept_roll) = (yaw.clamp(-bend, bend), roll.clamp(-twist, twist));
+        if kept_yaw != yaw || kept_roll != roll {
+            local.rotation = rest * Quat::from_euler(EulerRot::YXZ, kept_yaw, pitch, kept_roll);
+        }
+    }
+}
+
+/// Puts each shoulder blade's move from rest onto its slide along the ribs (`scapula_slide_axis`),
+/// within `scapula_slide_limit` either way.
+fn clamp_scapulae(locals: &mut HashMap<&'static str, Transform>) {
+    let limit = scapula_slide_limit();
+    for scapula in LEGS.iter().filter_map(|leg| leg.scapula) {
+        let Some(local) = locals.get_mut(scapula) else {
+            continue;
+        };
+        let rest = rest_local(scapula).translation;
+        let axis = scapula_slide_axis(scapula);
+        let moved = local.translation - rest;
+        let slid = rest + axis * moved.dot(axis).clamp(-limit, limit);
+        if slid.distance(local.translation) > 1e-6 {
+            local.translation = slid;
+        }
+    }
 }
 
 /// Turns each joint of `leg` that reads outside its range back to the nearest limit, hip or shoulder
@@ -576,7 +635,7 @@ fn past_limit(angle: f32, flexed: f32, extended: f32) -> f32 {
 fn root_space(locals: &HashMap<&'static str, Transform>) -> BTreeMap<String, Transform> {
     let mut root: BTreeMap<String, Transform> = BTreeMap::new();
     // `BONES` lists parents before children.
-    for def in BONES {
+    for def in BONES.iter() {
         let local = locals
             .get(def.name)
             .copied()

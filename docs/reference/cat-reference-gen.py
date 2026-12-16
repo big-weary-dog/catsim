@@ -154,6 +154,81 @@ ratios = {
  "scapula_above_spinous_tips_fraction": q(0.23, 0.11, 0.38, "M", ["MacphersonYe1998"]),
 }
 
+# ---------------- body shape (skin) ----------------
+# Shape of the living cat's outline at the standing rest pose, measured on catsim's skin (src/analysis/shape.rs).
+# No paper we hold gives these; they are E unless noted: read off scaled side, front and top photographs and
+# drawings of standing domestic shorthairs (withers ~26 cm), rounded to the spread seen between cats, then
+# cross-checked against the M values above (skull length 8.9 cm, withers 26 cm, head-body 46 cm, tail 25-30 cm).
+SHAPE_E = "E from scaled side/front/top photos of standing domestic shorthairs; checked against body.* and Ramos2021 skull length"
+def sq(value, lo, hi, metric, conf="E", src=(), note=SHAPE_E):
+    d = q(value, lo, hi, conf, src, note)
+    d["metric"] = metric
+    return d
+def girth(value, lo, hi, seg, end, why=""):
+    return sq(value, lo, hi, f"mean of width and depth of the {seg} skin cross-section, perpendicular to the bone, {end} of its length{why}, m")
+body_shape = {
+ "definition": "measured on the skin at the standing rest pose; trunk sections are vertical slices across the body axis; 'width' is left-right, 'depth' top to bottom",
+ "measures": {
+  "chest_depth_over_withers_height": sq(0.52, 0.45, 0.60, "deepest trunk depth between the shoulder joint and the last rib / skin height at the withers"),
+  "waist_depth_over_chest_depth": sq(0.72, 0.60, 0.82, "least trunk depth between the last rib and the hip joint / chest depth"),
+  "haunch_width_over_waist_width": sq(1.25, 1.10, 1.50, "width across trunk and thighs at the hip joint / trunk width at the waist"),
+  "chest_width_over_chest_depth": sq(0.80, 0.65, 0.95, "trunk width / trunk depth at the chest; a cat's chest is deeper than wide"),
+  "back_dip_at_withers_m": sq(0.006, 0.002, 0.015, "deepest point of the back line below the straight line from withers to sacrum (hip joint), front 40% of it, m"),
+  "back_rise_over_loin_m": sq(0.012, 0.004, 0.030, "highest point of the back line above that line, rear 60% of it, m"),
+  "head_width_over_chest_width": sq(0.75, 0.65, 0.85, "widest head (cheeks, eyes) / chest width; the zygomatic arches span about 0.7 of skull length (about 6.3 cm; Ramos2021's 4.3 cm width is the braincase), plus about 1 cm of cheek and skin"),
+  "muzzle_length_over_head_length": sq(0.25, 0.15, 0.33, "length of the head in front of where it narrows below 60% of its widest / head length (back of cranium to nose tip)"),
+  "cranium_roundness": sq(0.80, 0.72, 0.88, "side outline of the head behind the muzzle: area / (length x height); an ellipse is 0.785, a box 1"),
+  "ear_base_lateral": sq(0.60, 0.40, 0.85, "ear base centre's distance from the midline / half the head width; the ears sit at the sides of the top"),
+  "ear_base_along_head": sq(0.32, 0.18, 0.45, "ear base centre along the head from the back of the cranium / head length"),
+  "neck_length_over_head_length": sq(0.70, 0.50, 0.95, "straight distance from the withers skin top to the back of the cranium / head length"),
+  "neck_width_over_head_width": sq(0.95, 0.80, 1.15, "neck width halfway from withers to cranium / head width; the neck is as thick as the head"),
+  "neck_angle_deg": sq(40, 25, 55, "rise of the line from withers skin top to the back of the cranium, deg from horizontal; the head is carried low and forward"),
+  "tail_length_over_head_body": sq(0.61, 0.50, 0.75, "tail skin length along its bones (base to tip) / head-body length (nose tip to tail base)", "D", ["MadrigalValverde2025"], "body.tail_length_m over body.head_body_length_m; widened for the spread between cats"),
+  "tail_base_diameter_m": sq(0.026, 0.020, 0.032, "mean of width and height of the tail cross-section at 10% of its length, m"),
+  "tail_tip_diameter_m": sq(0.012, 0.008, 0.016, "the same at 90% of its length, m"),
+  "tail_section_aspect": sq(1.0, 0.85, 1.18, "width / height of the tail cross-section at half its length; round, not a ribbon"),
+  "humerus_girth_top_m": girth(0.050, 0.040, 0.065, "upper arm", "15%"),
+  "humerus_girth_bottom_m": girth(0.028, 0.022, 0.035, "upper arm", "85%"),
+  "radius_girth_top_m": girth(0.024, 0.019, 0.030, "forearm", "15%"),
+  "radius_girth_bottom_m": girth(0.017, 0.013, 0.021, "forearm", "85%"),
+  "metacarpus_girth_top_m": girth(0.017, 0.013, 0.021, "fore pastern", "15%"),
+  "metacarpus_girth_bottom_m": girth(0.019, 0.014, 0.024, "fore pastern", "60%", " (lower down, the section is the paw)"),
+  "femur_girth_top_m": girth(0.062, 0.050, 0.080, "thigh", "15%"),
+  "femur_girth_bottom_m": girth(0.034, 0.026, 0.042, "thigh", "85%"),
+  "tibia_girth_top_m": girth(0.030, 0.023, 0.038, "shank", "15%"),
+  "tibia_girth_bottom_m": girth(0.016, 0.012, 0.021, "shank", "85%"),
+  "metatarsus_girth_top_m": girth(0.015, 0.011, 0.019, "hind pastern", "15%"),
+  "metatarsus_girth_bottom_m": girth(0.016, 0.012, 0.021, "hind pastern", "60%", " (lower down, the section is the paw)"),
+  "limb_taper_step_max": sq(0.18, 0.0, 0.30, "largest change in girth between neighbouring cross-sections 10% of a segment apart, shoulder or haunch to paw, as a fraction; smooth tapering"),
+  "fore_paw_length_m": sq(0.040, 0.032, 0.048, "fore-aft length of the fore paw's skin below 2.5 cm, m"),
+  "fore_paw_width_m": sq(0.030, 0.024, 0.036, "its width, m"),
+  "fore_paw_height_m": sq(0.017, 0.012, 0.022, "skin top halfway between the knuckle (MCP) and the toe tip, m"),
+  "fore_paw_roundness": sq(0.80, 0.68, 0.92, "top outline: convex hull area / (length x width); an ellipse is 0.785, a wedge 0.5"),
+  "hind_paw_length_m": sq(0.042, 0.034, 0.052, "fore-aft length of the hind paw's skin below 2.5 cm, m"),
+  "hind_paw_width_m": sq(0.027, 0.021, 0.033, "its width, m"),
+  "hind_paw_height_m": sq(0.016, 0.011, 0.021, "skin top halfway between the MTP joint and the toe tip, m"),
+  "hind_paw_roundness": sq(0.80, 0.68, 0.92, "top outline: convex hull area / (length x width)"),
+ },
+}
+# Reference outlines for display: schematic polygons drawn from the measures above and body.* (not traced
+# from one photo). side and top: x from nose tip (0) to tail base (1) along the body, y up (side) or to the
+# left (top), both over head-body length; front: x left, y up, over withers height.
+HB, WH = 0.46, 0.26
+def norm(pts, s): return [[round(x / s, 3), round(y / s, 3)] for x, y in pts]
+side = [(0.0, 0.250), (0.012, 0.272), (0.030, 0.300), (0.055, 0.312), (0.080, 0.303), (0.110, 0.286), (0.140, 0.276),
+        (0.175, 0.270), (0.230, 0.276), (0.300, 0.287), (0.360, 0.284), (0.420, 0.272), (0.460, 0.262), (0.470, 0.230),
+        (0.462, 0.170), (0.478, 0.080), (0.470, 0.000), (0.420, 0.000), (0.440, 0.060), (0.400, 0.130), (0.350, 0.165),
+        (0.300, 0.170), (0.240, 0.140), (0.180, 0.125), (0.150, 0.100), (0.150, 0.000), (0.105, 0.000), (0.120, 0.100),
+        (0.110, 0.160), (0.085, 0.210), (0.050, 0.225), (0.020, 0.228)]
+top_half = [(0.0, 0.0), (0.012, 0.016), (0.035, 0.030), (0.060, 0.033), (0.090, 0.028), (0.130, 0.040), (0.170, 0.058),
+            (0.220, 0.058), (0.290, 0.046), (0.350, 0.055), (0.400, 0.060), (0.440, 0.045), (0.460, 0.012), (0.460, 0.0)]
+top = top_half + [(x, -y) for x, y in reversed(top_half[1:-1])]
+front_half = [(0.0, 0.330), (0.026, 0.362), (0.034, 0.318), (0.035, 0.290), (0.028, 0.255), (0.050, 0.235), (0.060, 0.200),
+              (0.058, 0.150), (0.050, 0.110), (0.052, 0.0), (0.028, 0.0), (0.026, 0.100), (0.0, 0.122)]
+front = front_half + [(-x, y) for x, y in reversed(front_half[1:-1])]
+body_shape["outlines"] = {"conf": "E", "note": "schematic, drawn from body_shape.measures and body.*; for display beside the skin's silhouettes",
+                          "side": norm(side, HB), "top": norm(top, HB), "front": norm(front, WH)}
+
 rest_pose = {
  "definition": "included joint angle, 180 = straight; carpus >180 = dorsiflexed (hyperextended). Walking midstance values are the reference standing pose.",
  "joints_deg": {
@@ -418,7 +493,7 @@ checks = [
 ref = {"schema": "catsim cat-reference v1", "generated": "2026-12-15",
        "conventions": {"units": "SI (m, s, deg)", "frame": "catsim: +Y up, -Z forward, left = -X", "joint_angle": "included angle, 180 = straight",
                        "conf": {"M": "measured in cited study", "D": "derived from measured data", "E": "estimate (physics, figures, footage or unverified secondary)"}},
-       "sources": SOURCES, "body": body, "vertebrae": vertebrae, "bones": bone_list, "ratios": ratios, "rest_pose": rest_pose,
+       "sources": SOURCES, "body": body, "vertebrae": vertebrae, "bones": bone_list, "ratios": ratios, "body_shape": body_shape, "rest_pose": rest_pose,
        "joint_rom": rom, "gaits": gaits, "jump": jump, "landing": landing, "righting": righting, "turning": turning, "tail": tail, "checks": checks}
 # validate source ids
 def walk(o):

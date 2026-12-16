@@ -26,18 +26,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
-use crate::cat::skeleton::{BONES, rest_root_space};
+use crate::cat::skeleton::{BONES, NECK, SPINE, rest_root_space};
 use crate::movement::{CatBody, Landing, MoveSet, MoveState, Movement};
 use crate::tuning::register_tuning;
 
 use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{Shift, SourcePose, rest_local};
 
-/// The bones between the hips and the shoulders: the waist the two halves twist about.
-const SPINE_BONES: [&str; 6] = [
-    "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
-];
-const NECK_BONES: [&str; 2] = ["neck_1", "neck_2"];
 /// Where the righting drop starts: 3 m over the 1 m tower's landing pad in row F.
 const RIGHTING_DROP_START: Vec3 = Vec3::new(-9.0, 3.0, 39.5);
 
@@ -419,7 +414,7 @@ impl Turns {
 
     /// Adds `weight` of `bend` to the legs.
     fn bend_legs(&mut self, bend: &LegBend, weight: f32) {
-        for bone in BONES {
+        for bone in BONES.iter() {
             if let Some(deg) = bend.bone_deg(bone.name) {
                 self.pitch(bone.name, deg * weight);
             }
@@ -437,12 +432,12 @@ fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose 
         .map(|turned| (turned - root) * righting.start_rad);
     let axis = righting.axis;
     let mut turns = Turns::default();
-    let waist = (front - rear) / SPINE_BONES.len() as f32;
-    for name in SPINE_BONES {
+    let waist = (front - rear) / SPINE.len() as f32;
+    for name in SPINE {
         turns.add(name, Quat::from_axis_angle(axis, waist));
     }
-    let neck = (head - front) / NECK_BONES.len() as f32;
-    for name in NECK_BONES {
+    let neck = (head - front) / NECK.len() as f32;
+    for name in NECK {
         turns.add(name, Quat::from_axis_angle(axis, neck));
     }
     // Legs: fold and stretch as hard as the turn is big.
@@ -463,10 +458,10 @@ fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose 
 /// The body sunk by `fore_m` at the shoulders and `hind_m` at the hips, the head kept up.
 fn compress(turns: &mut Turns, fore_m: f32, hind_m: f32, tuning: &LandingPoseTuning) -> Shift {
     let rest = rest_root_space();
-    let span = rest["chest"].translation - rest["spine_1"].translation;
+    let span = rest["chest"].translation - rest["lumbar_1"].translation;
     let dip = ((fore_m - hind_m) / span.length().max(1e-3)).clamp(-0.9, 0.9);
     let spine_deg = -dip.asin().to_degrees();
-    turns.pitch("spine_1", spine_deg);
+    turns.pitch("lumbar_1", spine_deg);
     turns.pitch("neck_1", -spine_deg * tuning.head_level);
     Shift {
         drop: hind_m,
@@ -498,10 +493,10 @@ fn touch_pose(act: Act, tuning: &LandingPoseTuning, body: &CatBody) -> SourcePos
             let s = *roll_t / duration;
             let curl = Window::new(tuning.roll_absorb * 0.5, 1.0).bump(s);
             turns.bend_legs(&tuning.roll_legs, curl);
-            for name in SPINE_BONES {
+            for name in SPINE {
                 turns.pitch(name, tuning.roll_spine_deg * curl);
             }
-            for name in NECK_BONES {
+            for name in NECK {
                 turns.pitch(name, tuning.roll_neck_deg * curl);
             }
             // Down from the sunk standing height until the middle of the body rolls over the ground.

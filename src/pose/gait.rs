@@ -1,7 +1,7 @@
 //! Leg and spine pose for the ground gaits: the solve's locomotion base (`solve.rs`).
 //!
-//! A stride clock runs at the stride frequency of `docs/design/cat-motion.md` § 1 (`λ = 2.3·h·Fr^0.3`,
-//! frequency `v / λ`), with the swing time held nearly fixed so the stance shrinks as speed rises. Each leg
+//! A stride clock runs at the stride frequency of `docs/design/cat-motion.md` § 1 (`λ = c·h·Fr^0.3`,
+//! frequency `v / λ`; `c` is tuned to the study's strides at this cat's withers height), with the swing time held nearly fixed so the stance shrinks as speed rises. Each leg
 //! touches down at its own fraction of the stride: a lateral-sequence walk (also the prowl), diagonal
 //! pairs in the trot, and in the gallop a half-bound that turns into a rotary gallop as speed rises. Gait
 //! weights ease from one gait to the next, so the footfall pattern, paw lift, spine flex and bob blend.
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use super::math::{angle_diff, ease, smoothstep, step_toward};
 use super::solve::{Body, LEGS, Locomotion, Paw, SourcePose, pelvis, rest_local, root_of};
 use crate::capture::{AddCaptureScene, CAPTURE_HZ, CaptureScene, ScriptedInput};
-use crate::cat::skeleton::{CatBones, rest_root_space};
+use crate::cat::skeleton::{CatBones, SPINE, rest_root_space, scapula_slid};
 use crate::movement::{CatBody, MoveState, Movement};
 use crate::tuning::register_tuning;
 
@@ -99,7 +99,7 @@ pub struct GaitTuning {
     pub prowl_height_ratio: f32,
     /// Neck pitch in the prowl (negative: head low and forward).
     pub prowl_neck_deg: f32,
-    /// How far the shoulder blades rise above the back in the prowl, m.
+    /// How far the shoulder blades slide up the ribs, above the back, in the prowl, m.
     pub prowl_scapula_rise_m: f32,
     /// Smoothing of the ground height under the body.
     pub ground_smooth_s: f32,
@@ -110,7 +110,7 @@ pub struct GaitTuning {
 impl Default for GaitTuning {
     fn default() -> Self {
         Self {
-            stride_coeff: 2.3,
+            stride_coeff: 2.2,
             prowl_stride_scale: 1.3,
             swing_time_s: 0.18,
             duty_min: 0.25,
@@ -121,7 +121,7 @@ impl Default for GaitTuning {
             gait_blend_s: 0.25,
             stand_speed_mps: 0.08,
             settle_s: 0.15,
-            walk_lift_m: 0.03,
+            walk_lift_m: 0.035,
             trot_lift_m: 0.045,
             gallop_lift_m: 0.07,
             prowl_lift_m: 0.025,
@@ -136,9 +136,9 @@ impl Default for GaitTuning {
             walk_bob_m: 0.006,
             trot_bob_m: 0.012,
             gallop_bob_m: 0.02,
-            walk_drop_m: 0.04,
+            walk_drop_m: 0.03,
             trot_drop_m: 0.045,
-            gallop_drop_m: 0.05,
+            gallop_drop_m: 0.055,
             lean_max_deg: 40.0,
             turn_smooth_s: 0.1,
             bend_deg_per_radps: 10.0,
@@ -166,11 +166,6 @@ const TROT_FEET: [f32; 4] = [0.0, 0.5, 0.5, 1.0];
 const HALF_BOUND_FEET: [f32; 4] = [0.0, 0.5, 0.04, 0.62];
 /// Rotary gallop: LH → RH → RF → LF.
 const ROTARY_FEET: [f32; 4] = [0.0, 0.58, 0.08, 0.5];
-
-/// The bones between the pelvis and the shoulders that flex and bend.
-const SPINE: [&str; 6] = [
-    "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
-];
 
 impl GaitTuning {
     /// Stride length at `speed`, m; `prowl` (0–1) blends in the prowl's longer stride. The leg height `h`
@@ -508,7 +503,7 @@ impl GaitState {
             let behind = ((at.z - self.rest[leg.paw].translation.z) / reach).clamp(-1.0, 1.0);
             if let Some(scapula) = leg.scapula {
                 let mut blade = rest_local(scapula);
-                blade.translation.y += t.prowl_scapula_rise_m * crouch;
+                blade.translation = scapula_slid(scapula, t.prowl_scapula_rise_m * crouch);
                 let swing = -behind
                     * t.scapula_swing_deg
                         .lerp(t.prowl_scapula_swing_deg, w[PROWL])

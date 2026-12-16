@@ -9,11 +9,16 @@
 //! and newer than the scene's start (at most `MAX_WAIT_FRAMES`, then it draws without the missing ones).
 //! Only the lab scenes (`telemetry::scenes`) have known frames; other scenes get charts only.
 //!
+//! Any capture run of `cat-gallery` also writes `<out>/cat-proportions.png`, the proportions page
+//! (`proportions`), with the gallery's side view on it.
+//!
 //! - `charts`: what each chart shows, as data.
 //! - `draw`: the layout and the drawing, with `plotters` into a pixel buffer.
+//! - `proportions`: the proportions page, drawn from the rest skeleton and skin.
 
 mod charts;
 mod draw;
+mod proportions;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -36,13 +41,42 @@ pub struct SheetPlugin;
 
 impl Plugin for SheetPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PendingSheets>().add_systems(
-            Last,
-            (queue_sheets, write_sheets)
-                .chain()
-                .after(TelemetrySet::Write)
-                .run_if(telemetry_run),
-        );
+        app.init_resource::<PendingSheets>()
+            .add_systems(
+                Last,
+                (queue_sheets, write_sheets)
+                    .chain()
+                    .after(TelemetrySet::Write)
+                    .run_if(telemetry_run),
+            )
+            .add_systems(
+                Last,
+                write_proportions.run_if(resource_exists::<CaptureArgs>),
+            );
+    }
+}
+
+/// The scene whose end writes the proportions page, and its side view on it.
+const GALLERY: &str = "cat-gallery";
+const GALLERY_SIDE: &str = "cat-gallery-turn-090.png";
+
+/// Writes the proportions page when the gallery ends; its side view was saved well before the end.
+fn write_proportions(
+    mut ended: MessageReader<SceneEnded>,
+    args: Res<CaptureArgs>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !ended.read().any(|scene| scene.name == GALLERY) {
+        return;
+    }
+    let path = args.out.join("cat-proportions.png");
+    let photo = args.out.join(GALLERY_SIDE);
+    match proportions::write(&path, photo.exists().then_some(photo.as_path())) {
+        Ok(()) => info!("saved {}", path.display()),
+        Err(err) => {
+            error!("cannot save {}: {err}", path.display());
+            exit.write(AppExit::error());
+        }
     }
 }
 
@@ -180,19 +214,7 @@ fn write_sheet(
     let frames = frames
         .iter()
         .zip(&layout.frames)
-        .map(|((path, label), rect)| {
-            let image = read_png(path)?
-                .try_into_dynamic()
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .thumbnail_exact(rect.w, rect.h)
-                .to_rgb8();
-            Ok(draw::Frame {
-                width: image.width(),
-                height: image.height(),
-                rgb: image.into_raw(),
-                label: label.clone(),
-            })
-        })
+        .map(|((path, label), rect)| load_frame(path, rect.w, rect.h, label))
         .collect::<Result<Vec<_>, String>>()?;
     let sheet = draw::Sheet {
         title: format!(
@@ -204,6 +226,26 @@ fn write_sheet(
         metrics: &scored,
     };
     let rgb = draw::draw(&sheet, &layout)?;
+    save_rgb(path, layout.width, layout.height, rgb)
+}
+
+/// The PNG at `path` scaled to `w` × `h`, for a sheet.
+fn load_frame(path: &Path, w: u32, h: u32, label: &str) -> Result<draw::Frame, String> {
+    let image = read_png(path)?
+        .try_into_dynamic()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .thumbnail_exact(w, h)
+        .to_rgb8();
+    Ok(draw::Frame {
+        width: image.width(),
+        height: image.height(),
+        rgb: image.into_raw(),
+        label: label.to_string(),
+    })
+}
+
+/// Saves an RGB8 buffer `width` × `height` as a PNG.
+fn save_rgb(path: &Path, width: u32, height: u32, rgb: Vec<u8>) -> Result<(), String> {
     let rgba: Vec<u8> = rgb
         .as_chunks::<3>()
         .0
@@ -212,8 +254,8 @@ fn write_sheet(
         .collect();
     Image::new(
         Extent3d {
-            width: layout.width,
-            height: layout.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,

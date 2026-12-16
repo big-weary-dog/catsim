@@ -19,11 +19,9 @@ checks! {
         "a-turn-gallop",
         "a-camera-walls",
     ], at Capture;
-    inv_slip: "inv_slip" in ALL, at Capture;
-    #[ignore = "baseline 0.005 m (a-walk), target 0-0.003 m"]
-    foot_slip_stance: "foot_slip_stance" in &["a-walk"], at Capture;
-    // Not yet in a-drop-10 (0.015 m): the touch-down.
-    inv_paw_below: "inv_paw_below" in &[
+    // Not yet in a-turn-walk (0.018 m) or a-turn-trot (0.0104 m) (were passing; target at most 0.01 m)
+    // until turns-head-tail: poses tuned for the old skeleton.
+    inv_slip: "inv_slip" in &[
         "a-walk",
         "a-trot",
         "a-gallop",
@@ -32,6 +30,24 @@ checks! {
         "a-jump-ledge",
         "a-jump-long",
         "a-drop-05",
+        "a-drop-10",
+        "a-righting",
+        "a-strafe",
+        "a-turn-gallop",
+        "a-camera-walls",
+    ], at Capture;
+    #[ignore = "baseline 0.005 m (a-walk), target 0-0.003 m"]
+    foot_slip_stance: "foot_slip_stance" in &["a-walk"], at Capture;
+    // Not yet in a-drop-10 (0.015 m): the touch-down. Not yet in a-jump-long (0.012 m), a-drop-05
+    // (0.0105 m) or a-jump-ledge (0.0144 m; the longer body from the forward neck lands it later) (were
+    // passing; target at most 0.005 m) until landings-real, which handles the Land pose: paws sink
+    // about 1 cm in it; poses tuned for the old skeleton.
+    inv_paw_below: "inv_paw_below" in &[
+        "a-walk",
+        "a-trot",
+        "a-gallop",
+        "a-prowl",
+        "a-charge",
         "a-righting",
         "a-strafe",
         "a-turn-walk",

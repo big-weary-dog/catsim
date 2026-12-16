@@ -1,6 +1,7 @@
 //! The cat gallery: one headless photo set of the settled cat, so every look task shows it the same way.
 //! `cargo run -- --scene cat-gallery --out <dir>` saves a turntable of eight views at 45 degree steps
-//! (`turn-000` .. `turn-315`, `turn-000` from the front) plus `face`, `paws` and `top`.
+//! (`turn-000` .. `turn-315`, `turn-000` from the front) plus `face`, `paws` and `top`, and the
+//! proportions page `cat-proportions.png` (`analysis::sheet`).
 //! Later scenes (a coat, a named cat) reuse `gallery_views`.
 
 use bevy::prelude::*;
