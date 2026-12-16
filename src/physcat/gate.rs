@@ -22,6 +22,19 @@ const HEIGHT_BACK_M: f32 = 0.01;
 const HEIGHT_BACK_S: f32 = 2.0;
 /// The standing window: the 10 s before the first push.
 const STANDING_S: f32 = 10.0;
+/// Quiet standing, after the drop's settling (coupling amendment §5.1).
+const QUIET_S: (f32, f32) = (1.0, 10.0);
+/// §5.1: no hinge over its cap for more than this share of quiet standing; mean fore ab/ad |τ|/τmax at most
+/// this; left and right mean ab/ad torques this close, N·m.
+const OVER_CAP_SHARE: f32 = 0.01;
+const FORE_ABAD_SHARE: f32 = 0.3;
+const ABAD_PAIR_NM: f32 = 0.05;
+/// A paw's horizontal force is scored while its vertical load is over this share of body weight (§5.1).
+const SCORED_LOAD_BW: f32 = 0.02;
+/// The effort QP may hit its change cap on at most this share of steps (amendment §7, G1).
+const QP_CAP_SHARE: f32 = 0.001;
+/// How far the standing paw track may sit from the reference stance track, m: the pin (§5.2 step 5).
+const TRACK_PIN_M: f32 = 0.005;
 
 fn stand() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
@@ -73,6 +86,9 @@ fn pelvis_y(r: &Record) -> f32 {
 #[test]
 fn g1_stands_and_recovers() {
     let run = stand();
+    if std::env::var("X_DIAG").is_ok() {
+        g1_stance_forces(run);
+    }
     let records = fixed(run);
     let pushes = scene("p-stand").perturbations;
     // The standing height: the pelvis over the last second before the first push.
@@ -137,6 +153,114 @@ fn g1_stands_and_recovers() {
         run.max_joint_gap
     );
     assert!(gains().stand_condition_holds());
+    g1_stance_forces(run);
+}
+
+/// G1's stance clauses (coupling amendment §5.1, §7) over quiet standing: the paw track pinned to the
+/// reference, hinges within their caps, the fore ab/ad pair light and even, the effort QP inside its change
+/// cap, and the ground pushing every loaded paw towards the midline, measured from avian's contact
+/// impulses.
+fn g1_stance_forces(run: &Run) {
+    let rows: Vec<&super::Trace> = run
+        .trace
+        .iter()
+        .filter(|t| (QUIET_S.0..QUIET_S.1).contains(&t.t))
+        .collect();
+    let n = rows.len() as f32;
+    let mut failed = Vec::new();
+    let reference = CatReference::get();
+    for (limb, legs) in [("fore", [0, 1]), ("hind", [2, 3])] {
+        let track = rows
+            .iter()
+            .map(|t| (t.paws[legs[0]].x - t.paws[legs[1]].x).abs())
+            .sum::<f32>()
+            / n;
+        let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
+        eprintln!("{limb} track {track:.4} m (reference {want})");
+        if !((track - want).abs() <= TRACK_PIN_M) {
+            failed.push(format!("{limb} paw track {track} m, reference {want} m"));
+        }
+    }
+    for (i, seg) in BODY.segments.iter().enumerate() {
+        if seg.hinge.is_none() || seg.parent.is_none() {
+            continue;
+        }
+        let over = rows
+            .iter()
+            .filter(|t| t.hinges[i].0.abs() > t.hinges[i].1)
+            .count() as f32
+            / n;
+        if !(over <= OVER_CAP_SHARE) {
+            failed.push(format!(
+                "{} over its cap {:.1}% of quiet standing",
+                seg.name,
+                over * 100.0
+            ));
+        }
+    }
+    let abad = ["fore_carrier_l", "fore_carrier_r"].map(|name| {
+        let i = BODY.index(name);
+        let share = rows
+            .iter()
+            .map(|t| t.hinges[i].0.abs() / t.hinges[i].1)
+            .sum::<f32>()
+            / n;
+        let mean = rows.iter().map(|t| t.hinges[i].0).sum::<f32>() / n;
+        eprintln!("{name}: mean |τ|/τmax {share:.3}, mean τ {mean:+.4} N·m (+ abducts)");
+        if !(share <= FORE_ABAD_SHARE) {
+            failed.push(format!("{name} mean |τ|/τmax {share}"));
+        }
+        mean
+    });
+    if !((abad[0] - abad[1]).abs() <= ABAD_PAIR_NM) {
+        failed.push(format!("fore ab/ad means {abad:?} N·m"));
+    }
+    let capped = run.trace.iter().filter(|t| t.qp.capped).count();
+    let changes = run.trace.iter().map(|t| t.qp.changes).max().unwrap_or(0);
+    let residual = rows.iter().map(|t| t.qp.residual).sum::<f32>() / n;
+    eprintln!(
+        "QP: capped {capped} of {} steps, most active-set changes {changes}, mean quiet residual {residual:.4}",
+        run.trace.len()
+    );
+    if !(capped as f32 <= QP_CAP_SHARE * run.trace.len() as f32) {
+        failed.push(format!(
+            "the effort QP hit its change cap on {capped} of {} steps",
+            run.trace.len()
+        ));
+    }
+    let weight = BODY.total_mass * 9.81;
+    for (leg, (name, ..)) in crate::telemetry::joints::LEGS.iter().enumerate() {
+        let loaded: Vec<(Vec3, f32)> = rows
+            .iter()
+            .filter(|t| t.grf[leg].y > SCORED_LOAD_BW * weight)
+            .map(|t| {
+                // Inward: towards the midline through the centre of mass, across the heading (-z).
+                let inward = -(t.paws[leg].x - t.com.x).signum();
+                (t.grf[leg], inward)
+            })
+            .collect();
+        let m = loaded.len() as f32;
+        let inward = loaded.iter().map(|(f, s)| f.x * s).sum::<f32>() / m;
+        let forward = loaded.iter().map(|(f, _)| -f.z).sum::<f32>() / m;
+        let vertical = loaded.iter().map(|(f, _)| f.y).sum::<f32>() / m;
+        let asked = rows
+            .iter()
+            .filter(|t| t.grf[leg].y > SCORED_LOAD_BW * weight)
+            .map(|t| -(t.paws[leg].x - t.com.x).signum() * t.qp.forces[leg].x)
+            .sum::<f32>()
+            / m;
+        eprintln!(
+            "{name}: ground force inward {inward:+.3} N, forward {forward:+.3} N, vertical {vertical:.2} N \
+             over {} loaded steps (the QP asked {asked:+.3} N inward); horizontal angle {:+.1}° from forward \
+             towards the midline",
+            loaded.len(),
+            inward.atan2(forward).to_degrees()
+        );
+        if !(!loaded.is_empty() && inward > 0.0) {
+            failed.push(format!("{name}: inward ground force {inward} N"));
+        }
+    }
+    assert!(failed.is_empty(), "G1 stance clauses: {failed:#?}");
 }
 
 #[test]
@@ -329,6 +453,7 @@ fn shoulder_pair(
             .with_local_anchor1(BODY.segments[child].origin - BODY.segments[parent].origin)
             .with_local_anchor2(Vec3::ZERO)
             .with_hinge_axis(axis)
+            .with_position_iterations(super::JOINT_ITERATIONS)
             .with_motor(
                 AngularMotor::new(MotorModel::SpringDamper {
                     frequency,
@@ -634,6 +759,7 @@ fn paw_bench(
                 .with_local_anchor2(Vec3::ZERO)
                 .with_hinge_axis(hinge.axis)
                 .with_angle_limits(hinge.lo, hinge.hi)
+                .with_position_iterations(super::JOINT_ITERATIONS)
                 .with_motor(
                     AngularMotor::new(MotorModel::SpringDamper {
                         frequency,
@@ -1104,4 +1230,147 @@ fn push_plot() {
     .save(&path)
     .unwrap();
     eprintln!("wrote {path}");
+}
+
+/// INVESTIGATION (§5.2 step 1): each ab/ad hinge's command decomposed over quiet standing (1–10 s).
+/// The left shoulder chain hanging from a static scapula: the fore carrier (ab/adduction) and the humerus
+/// (flexion) both hinged at the shoulder, the forearm at the elbow, each motor at the stance setting holding
+/// rest under gravity, its hinge solved in `iterations` passes per substep. Returns, per hinge (carrier,
+/// humerus, forearm), the rms over the third second of the hinge rate avian reports and of the angle's
+/// finite difference over each step, rad/s.
+fn shoulder_chain(substeps: u32, iterations: usize) -> [(f32, f32); 3] {
+    let hz = super::PHYSICS_HZ;
+    let idx = ["scapula_l", "fore_carrier_l", "humerus_l", "forearm_l"].map(|n| BODY.index(n));
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::default(),
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / hz,
+    )))
+    .insert_resource(Time::<Fixed>::from_hz(hz))
+    .insert_resource(SubstepCount(substeps));
+    while app.plugins_state() == PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let h = (1.0 / (hz * f64::from(substeps))) as f32;
+    let g = gains();
+    let world = app.world_mut();
+    let ents: Vec<Entity> = idx
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            let seg = &BODY.segments[i];
+            let body = if n == 0 {
+                RigidBody::Static
+            } else {
+                RigidBody::Dynamic
+            };
+            world
+                .spawn((
+                    body,
+                    Position(seg.origin),
+                    Mass(seg.mass),
+                    AngularInertia::from_mat3_unchecked(seg.inertia),
+                    CenterOfMass(seg.com - seg.origin),
+                    NoAutoMass,
+                    NoAutoAngularInertia,
+                    NoAutoCenterOfMass,
+                    SleepingDisabled,
+                    Transform::from_translation(seg.origin),
+                ))
+                .id()
+        })
+        .collect();
+    let inv = |i: usize, axis: Vec3| BODY.segments[i].inertia.inverse().mul_vec3(axis).dot(axis);
+    for n in 1..idx.len() {
+        let (p, c) = (idx[n - 1], idx[n]);
+        let hinge = BODY.segments[c].hinge.expect("leg hinge");
+        let st = muscle::strength(hinge.group);
+        let k = g.stance_stiffness * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+        let w_sum = if n == 1 { 0.0 } else { inv(p, hinge.axis) } + inv(c, hinge.axis);
+        let (frequency, damping_ratio) = muscle::motor_setting(k, k * g.stance_damping_s, w_sum, h);
+        world.spawn(
+            RevoluteJoint::new(ents[n - 1], ents[n])
+                .with_local_anchor1(BODY.segments[c].origin - BODY.segments[p].origin)
+                .with_local_anchor2(Vec3::ZERO)
+                .with_hinge_axis(hinge.axis)
+                .with_angle_limits(hinge.lo, hinge.hi)
+                .with_position_iterations(iterations)
+                .with_motor(
+                    AngularMotor::new(MotorModel::SpringDamper {
+                        frequency,
+                        damping_ratio,
+                    })
+                    .with_max_torque(st.plus.tau_max.max(st.minus.tau_max)),
+                ),
+        );
+    }
+    let steps = 3 * hz as usize;
+    let from = steps - hz as usize;
+    let mut sums = [(0.0f32, 0.0f32); 3];
+    let mut last = [0.0f32; 3];
+    for step in 0..steps {
+        app.update();
+        let w = app.world();
+        let mut s: Vec<SegmentState> = BODY
+            .segments
+            .iter()
+            .map(|seg| SegmentState {
+                pos: seg.origin,
+                ..default()
+            })
+            .collect();
+        for (&i, &e) in idx.iter().zip(&ents) {
+            s[i] = SegmentState {
+                pos: w.get::<Position>(e).expect("position").0,
+                rot: w.get::<Rotation>(e).expect("rotation").0,
+                vel: w.get::<LinearVelocity>(e).expect("velocity").0,
+                ang: w.get::<AngularVelocity>(e).expect("angular velocity").0,
+            };
+        }
+        for (j, &i) in idx[1..].iter().enumerate() {
+            let (angle, rate) = hinge_angle(&BODY, &s, i);
+            if step >= from {
+                let fd = (angle - last[j]) * hz as f32;
+                sums[j].0 += rate * rate;
+                sums[j].1 += fd * fd;
+            }
+            last[j] = angle;
+        }
+    }
+    let n = (steps - from) as f32;
+    sums.map(|(a, b)| ((a / n).sqrt(), (b / n).sqrt()))
+}
+
+/// Hinge rates at rest are rest: with one pass per substep the reported rates ring at about g·h over the
+/// lever, many times what the angle moves; the shipped passes take that out at any substep count.
+#[test]
+fn hinge_rates_follow_the_angle() {
+    const QUIET_RAD_S: f32 = 0.01;
+    for substeps in [super::SUBSTEPS, super::SUBSTEPS + 1] {
+        let one = shoulder_chain(substeps, 1);
+        let shipped = shoulder_chain(substeps, super::JOINT_ITERATIONS);
+        eprintln!(
+            "{substeps} substeps, (reported, finite-difference) rms rad/s for carrier, humerus, forearm: \
+             one pass {one:.4?}, {} passes {shipped:.4?}",
+            super::JOINT_ITERATIONS
+        );
+        assert!(
+            one.iter().any(|&(r, _)| r > 4.0 * QUIET_RAD_S),
+            "one pass no longer rings: {one:?}"
+        );
+        for (r, fd) in shipped {
+            assert!(
+                r < QUIET_RAD_S && fd < QUIET_RAD_S,
+                "{substeps} substeps: {shipped:?}"
+            );
+        }
+    }
 }

@@ -1084,6 +1084,14 @@ fn store_contact_impulses(
                     .map_or(default(), |part| part.impulse);
                 contact.normal_impulse = constraint_point.normal_part.total_impulse;
                 contact.friction_drift = constraint_point.drift;
+                #[cfg(feature = "3d")]
+                {
+                    let [t1, t2] = constraint.tangent_directions();
+                    contact.tangent_impulse = constraint_point.tangent_part.as_ref().map_or(
+                        Vector::ZERO,
+                        |part| t1 * part.impulse.x + t2 * part.impulse.y,
+                    );
+                }
             }
         }
     }
