@@ -1,32 +1,95 @@
-//! `catsim --physcat-optimise <objective> [--generations <n>]` (design §7): CMA-ES over the gains, each
-//! candidate scored by `run(…, record: false)` on the objective's scenes, at most `Slot`'s number at once.
-//! The best gains go to `GAINS_PATH`, which nothing else writes.
+//! `catsim --physcat-optimise <p0|p1> [--resume] [--budget-s <s>] [--generations <n>]` (coupling amendment
+//! §6, `reports/catsim-physcat-coupling.md`): CMA-ES (`cma`) over the gains, each candidate scored by
+//! `run(…, record: true)` on the objective's rollouts, at most `Slot`'s number at once. The best gains go to
+//! `GAINS_PATH`, which nothing else writes.
 //!
 //! The search is in log space about the start: gain i is start_i · exp(x_i), so every gain stays positive
 //! and one step size suits them all.
+//!
+//! **Chunks (§6.3).** The whole search, with the start gains it decodes against, is written every
+//! generation (write, then rename) to `target/physcat/<objective>.cma.ron`. `--resume` carries on from it;
+//! with `--budget-s` the run stops before a generation it expects to overrun, saves, prints `RESUME_NEEDED`
+//! and exits 0. `scripts/physcat-optimise.sh` loops chunks in heavy until the generation cap.
+//!
+//! **Score (§6.2).** A candidate's score is (V, J): V the constraint violation in max form, J the effort,
+//! ranked V first. Neither reads `Run::objective`. Terms whose signals do not exist yet are 0:
+//! - J's k/k_max (the trace has no commanded stiffness);
+//! - V's walking slip per metre (no rolling allowance is measured in p-stand yet);
+//! - the 1.25× margin: `platform_velocity` keeps its peak at any displacement, so at 1.25 × 5 cm its ramp
+//!   is negative; the margin rollouts use the gated magnitude in the three directions;
+//! - the second seed: the harness has no noise, so a second seed reruns the first.
 
-use cmaes::{CMAESOptions, DVector, ParallelObjectiveFunction};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::body::BODY;
+use super::cma::{Cma, Score};
 use super::control::Gains;
-use super::{GAINS_PATH, gains, run, scene};
+use super::{GAINS_PATH, Perturbation, Run, Scene, gains, muscle, run, scene};
+use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
+use crate::reference::CatReference;
+use crate::telemetry::record::{Record, RecordKind};
 
 /// Population and the default generation cap (design §7).
 const POPULATION: usize = 15;
 const GENERATIONS: usize = 100;
 /// Initial step, in log units: a factor of about 1.5 either way.
 const STEP: f64 = 0.4;
+const SEED: u64 = 1;
+/// The number of gains searched.
+const DIMENSIONS: usize = 20;
+
+/// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
+/// perturbation; footfalls half of 4 per reference stride.
+const DISTANCE_BAND: (f32, f32) = (0.9, 1.1);
+const DISTANCE_AFTER_ONSET_S: f32 = 3.0;
+const HEADING_DEG: f32 = 5.0;
+const RECOVER_S: f32 = 2.0;
+const FOOTFALL_SHARE: f32 = 0.5;
+/// Back: the pelvis within 1 cm of its standing height (design §7's harness measure); standing is its mean
+/// over the second before the first perturbation.
+const HEIGHT_BACK_M: f32 = 0.01;
+/// The margin rollouts' directions: the gated one and ±45° (§6.2).
+const MARGIN_YAWS_DEG: [f32; 3] = [0.0, 45.0, -45.0];
+/// Gains no cat could have (`Gains::feasible`), or a rollout that panicked: worse than any fall.
+const UNSCORABLE: f64 = 1.0e3;
 
 /// The objectives by name: their scenes.
 fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     match name {
         "p0" => Ok(vec!["p-stand"]),
+        // §6.2 adds p-start (physcat-start) to P1, and P2 needs p-sweep (physcat-sweep).
         "p1" => Ok(vec!["p-stand", "p-walk"]),
         other => Err(format!("no physcat objective `{other}` (have: p0, p1)")),
     }
 }
 
-fn to_array(g: &Gains) -> [f32; 20] {
+/// A scene's rollouts (§6.2 margin): with perturbations, one per direction in `MARGIN_YAWS_DEG`.
+fn rollouts(base: &Scene) -> Vec<Scene> {
+    if base.perturbations.is_empty() {
+        return vec![base.clone()];
+    }
+    MARGIN_YAWS_DEG
+        .iter()
+        .map(|deg| {
+            let turn = Quat::from_rotation_y(deg.to_radians());
+            let mut s = base.clone();
+            for (_, p) in &mut s.perturbations {
+                *p = match *p {
+                    Perturbation::Push(v) => Perturbation::Push(turn * v),
+                    Perturbation::Platform(d) => Perturbation::Platform(turn * d),
+                };
+            }
+            s
+        })
+        .collect()
+}
+
+fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
     [
         g.sigma,
         g.omega_min,
@@ -51,7 +114,7 @@ fn to_array(g: &Gains) -> [f32; 20] {
     ]
 }
 
-fn from_array(a: [f32; 20]) -> Gains {
+fn from_array(a: [f32; DIMENSIONS]) -> Gains {
     Gains {
         sigma: a[0],
         omega_min: a[1],
@@ -76,81 +139,339 @@ fn from_array(a: [f32; 20]) -> Gains {
     }
 }
 
-fn decode(start: &Gains, x: &DVector<f64>) -> Gains {
+fn decode(start: &Gains, x: &[f64]) -> Gains {
     let s = to_array(start);
     from_array(std::array::from_fn(|i| s[i] * (x[i] as f32).exp()))
 }
 
-struct Objective {
-    start: Gains,
-    scenes: Vec<&'static str>,
+/// The reference stride length at `v`, m: v over the stride frequency 1.85·v^0.59 Hz (§7's report line)
+/// [E].
+fn stride_length(v: f32) -> f32 {
+    v / (1.85 * v.powf(0.59))
 }
 
-impl ParallelObjectiveFunction for Objective {
-    fn evaluate_parallel(&self, x: &DVector<f64>) -> f64 {
-        let gains = decode(&self.start, x);
-        let _slot = Slot::take();
-        self.scenes
+fn yaw(rotation: Quat) -> f32 {
+    let f = rotation * Vec3::NEG_Z;
+    (-f.x).atan2(-f.z)
+}
+
+fn wrap(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+/// V and J of one finished rollout (§6.2).
+fn score(scene: &Scene, run: &Run) -> Score {
+    let records: Vec<&Record> = run
+        .telemetry
+        .as_ref()
+        .expect("recorded")
+        .records
+        .iter()
+        .filter(|r| r.kind == RecordKind::Fixed)
+        .collect();
+    let big_t = scene.seconds;
+    let dt = 1.0 / super::PHYSICS_HZ as f32;
+    let target = |t: f32| scene.intent(t).speed;
+    let onset = run.trace.iter().find(|s| target(s.t) > 0.0).map(|s| s.t);
+    let pelvis = |r: &Record| r.bones["pelvis"].at.y;
+
+    // The standing height: the pelvis over the second before the first perturbation (or the scene's
+    // last second).
+    let quiet_end = scene.perturbations.first().map_or(big_t, |p| p.0);
+    let settled: Vec<f32> = records
+        .iter()
+        .filter(|r| (quiet_end - 1.0..quiet_end).contains(&r.t))
+        .map(|r| pelvis(r))
+        .collect();
+    let standing = settled.iter().sum::<f32>() / settled.len().max(1) as f32;
+
+    let mut v = 0.0;
+    let fall = run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t);
+    // Distance along the heading over [t₀, T], and its target ∫v*.
+    let mut d = 0.0;
+    let mut short = 0.0;
+    if let Some(onset) = onset {
+        let t0 = onset + DISTANCE_AFTER_ONSET_S;
+        let heading = Vec3::new(-scene.yaw.sin(), 0.0, -scene.yaw.cos());
+        let window: Vec<&super::Trace> = run.trace.iter().filter(|s| s.t >= t0).collect();
+        let wanted: f32 = window.iter().map(|s| target(s.t) * dt).sum();
+        if let (Some(a), Some(b)) = (window.first(), window.last()) {
+            d = (b.com - a.com).dot(heading);
+        }
+        let (lo, hi) = (DISTANCE_BAND.0 * wanted, DISTANCE_BAND.1 * wanted);
+        short = (1.0 - d / lo).max(0.0);
+        v += (d / hi - 1.0).max(0.0);
+        // Footfalls after t₀, against half of 4 per reference stride over the distance covered.
+        let after: Vec<&Record> = records.iter().copied().filter(|r| r.t >= t0).collect();
+        let n_foot: usize = footfalls(&after).stances.iter().map(Vec::len).sum();
+        let n_lo = FOOTFALL_SHARE * 4.0 * d.max(0.0) / stride_length(target(t0));
+        if n_lo > 0.0 {
+            v += (1.0 - n_foot as f32 / n_lo).max(0.0);
+        }
+        // Stance slip per metre walked: stubbed (no rolling allowance from p-stand yet).
+    } else {
+        // Settling slip over the quiet window (G1's measure, against its band's top).
+        let window: Vec<&Record> = records
             .iter()
-            .map(|name| {
-                // A hinge too stiff for the substep panics in `motor_setting`: infeasible, not fatal.
-                std::panic::catch_unwind(|| run(&scene(name), gains, false).objective)
-                    .map_or(f64::from(super::weights::INFEASIBLE) * 2.0, f64::from)
-            })
-            .sum()
+            .copied()
+            .filter(|r| r.t < quiet_end)
+            .collect();
+        let slip = slips(&window, &footfalls(&window))
+            .into_iter()
+            .fold(0.0, f64::max) as f32;
+        let s_hi = CatReference::get().check("foot_slip_stance").max as f32;
+        v += (slip / s_hi - 1.0).max(0.0);
     }
+    v += fall.max(short);
+
+    // Mean heading error of the rear half, over [t₀, T] when travelling.
+    let from = onset.map_or(0.0, |t| t + DISTANCE_AFTER_ONSET_S);
+    let errors: Vec<f32> = records
+        .iter()
+        .filter(|r| r.t >= from)
+        .filter_map(|r| r.body.as_ref())
+        .map(|b| wrap(yaw(b.rotation) - scene.yaw))
+        .collect();
+    let mean_error = errors.iter().sum::<f32>() / errors.len().max(1) as f32;
+    v += (mean_error.abs() / HEADING_DEG.to_radians() - 1.0).max(0.0);
+
+    // Recovery: the last time after each perturbation the pelvis is off standing height; never back by
+    // the end counts the time left.
+    let end = records.last().map_or(big_t, |r| r.t);
+    for (at, _) in &scene.perturbations {
+        let last_off = records
+            .iter()
+            .rev()
+            .take_while(|r| r.t > *at)
+            .find(|r| (pelvis(r) - standing).abs() > HEIGHT_BACK_M)
+            .map_or(*at, |r| r.t);
+        let t_recover = if last_off < end - 0.5 {
+            last_off - at
+        } else {
+            big_t - at
+        };
+        v += (t_recover / RECOVER_S - 1.0).max(0.0);
+    }
+
+    // J: positive hinge work per weight and distance (standing: the standing hip height), plus the mean
+    // of Σ a_j², a_j = |τ_j|/τmax_j + k_j/k_max,j (k_j stubbed to 0).
+    let body = &*BODY;
+    let mut work = 0.0;
+    let mut effort = 0.0;
+    for (s, next) in run.trace.iter().zip(run.trace.iter().skip(1)) {
+        for (i, seg) in body.segments.iter().enumerate() {
+            let Some(hinge) = seg.hinge else {
+                continue;
+            };
+            let (tau, cap) = s.hinges[i];
+            let applied = tau.signum() * tau.abs().min(cap);
+            let rate = (next.angles[i] - s.angles[i]) / dt;
+            work += (applied * rate).max(0.0) * dt;
+            let strength = muscle::strength(hinge.group);
+            let tau_max = if applied >= 0.0 {
+                strength.plus.tau_max
+            } else {
+                strength.minus.tau_max
+            };
+            let stiffness_share = 0.0;
+            let a = applied.abs() / tau_max + stiffness_share;
+            effort += a * a * dt;
+        }
+    }
+    let length = if onset.is_some() { d } else { standing };
+    let j = work / (body.total_mass * 9.81 * length.max(1e-3)) + effort / big_t;
+    Score {
+        violation: f64::from(v),
+        effort: f64::from(j),
+    }
+}
+
+/// A candidate's score: V summed over every rollout, J summed over scenes of the mean over each scene's
+/// rollouts.
+fn evaluate(gains: Gains, scenes: &[&'static str]) -> Score {
+    if !gains.feasible() {
+        return Score {
+            violation: UNSCORABLE,
+            effort: UNSCORABLE,
+        };
+    }
+    let mut total = Score {
+        violation: 0.0,
+        effort: 0.0,
+    };
+    for name in scenes {
+        let variants = rollouts(&scene(name));
+        for s in &variants {
+            let one = {
+                let _slot = Slot::take();
+                // A hinge too stiff for the substep panics in `motor_setting`: unscorable, not fatal.
+                std::panic::catch_unwind(|| score(s, &run(s, gains, true)))
+            };
+            let one = one.unwrap_or(Score {
+                violation: UNSCORABLE,
+                effort: UNSCORABLE,
+            });
+            total.violation += one.violation;
+            total.effort += one.effort / variants.len() as f64;
+        }
+    }
+    total
+}
+
+/// What `--resume` reads: the search, and what it searches about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    objective: String,
+    start: Gains,
+    cma: Cma,
+}
+
+fn state_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/physcat")
+        .join(format!("{name}.cma.ron"))
+}
+
+/// Writes `text` to `path` by write-then-rename, so a kill never leaves half a file.
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("ron.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn save(path: &Path, saved: &Saved) -> Result<(), String> {
+    let text = ron::ser::to_string_pretty(saved, ron::ser::PrettyConfig::default())
+        .map_err(|e| e.to_string())?;
+    write_atomic(path, &(text + "\n"))
+}
+
+const USAGE: &str =
+    "usage: catsim --physcat-optimise <p0|p1> [--resume] [--budget-s <s>] [--generations <n>]";
+
+struct Args {
+    name: String,
+    resume: bool,
+    budget: Option<Duration>,
+    generations: usize,
+}
+
+fn parse(args: &[String]) -> Result<Args, String> {
+    let name = args.first().ok_or(USAGE)?.clone();
+    let mut out = Args {
+        name,
+        resume: false,
+        budget: None,
+        generations: GENERATIONS,
+    };
+    let mut rest = args[1..].iter();
+    while let Some(a) = rest.next() {
+        let mut value = |what: &str| {
+            rest.next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .ok_or(format!("`{what}` needs a number"))
+        };
+        match a.as_str() {
+            "--resume" => out.resume = true,
+            "--budget-s" => out.budget = Some(Duration::from_secs(value(a)?)),
+            "--generations" => out.generations = value(a)? as usize,
+            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+        }
+    }
+    Ok(out)
 }
 
 /// Runs the optimiser from the command line's arguments after `--physcat-optimise`.
 pub fn main(args: &[String]) -> Result<(), String> {
-    let name = args
-        .first()
-        .ok_or("usage: catsim --physcat-optimise <p0|p1> [--generations <n>]")?;
-    let scenes = objective(name)?;
-    let generations = match args.get(1).map(String::as_str) {
-        Some("--generations") => args
-            .get(2)
-            .and_then(|n| n.parse().ok())
-            .ok_or("`--generations` needs a count")?,
-        None => GENERATIONS,
-        Some(other) => return Err(format!("unknown argument `{other}`")),
-    };
-    let start = gains();
-    // Quiet the panic hook: infeasible candidates are expected.
-    std::panic::set_hook(Box::new(|_| {}));
-    let mut cmaes = CMAESOptions::new(vec![0.0; 20], STEP)
-        .population_size(POPULATION)
-        .max_generations(generations)
-        .seed(1)
-        .build(Objective {
-            start,
-            scenes: scenes.clone(),
-        })
-        .map_err(|e| format!("{e:?}"))?;
-    let mut best = (f64::INFINITY, start);
-    while cmaes.next_parallel().is_none() {
-        if let Some(b) = cmaes.overall_best_individual()
-            && b.value < best.0
-        {
-            best = (b.value, decode(&start, &b.point));
-            write(&best.1)?;
+    let args = parse(args)?;
+    let scenes = objective(&args.name)?;
+    let path = state_path(&args.name);
+    let mut saved = match std::fs::read_to_string(&path) {
+        Ok(text) if args.resume => {
+            ron::from_str::<Saved>(&text).map_err(|e| format!("{}: {e}", path.display()))?
         }
-        eprintln!(
-            "generation {}: best {:.4}, σ {:.3}",
-            cmaes.generation(),
-            best.0,
-            cmaes.sigma()
+        _ => Saved {
+            objective: args.name.clone(),
+            start: gains(),
+            cma: Cma::new(vec![0.0; DIMENSIONS], STEP, POPULATION, SEED),
+        },
+    };
+    let begun = Instant::now();
+    let mut longest = Duration::ZERO;
+    eprintln!(
+        "{}: generation {} of {}, state {}",
+        args.name,
+        saved.cma.generation,
+        args.generations,
+        path.display()
+    );
+    // Quiet the panic hook: unscorable candidates are expected.
+    std::panic::set_hook(Box::new(|_| {}));
+    while saved.cma.generation < args.generations {
+        if let Some(budget) = args.budget
+            && begun.elapsed() + longest > budget
+        {
+            save(&path, &saved)?;
+            let _ = std::panic::take_hook();
+            println!(
+                "RESUME_NEEDED: {} at generation {} of {}",
+                args.name, saved.cma.generation, args.generations
+            );
+            return Ok(());
+        }
+        let started = Instant::now();
+        let population = saved.cma.ask().to_vec();
+        save(&path, &saved)?;
+        let start = saved.start;
+        let scores: Vec<Score> = std::thread::scope(|s| {
+            let jobs: Vec<_> = population
+                .iter()
+                .map(|x| {
+                    let scenes = &scenes;
+                    s.spawn(move || evaluate(decode(&start, x), scenes))
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("a scoring thread"))
+                .collect()
+        });
+        let before = saved.cma.best.as_ref().map(|b| b.1);
+        saved.cma.tell(&scores);
+        save(&path, &saved)?;
+        let (x, best) = saved.cma.best.clone().expect("a best after a generation");
+        if before != Some(best) {
+            write_gains(&decode(&saved.start, &x))?;
+        }
+        longest = longest.max(started.elapsed());
+        println!(
+            "generation {}: best V {:.4} J {:.4} (f {:.4}), σ {:.3}, {:.0} s",
+            saved.cma.generation,
+            best.violation,
+            best.effort,
+            best.logged(),
+            saved.cma.sigma,
+            started.elapsed().as_secs_f64()
         );
     }
     let _ = std::panic::take_hook();
-    eprintln!("best {:.4}: {:?}", best.0, best.1);
+    let best = saved
+        .cma
+        .best
+        .as_ref()
+        .map(|b| (b.1, decode(&saved.start, &b.0)));
+    println!(
+        "DONE: {} at generation {}: {best:?}",
+        args.name, saved.cma.generation
+    );
     Ok(())
 }
 
-fn write(g: &Gains) -> Result<(), String> {
+fn write_gains(g: &Gains) -> Result<(), String> {
     let text = ron::ser::to_string_pretty(g, ron::ser::PrettyConfig::default())
         .map_err(|e| e.to_string())?;
-    std::fs::write(GAINS_PATH, text + "\n").map_err(|e| format!("{GAINS_PATH}: {e}"))
+    write_atomic(Path::new(GAINS_PATH), &(text + "\n"))
 }
 
 #[cfg(test)]
@@ -161,6 +482,39 @@ mod tests {
     fn gains_round_trip() {
         let g = Gains::default();
         assert_eq!(from_array(to_array(&g)), g);
-        assert_eq!(decode(&g, &DVector::from_element(20, 0.0)), g);
+        assert_eq!(decode(&g, &[0.0; DIMENSIONS]), g);
+    }
+
+    #[test]
+    fn arguments() {
+        let a = parse(&["p0", "--resume", "--budget-s", "1500"].map(String::from)).unwrap();
+        assert!(a.resume);
+        assert_eq!(a.budget, Some(Duration::from_secs(1500)));
+        assert_eq!(a.generations, GENERATIONS);
+        assert!(parse(&["p0", "--budget-s"].map(String::from)).is_err());
+    }
+
+    #[test]
+    fn margin_rollouts_turn_the_perturbations() {
+        let stand = rollouts(&scene("p-stand"));
+        assert_eq!(stand.len(), 3);
+        assert_eq!(stand[0], scene("p-stand"));
+        let Perturbation::Platform(d) = stand[1].perturbations[0].1 else {
+            panic!("a platform");
+        };
+        assert!((d.length() - super::super::PLATFORM_M).abs() < 1e-6);
+        assert_eq!(rollouts(&scene("p-walk")).len(), 1);
+    }
+
+    #[test]
+    fn saved_state_round_trips() {
+        let mut saved = Saved {
+            objective: "p0".into(),
+            start: Gains::default(),
+            cma: Cma::new(vec![0.0; DIMENSIONS], STEP, POPULATION, SEED),
+        };
+        saved.cma.ask();
+        let text = ron::ser::to_string_pretty(&saved, ron::ser::PrettyConfig::default()).unwrap();
+        assert_eq!(ron::from_str::<Saved>(&text).unwrap(), saved);
     }
 }
