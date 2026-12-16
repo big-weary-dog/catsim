@@ -645,6 +645,18 @@ mod tests {
     }
 
     #[test]
+    fn standing_hips_are_in_the_reference_band() {
+        // G1's standing height clause is reachable: the standing pose's hip joints, paws on the ground.
+        let body = &*BODY;
+        let pose = body.pose(&body.standing_angles());
+        let band = CatReference::get().check("stance_hip_height");
+        let hips = [body.legs[2][0], body.legs[3][0]].map(|i| pose[i].0.y as f64);
+        for hip in hips {
+            assert!((band.min..=band.max).contains(&hip), "hip {hip} m");
+        }
+    }
+
+    #[test]
     fn masses_follow_the_mass_table() {
         let body = &*BODY;
         assert!((body.total_mass - 4.0).abs() < 1e-3, "{}", body.total_mass);

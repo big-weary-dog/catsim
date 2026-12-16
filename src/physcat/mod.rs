@@ -866,6 +866,54 @@ fn bones(s: &[SegmentState]) -> (Bones, Transform) {
     (Bones { world, local }, root)
 }
 
+/// Design §9.1 item 2: no stance hinge nearer a joint limit than this, deg [E].
+pub const LIMIT_MARGIN_DEG: f32 = 5.0;
+
+/// One leg hinge's angles over its leg's stance rows, rad.
+pub struct StanceRange {
+    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
+    pub seg: usize,
+    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
+    pub lo: f32,
+    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
+    pub hi: f32,
+    /// To the nearer joint limit (infinite with no stance row).
+    pub margin: f32,
+}
+
+/// Each leg hinge's angle range over the rows where its leg's phase is in stance.
+pub fn stance_ranges(rows: &[&Trace]) -> Vec<StanceRange> {
+    let body = &*body::BODY;
+    let mut out = Vec::new();
+    for (leg, segs) in body.legs.iter().enumerate() {
+        let stance: Vec<&&Trace> = rows
+            .iter()
+            .filter(|t| t.phase[leg] >= std::f32::consts::PI)
+            .collect();
+        for &seg in segs {
+            let h = body.segments[seg].hinge.expect("leg hinge");
+            let (lo, hi) = stance
+                .iter()
+                .map(|t| t.angles[seg])
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x), b.max(x))
+                });
+            out.push(StanceRange {
+                seg,
+                lo,
+                hi,
+                margin: (lo - h.lo).min(h.hi - hi),
+            });
+        }
+    }
+    out
+}
+
+/// The hip joints' mean height, m: the femurs' heads, the reference's `stance_hip_height` measure.
+pub fn hip_height(r: &Record) -> f32 {
+    (r.bones["femur_l"].at.y + r.bones["femur_r"].at.y) / 2.0
+}
+
 /// The fall rule on a recording: a trunk half's dorsal axis more than `UPRIGHT_DEG` from vertical.
 #[cfg(test)]
 pub fn fell(records: &[Record]) -> bool {

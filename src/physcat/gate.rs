@@ -11,7 +11,8 @@ use bevy::time::TimeUpdateStrategy;
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
 use super::{
-    PHYSICS_HZ, PLATFORM_S, Perturbation, Run, Scene, Trace, gains, muscle, run, run_from, scene,
+    LIMIT_MARGIN_DEG, PHYSICS_HZ, PLATFORM_S, Perturbation, Run, Scene, Trace, gains, hip_height,
+    muscle, run, run_from, scene, stance_ranges,
 };
 use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
@@ -92,7 +93,8 @@ fn pelvis_y(r: &Record) -> f32 {
     r.bones["pelvis"].at.y
 }
 
-/// G1 on p-stand: 10 s standing, then the two measured platform translations (design §6). It passes on
+/// G1 on p-stand: 10 s standing, then the two measured platform translations (design §6); standing, the
+/// hip joints in the reference's `stance_hip_height` band, so a crouch on the joint limits fails. It passes on
 /// the gains P0 wrote; with the defaults the settling slip is 3.6 mm against the 3 mm band (design §3,
 /// Settling).
 #[test]
@@ -107,6 +109,13 @@ fn g1_stands_and_recovers() {
         .map(|r| pelvis_y(r))
         .collect();
     let standing = settled.iter().sum::<f32>() / settled.len() as f32;
+    let hips: Vec<f32> = records
+        .iter()
+        .filter(|r| (STANDING_S - 1.0..STANDING_S).contains(&r.t))
+        .map(|r| hip_height(r))
+        .collect();
+    let hip = hips.iter().sum::<f32>() / hips.len() as f32;
+    let hip_band = CatReference::get().check("stance_hip_height");
     let window: Vec<&Record> = records
         .iter()
         .copied()
@@ -130,11 +139,13 @@ fn g1_stands_and_recovers() {
         })
         .collect();
     eprintln!(
-        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, back after perturbations {back:?} s, \
+        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, hips {hip:.3} m (band {}–{}), back after perturbations {back:?} s, \
          joint gap {:.2} mm, {:.3} ms per step",
         run.fell_at,
         band.min,
         band.max,
+        hip_band.min,
+        hip_band.max,
         run.max_joint_gap * 1e3,
         run.step_seconds * 1e3
     );
@@ -148,6 +159,12 @@ fn g1_stands_and_recovers() {
         "foot_slip_stance {slip} outside {}–{}",
         band.min,
         band.max
+    );
+    assert!(
+        (hip_band.min..=hip_band.max).contains(&(hip as f64)),
+        "stance_hip_height {hip} outside {}–{}",
+        hip_band.min,
+        hip_band.max
     );
     for (b, (at, _)) in back.iter().zip(&pushes) {
         let b = b.unwrap_or_else(|| panic!("pelvis height not back after the push at {at} s"));
@@ -313,42 +330,29 @@ fn still() -> &'static Run {
 /// drifting more than 5° from 1 s to 30 s [E].
 #[test]
 fn quiet_stand_holds_posture() {
-    const LIMIT_DEG: f32 = 5.0;
     const DRIFT_DEG: f32 = 5.0;
     let run = still();
     assert_eq!(run.fell_at, None, "fell");
     let rows: Vec<&Trace> = run.trace.iter().filter(|t| t.t >= 1.0).collect();
     let mut failed = Vec::new();
-    for (leg, segs) in BODY.legs.iter().enumerate() {
-        let stance: Vec<&&Trace> = rows
-            .iter()
-            .filter(|t| t.phase[leg] >= std::f32::consts::PI)
-            .collect();
-        for &seg in segs {
-            let h = BODY.segments[seg].hinge.expect("leg hinge");
-            let angles = stance.iter().map(|t| t.angles[seg]);
-            let (lo, hi) = angles.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| {
-                (a.min(x), b.max(x))
-            });
-            let margin = (lo - h.lo).min(h.hi - hi).to_degrees();
-            let drift = (hi - lo).to_degrees();
-            eprintln!(
-                "{}: {:.1}° to {:.1}° (limits {:.1}° to {:.1}°), margin {margin:.1}°, drift {drift:.1}°",
-                BODY.segments[seg].name,
-                lo.to_degrees(),
-                hi.to_degrees(),
-                h.lo.to_degrees(),
-                h.hi.to_degrees()
-            );
-            if margin < LIMIT_DEG {
-                failed.push(format!(
-                    "{} {margin:.1}° from a limit",
-                    BODY.segments[seg].name
-                ));
-            }
-            if drift > DRIFT_DEG {
-                failed.push(format!("{} drifted {drift:.1}°", BODY.segments[seg].name));
-            }
+    for range in stance_ranges(&rows) {
+        let seg = &BODY.segments[range.seg];
+        let h = seg.hinge.expect("leg hinge");
+        let margin = range.margin.to_degrees();
+        let drift = (range.hi - range.lo).to_degrees();
+        eprintln!(
+            "{}: {:.1}° to {:.1}° (limits {:.1}° to {:.1}°), margin {margin:.1}°, drift {drift:.1}°",
+            seg.name,
+            range.lo.to_degrees(),
+            range.hi.to_degrees(),
+            h.lo.to_degrees(),
+            h.hi.to_degrees()
+        );
+        if margin < LIMIT_MARGIN_DEG {
+            failed.push(format!("{} {margin:.1}° from a limit", seg.name));
+        }
+        if drift > DRIFT_DEG {
+            failed.push(format!("{} drifted {drift:.1}°", seg.name));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

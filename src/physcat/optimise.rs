@@ -17,6 +17,10 @@
 //! - the 1.25× margin: `platform_velocity` keeps its peak at any displacement, so at 1.25 × 5 cm its ramp
 //!   is negative; the margin rollouts use the gated magnitude in the three directions;
 //! - the second seed: the harness has no noise, so a second seed reruns the first.
+//!
+//! Standing V also holds two terms beyond §6.2, so resting on the joint limits (free of work and
+//! activation) is no optimum: the hips' height against `stance_hip_height` (G1) and the stance hinges'
+//! limit margin (item 2's `LIMIT_MARGIN_DEG`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,7 +31,10 @@ use serde::{Deserialize, Serialize};
 use super::body::BODY;
 use super::cma::{Cma, Score};
 use super::control::{Gains, MAX_STIFFNESS_PER_RAD};
-use super::{GAINS_PATH, Perturbation, Run, Scene, Trace, gains, muscle, run, scene};
+use super::{
+    GAINS_PATH, LIMIT_MARGIN_DEG, Perturbation, Run, Scene, Trace, gains, hip_height, muscle, run,
+    scene, stance_ranges,
+};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
@@ -224,6 +231,28 @@ fn score(scene: &Scene, run: &Run) -> Score {
             .fold(0.0, f64::max) as f32;
         let s_hi = CatReference::get().check("foot_slip_stance").max as f32;
         v += (slip / s_hi - 1.0).max(0.0);
+        // Standing height (G1): the hips over the settled second against `stance_hip_height`'s band.
+        let hips: Vec<f32> = records
+            .iter()
+            .filter(|r| (quiet_end - 1.0..quiet_end).contains(&r.t))
+            .map(|r| hip_height(r))
+            .collect();
+        let hip = hips.iter().sum::<f32>() / hips.len().max(1) as f32;
+        let band = CatReference::get().check("stance_hip_height");
+        v += (band.min as f32 / hip.max(1e-3) - 1.0).max(0.0)
+            + (hip / band.max as f32 - 1.0).max(0.0);
+        // Limit margin (item 2): the stance hinge nearest a joint limit over the quiet window after 1 s,
+        // 0 at `LIMIT_MARGIN_DEG` or more, 1 on the limit.
+        let rows: Vec<&Trace> = run
+            .trace
+            .iter()
+            .filter(|t| (1.0..quiet_end).contains(&t.t))
+            .collect();
+        let nearest = stance_ranges(&rows)
+            .iter()
+            .map(|r| r.margin.to_degrees())
+            .fold(f32::INFINITY, f32::min);
+        v += (1.0 - nearest / LIMIT_MARGIN_DEG).max(0.0);
     }
     v += fall.max(short);
 
