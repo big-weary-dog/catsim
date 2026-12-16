@@ -683,3 +683,46 @@ fn paw_bench_measures() {
         eprintln!("{name}: {}", m.line());
     }
 }
+
+/// The side push measured (an open G1 finding): every step from 9.8 s to 12 s of `p-stand` as CSV in
+/// `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and the centre of mass against the stance paws' span,
+/// each leg's phase and load, and each ab/adduction and hip hinge's commanded torque against its cap.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn push_trace() {
+    use std::fmt::Write;
+    let run = stand();
+    let names = ["fore_carrier", "humerus", "hind_carrier", "femur"];
+    let segs: Vec<(String, usize)> = names
+        .iter()
+        .flat_map(|n| ["l", "r"].map(|s| format!("{n}_{s}")))
+        .map(|n| {
+            let i = BODY.index(&n);
+            (n, i)
+        })
+        .collect();
+    let mut out = String::from("t,com,xi,lo,hi");
+    for leg in 0..4 {
+        write!(out, ",phase{leg},load{leg}").unwrap();
+    }
+    for (n, _) in &segs {
+        write!(out, ",{n}_tau,{n}_cap").unwrap();
+    }
+    out.push('\n');
+    for tr in run.trace.iter().filter(|tr| (9.8..12.0).contains(&tr.t)) {
+        let b = tr.balance;
+        let (lo, hi) = b.base.unwrap_or((f32::NAN, f32::NAN));
+        write!(out, "{:.5},{:.5},{:.5},{lo:.5},{hi:.5}", tr.t, b.com, b.xi).unwrap();
+        for leg in 0..4 {
+            write!(out, ",{:.3},{:.3}", tr.phase[leg], tr.load[leg]).unwrap();
+        }
+        for (_, i) in &segs {
+            let (tau, cap) = tr.hinges[*i];
+            write!(out, ",{tau:.4},{cap:.4}").unwrap();
+        }
+        out.push('\n');
+    }
+    let path = std::env::var("PHYSCAT_TRACE").unwrap_or_else(|_| ".scratch/push.csv".into());
+    std::fs::write(&path, out).unwrap();
+    eprintln!("fell {:?}; wrote {path}", run.fell_at);
+}

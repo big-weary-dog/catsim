@@ -29,7 +29,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 use body::{BODY, FRONT, REAR};
-use control::{Controller, Gains, Intent, SegmentState, Sensed};
+use control::{Balance, Controller, Gains, Intent, SegmentState, Sensed};
 use muscle::Command;
 
 use crate::analysis::metrics::UPRIGHT_DEG;
@@ -167,6 +167,21 @@ pub struct Run {
     pub max_joint_gap: f32,
     /// Wall time per physics step, s.
     pub step_seconds: f64,
+    /// With `record`, the controller's side of every step.
+    pub trace: Vec<Trace>,
+}
+
+/// The controller's side of one step, for measurement: what it sensed, its phases and balance state, and
+/// each hinge's commanded torque against its strength cap (by segment; zero for the rear half).
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(not(test), expect(dead_code, reason = "read by the gate's measurements"))]
+pub struct Trace {
+    pub t: f32,
+    pub load: [f32; 4],
+    pub phase: [f32; 4],
+    pub balance: Balance,
+    /// (τ commanded, cap), N·m.
+    pub hinges: Vec<(f32, f32)>,
 }
 
 /// The harness's state, a resource of its app.
@@ -183,6 +198,7 @@ struct Harness {
     load: [f32; 4],
     commands: Vec<Option<Command>>,
     record: Option<(Telemetry, LastPaws)>,
+    trace: Option<Vec<Trace>>,
     fell_at: Option<f32>,
     cost: Cost,
     max_joint_gap: f32,
@@ -237,6 +253,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         load: [0.0; 4],
         commands: Vec::new(),
         record: telemetry,
+        trace: record.then(Vec::new),
         fell_at: None,
         cost: Cost::default(),
         max_joint_gap: 0.0,
@@ -260,6 +277,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         objective: h.cost.total(h.fell_at, scene.seconds)
             + if infeasible { weights::INFEASIBLE } else { 0.0 },
         telemetry: h.record.map(|(t, _)| t),
+        trace: h.trace.unwrap_or_default(),
         fell_at: h.fell_at,
         max_joint_gap: h.max_joint_gap,
         step_seconds,
@@ -431,6 +449,7 @@ fn control(
         intent,
     );
     let body = &*BODY;
+    let mut hinges = vec![(0.0, 0.0); body.segments.len()];
     for (i, cmd) in h.commands.iter().enumerate() {
         let (Some(cmd), Some(hinge), Some(parent)) =
             (cmd, body.segments[i].hinge, body.segments[i].parent)
@@ -445,12 +464,23 @@ fn control(
         let w_sum = inverse_inertia(parent, &segments, axis) + inverse_inertia(i, &segments, axis);
         let (frequency, damping_ratio) = muscle::motor_setting(cmd.k, cmd.c, w_sum, substep());
         let tau = muscle::torque(*cmd, theta, rate);
+        let cap = muscle::cap(hinge.group, tau, theta, rate);
+        hinges[i] = (tau, cap);
         joint.motor = AngularMotor::new(MotorModel::SpringDamper {
             frequency,
             damping_ratio,
         })
         .with_target_position(cmd.theta_eq)
-        .with_max_torque(muscle::cap(hinge.group, tau, theta, rate).max(1e-6));
+        .with_max_torque(cap.max(1e-6));
+    }
+    if let Some(trace) = h.trace.as_mut() {
+        trace.push(Trace {
+            t,
+            load: h.load,
+            phase: h.controller.phase,
+            balance: h.controller.balance,
+            hinges,
+        });
     }
 }
 

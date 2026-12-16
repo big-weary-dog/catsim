@@ -150,6 +150,17 @@ struct Trunk {
     yaw: f32,
 }
 
+/// The balance state of one step, kept for measurement: the capture point and the base of support
+/// across the heading, m, from the delayed trunk state.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Balance {
+    /// Centre of mass and capture point ξ across the heading.
+    pub com: f32,
+    pub xi: f32,
+    /// The stance paws' span across the heading, if any paw is in stance.
+    pub base: Option<(f32, f32)>,
+}
+
 /// The controller's memory.
 #[derive(Debug, Clone)]
 pub struct Controller {
@@ -165,6 +176,8 @@ pub struct Controller {
     /// `Body::standing_angles` and `Body::standing_paws`, kept.
     standing_angles: Vec<f32>,
     standing_paws: [Vec3; 4],
+    /// This step's balance state.
+    pub balance: Balance,
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -250,6 +263,7 @@ impl Controller {
             standing_height,
             standing_angles: BODY.standing_angles(),
             standing_paws: BODY.standing_paws(),
+            balance: Balance::default(),
         }
     }
 
@@ -421,6 +435,15 @@ impl Controller {
             },
         );
 
+        // The capture point across the heading (Hof, Gazendam & Sinke 2005).
+        let t_lip = (self.standing_height.max(0.05) / G).sqrt();
+        let xi = (trunk.com + trunk.com_vel.with_y(0.0) * t_lip).dot(right);
+        self.balance = Balance {
+            com: trunk.com.dot(right),
+            xi,
+            base,
+        };
+
         // The ground forces asked of the stance legs: (contact, force).
         let mut ground = Vec::new();
         for leg in 0..4 {
@@ -441,7 +464,7 @@ impl Controller {
                     out[seg] = Some(cmd);
                 }
             } else {
-                let target = self.swing_target(s, leg, trunk, intent, r, base);
+                let target = self.swing_target(s, leg, trunk, intent, r);
                 let set = leg_ik(body, s, leg, target);
                 for (seg, theta) in segs.iter().zip(set) {
                     out[*seg] = Some(command(*seg, g.swing_stiffness, g.swing_damping_s, theta));
@@ -479,7 +502,6 @@ impl Controller {
         trunk: Trunk,
         intent: Intent,
         r: f32,
-        base: Option<(f32, f32)>,
     ) -> Vec3 {
         let body = &*BODY;
         let g = self.gains;
@@ -503,7 +525,7 @@ impl Controller {
         // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
         // beyond ξ across the heading.
         let side = heading.cross(Vec3::Y);
-        let xi = (trunk.com + v * t_lip).dot(side);
+        let Balance { xi, base, .. } = self.balance;
         let now = target.dot(side);
         let across = match base {
             Some((_, hi)) if xi > hi => now.max(xi),
