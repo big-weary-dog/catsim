@@ -6,7 +6,7 @@
 //! transforms propagate) and one per fixed step (after physics), and writes `<dir>/<scene>-telemetry.json`
 //! in `TelemetrySet::Write` (`Last`). What a record holds is in `record.rs`; which bone is which
 //! reference joint, and the angle conventions, are in `joints.rs`. Outside capture, drive `Recorder`
-//! and `record::record_step` directly.
+//! and `record::record_step` directly, or build records from bones with `Record::from_bones`.
 //!
 //! The measuring scenes (`a-*`, on the `lab` course) are in `scenes.rs`.
 
