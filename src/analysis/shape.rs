@@ -3,13 +3,19 @@
 //! tail and each limb (keeping only the triangles that a region's bones weigh most on), and its paws are
 //! outlined from above. Each measure has a test asserting it is inside its band; the proportions sheet
 //! draws them.
+//!
+//! `PosedSkin` skins the same mesh on the CPU, as the GPU does, with the bone transforms of a telemetry
+//! frame, and measures what the pose does to it: how far its edges stretch, whether faces turn inside
+//! out, whether rings cross and whether they collapse (bounds in `body_shape.skin_integrity`). A section
+//! is one ring of a tube; its own edges and the edges to the next ring belong to it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::prelude::*;
 
 use crate::cat::mesh::{self, CatMeshData};
 use crate::cat::skeleton::{BONES, SPINE, rest_root_space};
+use crate::telemetry::record::{Record, RecordKind, Telemetry};
 
 /// The trunk's bones: the pelvis and the spine to the chest.
 fn trunk() -> Vec<&'static str> {
@@ -453,12 +459,480 @@ pub fn measure(skin: &Skin) -> BTreeMap<String, f32> {
     m
 }
 
+/// The tubes of `mesh::build()` in the order it builds them: the right twin of a pair before the left.
+const TUBES: [&str; 14] = [
+    "torso",
+    "head",
+    "tail",
+    "nose",
+    "foreleg_r",
+    "foreleg_l",
+    "fore_digits_r",
+    "fore_digits_l",
+    "hind_leg_r",
+    "hind_leg_l",
+    "ear_r",
+    "ear_l",
+    "eye_r",
+    "eye_l",
+];
+/// Edges shorter, and faces and rings smaller, than this at rest carry no ratio, m and m²: where two rings
+/// nearly meet (the knuckle's) a bend moves them by more than their gap, a ratio of millimetres that
+/// no frame shows.
+const MIN_EDGE: f32 = 2e-3;
+const MIN_AREA: f32 = 4e-6;
+/// A segment must pass this far inside a triangle's edges to cross it, so skin that touches is not a
+/// crossing.
+const CROSS_EPS: f32 = 1e-6;
+
+/// One ring of one tube: where it is and the vertices it is made of.
+pub struct Ring {
+    pub tube: usize,
+    pub section: usize,
+    /// Indices into the mesh's vertices, in winding order.
+    pub vertices: Vec<usize>,
+    rest_normal: Vec3,
+    rest_area: f32,
+}
+
+struct Edge {
+    a: usize,
+    b: usize,
+    rest: f32,
+    tube: usize,
+    section: usize,
+}
+
+struct Face {
+    first: usize,
+    rest_normal: Vec3,
+    tube: usize,
+    section: usize,
+}
+
+/// Where on the skin: the tube (an index into `TUBES`, see `PosedSkin::tube`) and its section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Site {
+    pub tube: usize,
+    pub section: usize,
+}
+
+/// A ring that crosses itself (`neighbour` false), or one that its next ring of the tube pierces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Crossing {
+    pub site: Site,
+    pub neighbour: bool,
+}
+
+/// A measured value and where it was found.
+#[derive(Debug, Clone, Copy)]
+pub struct Worst {
+    pub value: f32,
+    pub site: Site,
+}
+
+/// What one frame does to the skin.
+#[derive(Debug, Clone)]
+pub struct FrameIntegrity {
+    /// Index in `Telemetry::records`.
+    pub record: usize,
+    pub t: f32,
+    /// The shortest and the longest edge against its rest length.
+    pub stretch_low: Worst,
+    pub stretch_high: Worst,
+    /// The lowest cosine between a face's or ring's normal and its rest normal.
+    pub normal_cos: Worst,
+    /// The smallest ring area against rest.
+    pub area_ratio: Worst,
+    /// Crossings that the rest pose does not have.
+    pub crossings: Vec<Crossing>,
+}
+
+impl FrameIntegrity {
+    /// The stretch that strays furthest from rest, as a ratio of the rest length.
+    pub fn stretch_worst(&self) -> Worst {
+        let (lo, hi) = (self.stretch_low, self.stretch_high);
+        if (lo.value.recip()) > hi.value {
+            lo
+        } else {
+            hi
+        }
+    }
+}
+
+/// The mesh skinned by bone transforms, and the rings, edges and faces it is measured by.
+pub struct PosedSkin {
+    rest: Vec<Vec3>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+    inverse: Vec<Mat4>,
+    pub rings: Vec<Ring>,
+    edges: Vec<Edge>,
+    faces: Vec<Face>,
+    rest_crossings: HashSet<Crossing>,
+}
+
+/// Newell's vector of the ring `points`: its normal, with half its area as length.
+fn newell(points: &[Vec3]) -> Vec3 {
+    let centre = points.iter().sum::<Vec3>() / points.len() as f32;
+    let n = points.len();
+    (0..n)
+        .map(|i| (points[i] - centre).cross(points[(i + 1) % n] - centre))
+        .sum::<Vec3>()
+        / 2.0
+}
+
+/// Whether the segment `a`-`b` passes through the triangle `t`.
+fn segment_pierces(a: Vec3, b: Vec3, t: [Vec3; 3]) -> bool {
+    let dir = b - a;
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-14 {
+        return false;
+    }
+    let inv = det.recip();
+    let to = a - t[0];
+    let u = to.dot(p) * inv;
+    let q = to.cross(e1);
+    let v = dir.dot(q) * inv;
+    let s = e2.dot(q) * inv;
+    u > CROSS_EPS
+        && v > CROSS_EPS
+        && u + v < 1.0 - CROSS_EPS
+        && s > CROSS_EPS
+        && s < 1.0 - CROSS_EPS
+}
+
+/// Whether the closed ring `a` has an edge through the disc of ring `b` (a fan about its centre).
+fn pierces_disc(a: &[Vec3], b: &[Vec3]) -> bool {
+    let centre = b.iter().sum::<Vec3>() / b.len() as f32;
+    (0..a.len()).any(|i| {
+        let (p, q) = (a[i], a[(i + 1) % a.len()]);
+        (0..b.len()).any(|j| segment_pierces(p, q, [centre, b[j], b[(j + 1) % b.len()]]))
+    })
+}
+
+/// Whether the ring `points` crosses itself, seen along its own normal.
+fn crosses_itself(points: &[Vec3]) -> bool {
+    let normal = newell(points).normalize_or_zero();
+    if normal == Vec3::ZERO {
+        return false;
+    }
+    let u = normal.any_orthonormal_vector();
+    let w = normal.cross(u);
+    let flat: Vec<Vec2> = points
+        .iter()
+        .map(|p| Vec2::new(p.dot(u), p.dot(w)))
+        .collect();
+    let n = flat.len();
+    let side = |o: Vec2, a: Vec2, b: Vec2| (a - o).perp_dot(b - o);
+    (0..n).any(|i| {
+        (i + 2..n).any(|j| {
+            if i == 0 && j == n - 1 {
+                return false;
+            }
+            let (a, b) = (flat[i], flat[(i + 1) % n]);
+            let (c, d) = (flat[j], flat[(j + 1) % n]);
+            side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+        })
+    })
+}
+
+impl PosedSkin {
+    /// The shipped skin.
+    pub fn new() -> Self {
+        Self::of(&mesh::build())
+    }
+
+    /// The tubes are told apart by the cap triangle that opens each block of `2n` triangles (`n` rings),
+    /// `m` blocks (the ring's vertices) to a tube; see `mesh::Tube::build`.
+    pub fn of(mesh: &CatMeshData) -> Self {
+        let at = |i: usize| Vec3::from_array(mesh.positions[i]);
+        let tris = mesh.positions.len() / 3;
+        let mut skin = Self {
+            rest: mesh
+                .positions
+                .iter()
+                .map(|p| Vec3::from_array(*p))
+                .collect(),
+            joints: mesh.joints.clone(),
+            weights: mesh.weights.clone(),
+            inverse: rest_root_space_inverse(),
+            rings: Vec::new(),
+            edges: Vec::new(),
+            faces: Vec::new(),
+            rest_crossings: HashSet::new(),
+        };
+        let mut first = 0;
+        let mut tube = 0;
+        while first < tris {
+            let start = at(3 * first);
+            let block = (1..tris - first)
+                .find(|d| at(3 * (first + d)) == start)
+                .unwrap_or(tris - first);
+            let sections = block / 2;
+            let mut blocks = 1;
+            while first + blocks * block < tris && at(3 * (first + blocks * block)) == start {
+                blocks += 1;
+            }
+            let ring_vertex = |k: usize, j: usize| {
+                let t = if k == 0 {
+                    first + j * block
+                } else {
+                    first + j * block + 2 * k - 1
+                };
+                3 * t + 1
+            };
+            let rings: Vec<Vec<usize>> = (0..sections)
+                .map(|k| (0..blocks).map(|j| ring_vertex(k, j)).collect())
+                .collect();
+            for (k, vertices) in rings.iter().enumerate() {
+                let points: Vec<Vec3> = vertices.iter().map(|v| skin.rest[*v]).collect();
+                let normal = newell(&points);
+                skin.rings.push(Ring {
+                    tube,
+                    section: k,
+                    vertices: vertices.clone(),
+                    rest_normal: normal.normalize_or_zero(),
+                    rest_area: normal.length(),
+                });
+                for (j, v) in vertices.iter().enumerate() {
+                    let next = vertices[(j + 1) % blocks];
+                    skin.edge(tube, k, *v, next);
+                    if let Some(below) = rings.get(k + 1) {
+                        skin.edge(tube, k, *v, below[j]);
+                    }
+                }
+            }
+            for t in first..first + blocks * block {
+                let local = t - first;
+                let section = match local % block {
+                    0 => 0,
+                    last if last == block - 1 => sections - 1,
+                    mid => (mid - 1) / 2,
+                };
+                let p = [3 * t, 3 * t + 1, 3 * t + 2].map(|i| skin.rest[i]);
+                let cross = (p[1] - p[0]).cross(p[2] - p[0]);
+                if cross.length() / 2.0 >= MIN_AREA {
+                    skin.faces.push(Face {
+                        first: 3 * t,
+                        rest_normal: cross.normalize(),
+                        tube,
+                        section,
+                    });
+                }
+            }
+            first += blocks * block;
+            tube += 1;
+        }
+        assert_eq!(tube, TUBES.len(), "the mesh has {tube} tubes");
+        let rest: Vec<Vec3> = skin.rest.clone();
+        skin.rest_crossings = skin.crossings(&rest).into_iter().collect();
+        skin
+    }
+
+    fn edge(&mut self, tube: usize, section: usize, a: usize, b: usize) {
+        let rest = self.rest[a].distance(self.rest[b]);
+        if rest >= MIN_EDGE {
+            self.edges.push(Edge {
+                a,
+                b,
+                rest,
+                tube,
+                section,
+            });
+        }
+    }
+
+    /// The ring at `site`.
+    pub fn ring(&self, site: Site) -> &Ring {
+        self.rings
+            .iter()
+            .find(|r| r.tube == site.tube && r.section == site.section)
+            .expect("a site is a ring of the skin")
+    }
+
+    /// The name of tube `tube`.
+    pub fn tube(&self, tube: usize) -> &'static str {
+        TUBES[tube]
+    }
+
+    /// Every vertex of the mesh at the rest pose.
+    pub fn rest(&self) -> &[Vec3] {
+        &self.rest
+    }
+
+    /// Every vertex of the mesh, skinned by `record`'s bone transforms, in the cat root's space.
+    pub fn pose(&self, record: &Record) -> Vec<Vec3> {
+        let root = Mat4::from_rotation_translation(record.root.rotation, record.root.at).inverse();
+        let matrices: Vec<Mat4> = BONES
+            .iter()
+            .zip(&self.inverse)
+            .map(|(bone, inverse)| {
+                let pose = &record.bones[bone.name];
+                root * Mat4::from_rotation_translation(pose.rotation, pose.at) * *inverse
+            })
+            .collect();
+        self.rest
+            .iter()
+            .zip(self.joints.iter().zip(&self.weights))
+            .map(|(p, (joints, weights))| {
+                let mut m = Mat4::ZERO;
+                for k in 0..4 {
+                    if weights[k] > 0.0 {
+                        m += matrices[joints[k] as usize] * weights[k];
+                    }
+                }
+                m.transform_point3(*p)
+            })
+            .collect()
+    }
+
+    fn points(&self, pose: &[Vec3], ring: &Ring) -> Vec<Vec3> {
+        ring.vertices.iter().map(|v| pose[*v]).collect()
+    }
+
+    /// Crossings in `pose`, all of them (including those the rest pose has).
+    fn crossings(&self, pose: &[Vec3]) -> Vec<Crossing> {
+        let mut out = Vec::new();
+        let rings: Vec<Vec<Vec3>> = self.rings.iter().map(|r| self.points(pose, r)).collect();
+        // The sphere about a ring's centre that holds it, to skip rings that are far apart.
+        let bounds: Vec<(Vec3, f32)> = rings
+            .iter()
+            .map(|r| {
+                let c = r.iter().sum::<Vec3>() / r.len() as f32;
+                (c, r.iter().map(|p| p.distance(c)).fold(0.0, f32::max))
+            })
+            .collect();
+        for (i, ring) in self.rings.iter().enumerate() {
+            let site = Site {
+                tube: ring.tube,
+                section: ring.section,
+            };
+            if crosses_itself(&rings[i]) {
+                out.push(Crossing {
+                    site,
+                    neighbour: false,
+                });
+            }
+            if self.rings.get(i + 1).is_none_or(|n| n.tube != ring.tube) {
+                continue;
+            }
+            let (a, b) = (&bounds[i], &bounds[i + 1]);
+            if a.0.distance(b.0) <= a.1 + b.1
+                && (pierces_disc(&rings[i], &rings[i + 1])
+                    || pierces_disc(&rings[i + 1], &rings[i]))
+            {
+                out.push(Crossing {
+                    site,
+                    neighbour: true,
+                });
+            }
+        }
+        out
+    }
+
+    /// What `pose` does to the skin.
+    pub fn measure(&self, pose: &[Vec3], record: usize, t: f32) -> FrameIntegrity {
+        let site = |tube, section| Site { tube, section };
+        let blank = |value| Worst {
+            value,
+            site: site(0, 0),
+        };
+        let mut low = blank(f32::MAX);
+        let mut high = blank(f32::MIN);
+        for e in &self.edges {
+            let ratio = pose[e.a].distance(pose[e.b]) / e.rest;
+            let at = site(e.tube, e.section);
+            if ratio < low.value {
+                low = Worst {
+                    value: ratio,
+                    site: at,
+                };
+            }
+            if ratio > high.value {
+                high = Worst {
+                    value: ratio,
+                    site: at,
+                };
+            }
+        }
+        let mut cos = blank(f32::MAX);
+        for f in &self.faces {
+            let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
+            let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            let c = normal.dot(f.rest_normal);
+            if c < cos.value {
+                cos = Worst {
+                    value: c,
+                    site: site(f.tube, f.section),
+                };
+            }
+        }
+        let mut area = blank(f32::MAX);
+        for ring in &self.rings {
+            let normal = newell(&self.points(pose, ring));
+            let at = site(ring.tube, ring.section);
+            if ring.rest_area >= MIN_AREA {
+                let ratio = normal.length() / ring.rest_area;
+                if ratio < area.value {
+                    area = Worst {
+                        value: ratio,
+                        site: at,
+                    };
+                }
+            }
+            let c = normal.normalize_or_zero().dot(ring.rest_normal);
+            if ring.rest_normal != Vec3::ZERO && c < cos.value {
+                cos = Worst { value: c, site: at };
+            }
+        }
+        FrameIntegrity {
+            record,
+            t,
+            stretch_low: low,
+            stretch_high: high,
+            normal_cos: cos,
+            area_ratio: area,
+            crossings: self
+                .crossings(pose)
+                .into_iter()
+                .filter(|c| !self.rest_crossings.contains(c))
+                .collect(),
+        }
+    }
+
+    /// `measure` for every rendered frame of `telemetry`.
+    pub fn integrity(&self, telemetry: &Telemetry) -> Vec<FrameIntegrity> {
+        telemetry
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RecordKind::Frame)
+            .map(|(i, r)| self.measure(&self.pose(r), i, r.t))
+            .collect()
+    }
+}
+
+/// Each bone's inverse bind pose, in `BONES` order.
+fn rest_root_space_inverse() -> Vec<Mat4> {
+    let rest = rest_root_space();
+    BONES
+        .iter()
+        .map(|b| rest[b.name].to_matrix().inverse())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     use super::*;
+    use crate::analysis::checks::{ALL, Rate, opts};
+    use crate::analysis::run::cached;
     use crate::reference::CatReference;
+    use crate::telemetry::record::Pose;
 
     fn measures() -> &'static BTreeMap<String, f32> {
         static M: OnceLock<BTreeMap<String, f32>> = OnceLock::new();
@@ -543,6 +1017,201 @@ mod tests {
         assert_eq!(tested, reference);
         let measured: Vec<&str> = measures().keys().map(String::as_str).collect();
         assert_eq!(measured, reference);
+    }
+
+    fn posed() -> &'static PosedSkin {
+        static SKIN: OnceLock<PosedSkin> = OnceLock::new();
+        SKIN.get_or_init(PosedSkin::new)
+    }
+
+    /// The gait, turn and jump lab scenes: every one but the camera's.
+    fn scenes() -> impl Iterator<Item = &'static str> {
+        ALL.iter().copied().filter(|s| *s != "a-camera-walls")
+    }
+
+    /// `scene`'s run at capture rate, measured once per process.
+    fn integrity(scene: &str) -> &'static [FrameIntegrity] {
+        type Runs = HashMap<String, &'static OnceLock<Vec<FrameIntegrity>>>;
+        static RUNS: OnceLock<Mutex<Runs>> = OnceLock::new();
+        let cell: &'static OnceLock<Vec<FrameIntegrity>> = RUNS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(scene.to_owned())
+            .or_insert_with(|| Box::leak(Box::default()));
+        cell.get_or_init(|| posed().integrity(cached(scene, opts(scene, Rate::Capture))))
+    }
+
+    /// An offence of a frame: where, the value, and by how much it is out of its bound (positive).
+    type Offence = (Site, f32, f32);
+
+    /// Asserts no frame of any scene breaks bound `id`; `offence` says whether and how a frame does, given
+    /// the bound's range. Names the worst frame of each scene that does.
+    fn holds(id: &str, offence: impl Fn(&FrameIntegrity, [f64; 2]) -> Option<Offence>) {
+        let band = CatReference::get().integrity(id).range;
+        let mut fails = Vec::new();
+        for scene in scenes() {
+            let frames = integrity(scene);
+            let bad: Vec<(&FrameIntegrity, Offence)> = frames
+                .iter()
+                .filter_map(|f| offence(f, band).map(|o| (f, o)))
+                .collect();
+            let Some((frame, (site, value, _))) =
+                bad.iter().max_by(|a, b| a.1.2.total_cmp(&b.1.2)).copied()
+            else {
+                continue;
+            };
+            fails.push(format!(
+                "{scene} frame {} (t {:.2} s) tube {} section {}: {value:.3} ({} of {} frames)",
+                frame.record,
+                frame.t,
+                posed().tube(site.tube),
+                site.section,
+                bad.len(),
+                frames.len()
+            ));
+        }
+        assert!(
+            fails.is_empty(),
+            "{id} outside {} .. {}:\n{}",
+            band[0],
+            band[1],
+            fails.join("\n")
+        );
+    }
+
+    #[ignore = "baseline 3.47 (a-turn-gallop; 2.2 in a-walk), target 0.7-1.4: the fore paw rings at the knuckle (foreleg section 6, to the toes) are weighed to the paw and the toes bone and part when the toes bend"]
+    #[test]
+    fn skin_stretch_ratio() {
+        holds("skin_stretch_ratio", |f, [lo, hi]| {
+            let (low, high) = (f.stretch_low, f.stretch_high);
+            let short = (lo as f32 - low.value).max(0.0);
+            let long = (high.value - hi as f32).max(0.0);
+            let (w, excess) = if short > long {
+                (low, short)
+            } else {
+                (high, long)
+            };
+            (excess > 0.0).then_some((w.site, w.value, excess))
+        });
+    }
+
+    #[ignore = "baseline -1.00 (foreleg_r section 6 in every jump and gait scene), target >= 0: the right fore paw turns inside out at the knuckle when the toes bend"]
+    #[test]
+    fn skin_normal_cosine() {
+        holds("skin_normal_cosine", |f, [lo, _]| {
+            let w = f.normal_cos;
+            (w.value < lo as f32).then_some((w.site, w.value, lo as f32 - w.value))
+        });
+    }
+
+    #[ignore = "baseline 2 per frame (foreleg_r section 6, in every gait scene), target 0: the knuckle ring crosses itself and pierces the next ring"]
+    #[test]
+    fn skin_ring_crossings() {
+        holds("skin_ring_crossings", |f, [_, hi]| {
+            let n = f.crossings.len() as f32;
+            (n > hi as f32).then(|| (f.crossings[0].site, n, n))
+        });
+    }
+
+    #[ignore = "baseline 0.244 (a-jump-long, foreleg_r section 5), target >= 0.3: the ring above the knuckle pinches when the paw bends back"]
+    #[test]
+    fn skin_ring_area_ratio() {
+        holds("skin_ring_area_ratio", |f, [lo, _]| {
+            let w = f.area_ratio;
+            (w.value < lo as f32).then_some((w.site, w.value, lo as f32 - w.value))
+        });
+    }
+
+    #[test]
+    fn every_integrity_bound_is_tested() {
+        let tested = [
+            "skin_normal_cosine",
+            "skin_ring_area_ratio",
+            "skin_ring_crossings",
+            "skin_stretch_ratio",
+        ];
+        let reference: Vec<&str> = CatReference::get()
+            .body_shape
+            .skin_integrity
+            .measures
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tested.to_vec(), reference);
+    }
+
+    #[test]
+    fn the_mesh_is_parsed_into_its_tubes_and_rings() {
+        let skin = posed();
+        let tubes = skin.rings.iter().map(|r| r.tube).max().unwrap() + 1;
+        assert_eq!(tubes, TUBES.len());
+        let rings = |tube| skin.rings.iter().filter(|r| r.tube == tube).count();
+        assert_eq!(rings(0), 9, "torso");
+        assert_eq!(rings(2), 9, "tail");
+        assert_eq!(rings(10), 1, "ear");
+        let torso = skin.rings.iter().find(|r| r.tube == 0).unwrap();
+        assert_eq!(torso.vertices.len(), 12);
+        // Every vertex of a ring lies on its section: a ring is a closed loop of near neighbours.
+        for ring in &skin.rings {
+            let points: Vec<Vec3> = ring.vertices.iter().map(|v| skin.rest()[*v]).collect();
+            assert!(ring.rest_area > 0.0, "{}", skin.tube(ring.tube));
+            assert!(!crosses_itself(&points), "{}", skin.tube(ring.tube));
+        }
+    }
+
+    #[test]
+    fn the_rest_pose_skins_to_the_rest_mesh_and_nothing_is_wrong() {
+        let skin = posed();
+        let mut record = cached("a-walk", opts("a-walk", Rate::Capture)).records[0].clone();
+        record.root = Pose::default();
+        record.root.rotation = Quat::IDENTITY;
+        record.bones = rest_root_space()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.into()))
+            .collect();
+        let pose = skin.pose(&record);
+        for (a, b) in pose.iter().zip(skin.rest()) {
+            assert!(a.distance(*b) < 1e-4);
+        }
+        let m = skin.measure(&pose, 0, 0.0);
+        assert!(
+            (m.stretch_low.value - 1.0).abs() < 1e-3 && (m.stretch_high.value - 1.0).abs() < 1e-3
+        );
+        assert!(m.normal_cos.value > 0.999 && (m.area_ratio.value - 1.0).abs() < 1e-3);
+        assert!(m.crossings.is_empty());
+    }
+
+    #[test]
+    fn a_pentagram_ring_crosses_itself_and_a_square_does_not() {
+        let square = [Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+        assert!(!crosses_itself(&square));
+        let pentagon: Vec<Vec3> = (0..5)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 5.0;
+                Vec3::new(a.cos(), a.sin(), 0.0)
+            })
+            .collect();
+        let star: Vec<Vec3> = [0, 2, 4, 1, 3].map(|i| pentagon[i]).to_vec();
+        assert!(crosses_itself(&star));
+    }
+
+    #[test]
+    fn a_ring_edge_through_another_ring_is_a_crossing() {
+        let disc = [
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+        ];
+        let through = [
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.1, 0.0, 1.0),
+            Vec3::new(0.0, 0.1, 1.0),
+        ];
+        let beside = through.map(|p| p + Vec3::new(5.0, 0.0, 0.0));
+        assert!(pierces_disc(&through, &disc));
+        assert!(!pierces_disc(&beside, &disc));
     }
 
     #[test]

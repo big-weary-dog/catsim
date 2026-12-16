@@ -210,6 +210,25 @@ body_shape = {
   "hind_paw_roundness": sq(0.80, 0.68, 0.92, "top outline: convex hull area / (length x width)"),
  },
 }
+# What the skin must not do while posed (analysis::shape, per telemetry frame): bounds, not typical values.
+INTEGRITY_E = "E: no cat measurement exists for a low-poly skin; set from what linear blend skinning can carry without a visible artefact"
+def si(value, lo, hi, metric, note):
+    d = q(value, lo, hi, "E", (), INTEGRITY_E + ". " + note)
+    d["metric"] = metric
+    return d
+body_shape["skin_integrity"] = {
+ "definition": "measured on the posed skin of every telemetry frame: mesh::build() skinned by the bone transforms as the GPU does; a section is one ring of a tube, its own edges and the edges to the next ring belong to it",
+ "measures": {
+  "skin_stretch_ratio": si(1.0, 0.7, 1.4, "length of every ring edge and every edge between rings, posed / rest",
+      "skin stretches about as far as it compresses, 1/0.7 = 1.43; past 1.4 flat shading shows long slivers, below 0.7 the skin bunches"),
+  "skin_normal_cosine": si(1.0, 0.0, 1.0, "cosine between a triangle's (or ring's) posed normal and its rest normal, lowest over the skin",
+      "below 0 the face points the other way: it is inside out"),
+  "skin_ring_crossings": si(0, 0, 0, "count of rings that cross themselves, and of rings that a neighbouring ring of the same tube pierces, beyond those at rest",
+      "a crossing is a fold through the skin; none is allowed"),
+  "skin_ring_area_ratio": si(1.0, 0.3, 3.0, "area of every ring, posed / rest, lowest over the skin",
+      "below 0.3 the section pinches shut (a joint's two bones weigh on it from opposite sides); 3 is above 1.4 squared, a ring stretched in both directions"),
+ },
+}
 # Reference outlines for display: schematic polygons drawn from the measures above and body.* (not traced
 # from one photo). side and top: x from nose tip (0) to tail base (1) along the body, y up (side) or to the
 # left (top), both over head-body length; front: x left, y up, over withers height.

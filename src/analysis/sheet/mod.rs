@@ -10,15 +10,21 @@
 //! Only the lab scenes (`telemetry::scenes`) have known frames; other scenes get charts only.
 //!
 //! Any capture run of `cat-gallery` also writes `<out>/cat-proportions.png`, the proportions page
-//! (`proportions`), with the gallery's side view on it.
+//! (`proportions`), with the gallery's side view on it, and `<out>/cat-turntable.png` (`turntable`).
 //!
 //! - `charts`: what each chart shows, as data.
 //! - `draw`: the layout and the drawing, with `plotters` into a pixel buffer.
 //! - `proportions`: the proportions page, drawn from the rest skeleton and skin.
+//! - `skin`: a scene's skin page (`<scene>-skin.png`, written beside its sheet): what the pose does to
+//!   the skin, from the telemetry alone.
+//! - `turntable`: the gallery's turntable before and after (`<out>/before`, if it exists) and the
+//!   silhouette panel, as `cat-turntable.png`.
 
 mod charts;
 mod draw;
 mod proportions;
+mod skin;
+mod turntable;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -51,7 +57,7 @@ impl Plugin for SheetPlugin {
             )
             .add_systems(
                 Last,
-                write_proportions.run_if(resource_exists::<CaptureArgs>),
+                (write_proportions, write_turntable).run_if(resource_exists::<CaptureArgs>),
             );
     }
 }
@@ -72,6 +78,47 @@ fn write_proportions(
     let path = args.out.join("cat-proportions.png");
     let photo = args.out.join(GALLERY_SIDE);
     match proportions::write(&path, photo.exists().then_some(photo.as_path())) {
+        Ok(()) => info!("saved {}", path.display()),
+        Err(err) => {
+            error!("cannot save {}: {err}", path.display());
+            exit.write(AppExit::error());
+        }
+    }
+}
+
+/// The gallery's last view, saved a few frames after the scene ends.
+const GALLERY_LAST: &str = "cat-gallery-top.png";
+
+/// Writes the turntable page once the gallery has ended and its last view is on disk and newer than the
+/// end (at most `MAX_WAIT_FRAMES` later, then the page fails).
+fn write_turntable(
+    mut ended: MessageReader<SceneEnded>,
+    args: Res<CaptureArgs>,
+    mut exit: MessageWriter<AppExit>,
+    mut waiting: Local<Option<(SystemTime, u32)>>,
+) {
+    if ended.read().any(|scene| scene.name == GALLERY) {
+        *waiting = Some((SystemTime::now(), 0));
+    }
+    let Some((since, waited)) = *waiting else {
+        return;
+    };
+    let last = args.out.join(GALLERY_LAST);
+    let fresh = std::fs::metadata(&last)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at >= since);
+    if !fresh && waited < MAX_WAIT_FRAMES {
+        *waiting = Some((since, waited + 1));
+        return;
+    }
+    *waiting = None;
+    let path = args.out.join("cat-turntable.png");
+    let before = args.out.join("before");
+    match turntable::write(
+        &path,
+        &args.out,
+        before.is_dir().then_some(before.as_path()),
+    ) {
         Ok(()) => info!("saved {}", path.display()),
         Err(err) => {
             error!("cannot save {}: {err}", path.display());
@@ -226,7 +273,9 @@ fn write_sheet(
         metrics: &scored,
     };
     let rgb = draw::draw(&sheet, &layout)?;
-    save_rgb(path, layout.width, layout.height, rgb)
+    save_rgb(path, layout.width, layout.height, rgb)?;
+    let skin = path.with_file_name(format!("{}-skin.png", telemetry.scene));
+    skin::write(&skin, telemetry)
 }
 
 /// The PNG at `path` scaled to `w` × `h`, for a sheet.
