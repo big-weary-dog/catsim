@@ -233,6 +233,7 @@ pub enum Event {
         phase: f64,
         target: f64,
     },
+    /// Contact began before `STRIKE` of the swing: the leg stays in swing.
     Stumble {
         leg: usize,
     },
@@ -321,6 +322,8 @@ struct LegState {
     last_td: Option<f64>,
     /// Touched down from swing since the last idle exit.
     stepped: bool,
+    /// Last step's contact: a stumble is logged where contact begins.
+    contact: bool,
     /// n̂_i,plan: the planned force through the filter, and the raw plan one step back.
     plan_filtered: f64,
     plan_lagged: f64,
@@ -365,6 +368,7 @@ impl Scheduler {
             state: State::Planted { lift: None },
             last_td: None,
             stepped: false,
+            contact: true,
             plan_filtered: 0.0,
             plan_lagged: 0.0,
         };
@@ -555,6 +559,7 @@ impl Scheduler {
         l.plan_filtered = filter_load(l.plan_filtered, l.plan_lagged, dt);
         let load = sensed.load[leg];
         let contact = sensed.contact[leg];
+        let began = !std::mem::replace(&mut l.contact, contact) && contact;
         match l.state {
             State::Swing {
                 t_lo,
@@ -575,7 +580,7 @@ impl Scheduler {
                 let s = (t - t_lo) / t_sw;
                 if contact && s > STRIKE {
                     self.touchdown(leg);
-                } else if contact {
+                } else if began {
                     self.log(Event::Stumble { leg });
                 } else if t >= t_lo + t_sw {
                     self.legs[leg].state = State::Search;
@@ -1490,6 +1495,30 @@ mod tests {
         }
         assert_eq!(b.log, c.log);
         assert_eq!(a.log, b.log);
+    }
+
+    /// A swing paw held in contact before the strike point logs one Stumble, where contact begins, and
+    /// stays in swing.
+    #[test]
+    fn a_held_stumble_logs_once() {
+        let mut sim = Sim::run_at(0.6, Loads::Plan, 4.0);
+        while !matches!(sim.s.leg(LF), Leg::Swing { s, .. } if s > 0.1 && s < 0.3) {
+            sim.step(0.6, 0.6);
+        }
+        let mut sensed = sim.sensed;
+        sensed.contact[LF] = true;
+        let mut stumbles = 0;
+        for _ in 0..10 {
+            sim.s.step(DT, &sensed);
+            stumbles += sim
+                .s
+                .events()
+                .iter()
+                .filter(|e| e.event == Event::Stumble { leg: LF })
+                .count();
+            assert!(matches!(sim.s.leg(LF), Leg::Swing { s, .. } if s <= STRIKE));
+        }
+        assert_eq!(stumbles, 1);
     }
 
     /// The scheduler reads only `Sensed`: the same inputs give the same events, to the bit.
