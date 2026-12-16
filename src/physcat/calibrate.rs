@@ -581,61 +581,21 @@ fn fall_trace() -> String {
     r
 }
 
-/// B1(a) alone, then p-stand spawned in contact against the drop (a diagnostic, reported only), at the
-/// current weights and at the least w_L passing B1(a), with the fore paws' contact switches.
+/// B1(a) alone, from contact and with the scenes' drop.
 fn stage_b1() -> String {
     let mut r = format!(
-        "# B1(a) on the physics body, and the drop against standing\n\nShipped gains held fixed, V 0, 11 s, onsets counted 1–11 s; seeds {SEEDS:?} (network noise seed plus a t = 0 trunk velocity kick, horizontal size uniform on [0, {KICK_MPS}] m/s in a uniform direction, vertical uniform on ±{KICK_MPS} m/s, approximating §2.8 A's spawn draws). Spawned {DROP_M} m up (the scenes' drop).\n\n"
+        "# B1(a) on the physics body, from contact and with the drop\n\nShipped gains held fixed, V 0, 11 s, onsets counted 1–11 s; seeds {SEEDS:?} (network noise seed plus a t = 0 trunk velocity kick, horizontal size uniform on [0, {KICK_MPS}] m/s in a uniform direction, vertical uniform on ±{KICK_MPS} m/s, approximating §2.8 A's spawn draws). Fore chatter: LF + RF contact switches before 1 s / from 1 s on, summed over the row's 12 runs.\n\n"
     );
-    let pass = b1a(&mut r);
-    let winner = W_L.iter().zip(&pass).find(|(_, p)| **p).map(|(w, _)| *w);
-    let mut weights = vec![(0.5, 0.05)];
-    if let Some(w) = winner {
-        weights.push((w, 0.0));
-    }
-    let drops = [DROP_M, 0.0];
-    let cells: Vec<Cell> = weights
-        .iter()
-        .flat_map(|&(w_l, w_h)| {
-            drops.iter().flat_map(move |&drop_m| {
-                SEEDS.map(|seed| Cell {
-                    w_l,
-                    w_h,
-                    alpha: ALPHA_STAND,
-                    speed: 0.0,
-                    seed,
-                    seconds: 11.0,
-                    drop_m,
-                })
-            })
-        })
-        .collect();
-    let out = par_from(&cells, 1.0);
-    let _ = writeln!(
-        r,
-        "\n## Drop against in contact (diagnostic), alpha {ALPHA_STAND}, per seed\n\nWinner of B1(a): {}. Fell: the time, s. Onsets: flexion onsets in 1–11 s. Fore chatter: LF + RF contact switches before 1 s / from 1 s on.\n\n| w_L | w_H | spawn | fell | onsets | fore chatter |\n|---|---|---|---|---|---|",
-        winner.map_or("none".into(), |w| w.to_string())
-    );
-    for (n, c) in cells.iter().enumerate() {
-        let o = &out[n];
-        let _ = writeln!(
-            r,
-            "| {} | {} | {} m, seed {} | {} | {} | {} / {} |",
-            c.w_l,
-            c.w_h,
-            c.drop_m,
-            c.seed,
-            o.fell.map_or("no".into(), |t| format!("{t:.3}")),
-            o.onsets().count(),
-            o.chatter[0],
-            o.chatter[1]
-        );
+    for drop_m in [0.0, DROP_M] {
+        let _ = writeln!(r, "### Spawned {drop_m} m up\n");
+        b1a(&mut r, drop_m);
+        r.push('\n');
     }
     r
 }
 
-/// B1(a), the static hold over the w_L grid (w_H 0), into `r`; a pass per w_L.
-fn b1a(r: &mut String) -> Vec<bool> {
+/// B1(a), the static hold over the w_L grid (w_H 0), spawned `drop_m` up, into `r`; a pass per w_L.
+fn b1a(r: &mut String, drop_m: f32) -> Vec<bool> {
     let cells: Vec<Cell> = W_L
         .iter()
         .flat_map(|&w_l| {
@@ -647,7 +607,7 @@ fn b1a(r: &mut String) -> Vec<bool> {
                     speed: 0.0,
                     seed,
                     seconds: 11.0,
-                    drop_m: DROP_M,
+                    drop_m,
                 })
             })
         })
@@ -655,7 +615,7 @@ fn b1a(r: &mut String) -> Vec<bool> {
     let out = par_from(&cells, 1.0);
     let _ = writeln!(
         r,
-        "## B1(a) static hold: flexion onsets in 1–11 s, V 0, 4 seeds summed (falls in brackets); pass: 0, no fall\n\n| w_L | {} | pass |\n|---|{}---|",
+        "## B1(a) static hold: flexion onsets in 1–11 s, V 0, 4 seeds summed (falls in brackets); pass: 0, no fall\n\n| w_L | {} | pass | fore chatter |\n|---|{}---|---|",
         B1_ALPHAS.map(|a| format!("alpha {a}")).join(" | "),
         "---|".repeat(B1_ALPHAS.len())
     );
@@ -663,11 +623,16 @@ fn b1a(r: &mut String) -> Vec<bool> {
     for (i, w_l) in W_L.iter().enumerate() {
         let mut cells_txt = Vec::new();
         let mut pass = true;
+        let mut chatter = [0usize; 2];
         for j in 0..B1_ALPHAS.len() {
             let base = (i * B1_ALPHAS.len() + j) * SEEDS.len();
             let os = &out[base..base + SEEDS.len()];
             let n: usize = os.iter().map(|o| o.onsets().count()).sum();
             let falls = os.iter().filter(|o| o.fell.is_some()).count();
+            for o in os {
+                chatter[0] += o.chatter[0];
+                chatter[1] += o.chatter[1];
+            }
             let first = os
                 .iter()
                 .filter_map(|o| o.fell)
@@ -682,9 +647,11 @@ fn b1a(r: &mut String) -> Vec<bool> {
         b1a.push(pass);
         let _ = writeln!(
             r,
-            "| {w_l} | {} | {} |",
+            "| {w_l} | {} | {} | {} / {} |",
             cells_txt.join(" | "),
-            if pass { "pass" } else { "fail" }
+            if pass { "pass" } else { "fail" },
+            chatter[0],
+            chatter[1]
         );
     }
     b1a
@@ -700,7 +667,7 @@ fn stage_b() -> String {
         "# Calibration B1–B4 on the physics body (amendment §2.8 B)\n\nShipped gains held fixed; alpha_w = {alpha_w} (the isolated network's floor is slower than 1.37 Hz); {SECONDS} s runs, the first {DISCARD_S} s discarded; seeds {SEEDS:?}: network noise seed plus a t = 0 velocity kick to both trunk halves (horizontal direction uniform, horizontal size uniform on [0, {KICK_MPS}] m/s, vertical uniform on ±{KICK_MPS} m/s; an approximation of §2.8 A's heave/pitch/roll spawn draws, which this harness cannot make). A run that falls before {SECONDS} s fails its cell.\n"
     );
 
-    let b1a = b1a(&mut r);
+    let b1a = b1a(&mut r, DROP_M);
 
     // B2 (and B1(b), B3) at alpha_w over the w_L × w_H grid.
     let cells: Vec<Cell> = W_L
