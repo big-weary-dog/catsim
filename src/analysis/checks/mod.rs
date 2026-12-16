@@ -53,7 +53,7 @@ pub(super) enum Rate {
 }
 
 /// How `scene` is run at `rate`: until `TAIL_S` after its last snap or view.
-fn opts(scene: &str, rate: Rate) -> RunOpts {
+pub(super) fn opts(scene: &str, rate: Rate) -> RunOpts {
     let scene = lab_scenes()
         .into_iter()
         .find(|s| s.name == scene)

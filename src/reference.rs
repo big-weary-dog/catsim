@@ -49,6 +49,14 @@ pub struct BodyShape {
     /// Keyed by measure id, each the id of a test in `analysis::shape`.
     pub measures: BTreeMap<String, ShapeMeasure>,
     pub outlines: Outlines,
+    /// What the posed skin must hold to, keyed by measure id (`analysis::shape`).
+    pub skin_integrity: SkinIntegrity,
+}
+
+/// The bounds of the posed skin: stretch, normal flips, ring crossings and ring collapse.
+#[derive(Debug, Deserialize)]
+pub struct SkinIntegrity {
+    pub measures: BTreeMap<String, ShapeMeasure>,
 }
 
 /// One shape measure: what is measured, its typical value and its band.
@@ -275,6 +283,15 @@ impl CatReference {
             .measures
             .get(id)
             .unwrap_or_else(|| panic!("unknown shape measure `{id}`"))
+    }
+
+    /// The skin integrity bound `id` in `body_shape.skin_integrity`. Panics on an unknown id.
+    pub fn integrity(&self, id: &str) -> &ShapeMeasure {
+        self.body_shape
+            .skin_integrity
+            .measures
+            .get(id)
+            .unwrap_or_else(|| panic!("unknown skin integrity bound `{id}`"))
     }
 
     /// The bone named `name` in `bones`. Panics on an unknown name.

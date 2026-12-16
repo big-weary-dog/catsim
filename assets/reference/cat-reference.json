@@ -1192,6 +1192,55 @@
     "metric": "top outline: convex hull area / (length x width)"
    }
   },
+  "skin_integrity": {
+   "definition": "measured on the posed skin of every telemetry frame: mesh::build() skinned by the bone transforms as the GPU does; a section is one ring of a tube, its own edges and the edges to the next ring belong to it",
+   "measures": {
+    "skin_stretch_ratio": {
+     "value": 1.0,
+     "range": [
+      0.7,
+      1.4
+     ],
+     "conf": "E",
+     "src": [],
+     "note": "E: no cat measurement exists for a low-poly skin; set from what linear blend skinning can carry without a visible artefact. skin stretches about as far as it compresses, 1/0.7 = 1.43; past 1.4 flat shading shows long slivers, below 0.7 the skin bunches",
+     "metric": "length of every ring edge and every edge between rings, posed / rest"
+    },
+    "skin_normal_cosine": {
+     "value": 1.0,
+     "range": [
+      0.0,
+      1.0
+     ],
+     "conf": "E",
+     "src": [],
+     "note": "E: no cat measurement exists for a low-poly skin; set from what linear blend skinning can carry without a visible artefact. below 0 the face points the other way: it is inside out",
+     "metric": "cosine between a triangle's (or ring's) posed normal and its rest normal, lowest over the skin"
+    },
+    "skin_ring_crossings": {
+     "value": 0,
+     "range": [
+      0,
+      0
+     ],
+     "conf": "E",
+     "src": [],
+     "note": "E: no cat measurement exists for a low-poly skin; set from what linear blend skinning can carry without a visible artefact. a crossing is a fold through the skin; none is allowed",
+     "metric": "count of rings that cross themselves, and of rings that a neighbouring ring of the same tube pierces, beyond those at rest"
+    },
+    "skin_ring_area_ratio": {
+     "value": 1.0,
+     "range": [
+      0.3,
+      3.0
+     ],
+     "conf": "E",
+     "src": [],
+     "note": "E: no cat measurement exists for a low-poly skin; set from what linear blend skinning can carry without a visible artefact. below 0.3 the section pinches shut (a joint's two bones weigh on it from opposite sides); 3 is above 1.4 squared, a ring stretched in both directions",
+     "metric": "area of every ring, posed / rest, lowest over the skin"
+    }
+   }
+  },
   "outlines": {
    "conf": "E",
    "note": "schematic, drawn from body_shape.measures and body.*; for display beside the skin's silhouettes",

@@ -22,7 +22,7 @@ use crate::reference::CatReference;
 
 const HEADER_H: u32 = 96;
 const SIDE_H: u32 = 820;
-const SILHOUETTE_H: u32 = 420;
+pub(super) const SILHOUETTE_H: u32 = 420;
 const SKIN: RGBColor = RGBColor(244, 196, 156);
 const BONE: RGBColor = RGBColor(40, 40, 40);
 const REFERENCE: RGBColor = RGBColor(200, 30, 30);
@@ -111,30 +111,7 @@ pub fn write(path: &Path, photo: Option<&Path>) -> Result<(), String> {
             ))
             .map_err(err)?;
         }
-        let outlines = &reference.body_shape.outlines;
-        let (nose, tail, withers) = skin.frame();
-        let body = tail - nose;
-        // Side and top over head-body length from the nose tip; front over the withers' height.
-        let views: [(&str, &Vec<[f64; 2]>, Project); 3] = [
-            (
-                "side",
-                &outlines.side,
-                Box::new(move |p: Vec3| ((p.z - nose) / body, p.y / body)),
-            ),
-            (
-                "top",
-                &outlines.top,
-                Box::new(move |p: Vec3| ((p.z - nose) / body, -p.x / body)),
-            ),
-            (
-                "front",
-                &outlines.front,
-                Box::new(move |p: Vec3| (-p.x / withers, p.y / withers)),
-            ),
-        ];
-        for ((name, outline, project), rect) in views.iter().zip(&cells[1..]) {
-            silhouette(&sub(&root, rect), name, outline, &skin, project)?;
-        }
+        silhouettes(&root, &cells[1..], reference, &skin)?;
         draw::draw_table(&sub(&root, &table_rect), &table)?;
         root.present().map_err(err)?;
     }
@@ -172,7 +149,7 @@ fn metrics(
 }
 
 /// Ranges for `area` holding `x` and `y` at one scale, with the data centred.
-fn equal_scale(area: &Area, x: (f64, f64), y: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+pub(super) fn equal_scale(area: &Area, x: (f64, f64), y: (f64, f64)) -> ((f64, f64), (f64, f64)) {
     let (w, h) = area.dim_in_pixel();
     let per_px = ((x.1 - x.0) / f64::from(w)).max((y.1 - y.0) / f64::from(h));
     let grow = |(lo, hi): (f64, f64), px: u32| {
@@ -276,6 +253,41 @@ fn side_view(
                 font(20, REFERENCE),
             )))
             .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The silhouette panel: the skin's side, top and front outlines over the reference's, one per cell of
+/// `cells`, at the same scale.
+pub(super) fn silhouettes(
+    root: &Area,
+    cells: &[Rect],
+    reference: &CatReference,
+    skin: &Skin,
+) -> Result<(), String> {
+    let outlines = &reference.body_shape.outlines;
+    let (nose, tail, withers) = skin.frame();
+    let body = tail - nose;
+    // Side and top over head-body length from the nose tip; front over the withers' height.
+    let views: [(&str, &Vec<[f64; 2]>, Project); 3] = [
+        (
+            "side",
+            &outlines.side,
+            Box::new(move |p: Vec3| ((p.z - nose) / body, p.y / body)),
+        ),
+        (
+            "top",
+            &outlines.top,
+            Box::new(move |p: Vec3| ((p.z - nose) / body, -p.x / body)),
+        ),
+        (
+            "front",
+            &outlines.front,
+            Box::new(move |p: Vec3| (-p.x / withers, p.y / withers)),
+        ),
+    ];
+    for ((name, outline, project), rect) in views.iter().zip(cells) {
+        silhouette(&sub(root, rect), name, outline, skin, project)?;
     }
     Ok(())
 }
