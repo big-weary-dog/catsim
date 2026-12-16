@@ -14,11 +14,14 @@
 
 pub mod body;
 pub mod clips;
+pub mod cma;
 pub mod control;
 #[cfg(test)]
 mod gate;
 pub mod muscle;
 pub mod optimise;
+pub mod qp;
+pub mod spinal;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
