@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy_tnua::TnuaToggle;
 use bevy_tnua::prelude::TnuaController;
 
+use crate::camera_rig::CameraCut;
 use crate::cat::Cat;
 pub use body::CatBody;
 pub(crate) use climb::{Climb, ClimbShape, ClimbTuning, Keyed, ROOM, WALL_GAP_M};
@@ -61,7 +62,8 @@ impl Plugin for MovementPlugin {
 /// Puts every cat's body centre at `at`, turned by `rotation` about it, as if it had just spawned there: the
 /// origin (the ground point under the cat) goes `CatBody::centre` under `at` in the cat's frame, velocities
 /// are zeroed and the controller's state (move, heading, jump, climb, landing, Tnua) reset, so nothing
-/// carries over from before.
+/// carries over from before. The camera rig is told with a `CameraCut`, so it jumps rather than eases (a
+/// world without the rig logs that nothing takes it).
 pub(crate) fn place_cat(world: &mut World, at: Vec3, rotation: Quat) {
     let cats: Vec<Entity> = world
         .query_filtered::<Entity, With<Cat>>()
@@ -89,4 +91,5 @@ pub(crate) fn place_cat(world: &mut World, at: Vec3, rotation: Quat) {
             TnuaController::<body::CatControl>::default(),
         ));
     }
+    world.write_message(CameraCut);
 }

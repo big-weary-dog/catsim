@@ -101,11 +101,11 @@ Panel sections are named in brackets, then the slider.
 - Hints: turns too late and lands on its back? Lower the start and end times. Turns too fast to read? Raise them. Twists on small tilts? Raise `righting_min_tilt_deg`.
 
 ### Camera
-- What: third-person orbit camera that trails the cat, looks ahead, widens its view with speed, lifts at ledges and lowers on drops.
+- What: third-person orbit camera that trails the cat, looks ahead, widens its view with speed, lifts at ledges and lowers on long falls, and glides in past walls.
 - Sheets: `camera-run-sheet.png`, `camera-ledge-sheet.png`, `camera-drop-sheet.png`.
 - Try it: gallop row A, grab a ledge on row B box 5, step off tower 2 in row F.
-- Sliders: [camera] `distance_m`, `follow_lag_s`, `look_ahead_m`, `fov_base_deg`, `fov_max_deg`, `fov_full_speed_mps`, `ledge_raise_m`, `drop_lower_m`, `look_sensitivity_rad`, `pitch_start_deg`, `collision_ease_out_s`.
-- Hints: cat feels glued to the screen? Raise `follow_lag_s`. Can't see where you are going? Raise `look_ahead_m`. No sense of speed? Raise `fov_max_deg`. Camera too close or far? Change `distance_m`. Mouse too fast? Lower `look_sensitivity_rad`.
+- Sliders: [camera] `distance_m`, `follow_s`, `aim_s`, `look_ahead_m`, `fov_base_deg`, `fov_max_deg`, `fov_full_speed_mps`, `ledge_raise_m`, `drop_lower_m`, `look_sensitivity_rad`, `pitch_start_deg`, `collision_speed_mps`, `distance_min_m`.
+- Hints: cat feels glued to the screen? Raise `follow_s`. Camera snaps past walls? Lower `collision_speed_mps`. Can't see where you are going? Raise `look_ahead_m`. No sense of speed? Raise `fov_max_deg`. Camera too close or far? Change `distance_m`. Mouse too fast? Lower `look_sensitivity_rad`.
 
 ## Other sheets in the gallery
 
