@@ -7,9 +7,9 @@
 //! - **Drive**: D = K_p·(v* − v) + K_i·∫(v* − v) along the heading (D_ff ≡ 0 until physcat-sweep). It sets
 //!   ω(D) = ω_min + ω_D·|D| and the push force D·m·g along the heading.
 //! - **Stance**: centre-of-mass height and trunk pitch virtual forces, from state 50 ms old, split between
-//!   the girdles by moments about the centre of mass, then evenly over each girdle's stance legs; each
-//!   leg's hinges get τ = Jᵀ·(−F) as a set-point shift on top of the standing posture (the rest pose).
-//!   No roll set-point.
+//!   the girdles by moments about the centre of mass, then over each girdle's stance legs by roll moments
+//!   (a trunk roll virtual moment, less the roll of the lateral force); each leg's hinges get τ = Jᵀ·(−F)
+//!   as a set-point shift on top of the standing posture (the rest pose).
 //! - **Swing**: the paw moves from where it lifted to the placement target (design §4) on a sine arc,
 //!   followed by IK set-points at the swing stiffness.
 //!
@@ -69,6 +69,9 @@ pub struct Gains {
     /// Pitch virtual force, the same way for trunk pitch.
     pub pitch_hz: f32,
     pub pitch_zeta: f32,
+    /// Roll virtual moment, the same way for trunk roll (dorsal side up, Deliagina et al. 2006).
+    pub roll_hz: f32,
+    pub roll_zeta: f32,
     /// Lateral virtual force, the same way for the centre of mass over the stance paws.
     pub lateral_hz: f32,
     pub lateral_zeta: f32,
@@ -97,6 +100,8 @@ impl Default for Gains {
             height_zeta: 1.0,
             pitch_hz: 1.0,
             pitch_zeta: 1.0,
+            roll_hz: 1.0,
+            roll_zeta: 1.0,
             lateral_hz: 1.0,
             lateral_zeta: 1.0,
             capture: 1.0,
@@ -147,6 +152,9 @@ struct Trunk {
     com_vel: Vec3,
     pitch: f32,
     pitch_rate: f32,
+    /// Roll: the dorsal axis's tilt to the right, rad, and its rate.
+    roll: f32,
+    roll_rate: f32,
     yaw: f32,
 }
 
@@ -176,6 +184,8 @@ pub struct Controller {
     /// `Body::standing_angles` and `Body::standing_paws`, kept.
     standing_angles: Vec<f32>,
     standing_paws: [Vec3; 4],
+    /// The roll moment's inertia: body mass at the standing paws' mean square half-track, kg·m².
+    roll_inertia: f32,
     /// This step's balance state.
     pub balance: Balance,
 }
@@ -263,6 +273,9 @@ impl Controller {
             standing_height,
             standing_angles: BODY.standing_angles(),
             standing_paws: BODY.standing_paws(),
+            roll_inertia: BODY.total_mass
+                * BODY.standing_paws().iter().map(|p| p.x * p.x).sum::<f32>()
+                / 4.0,
             balance: Balance::default(),
         }
     }
@@ -290,12 +303,17 @@ impl Controller {
         let rest_axis = body.segments[FRONT].origin - body.segments[REAR].origin;
         let rest_pitch = rest_axis.y.atan2(rest_axis.xz().length());
         let pitch_rate = (s[REAR].ang + s[FRONT].ang).x * 0.5;
+        let yaw = yaw_of(s[REAR].rot);
+        let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         self.trunks.push_back(Trunk {
             com,
             com_vel,
             pitch: pitch - rest_pitch,
             pitch_rate,
-            yaw: yaw_of(s[REAR].rot),
+            roll: up.dot(forward.cross(Vec3::Y)).atan2(up.y),
+            roll_rate: (s[REAR].ang + s[FRONT].ang).dot(forward) * 0.5,
+            yaw,
         });
         while self.trunks.len() > steps(POSTURAL_DELAY_S) + 1 {
             self.trunks.pop_front();
@@ -372,7 +390,11 @@ impl Controller {
         // Nose-up moment wanted.
         let m_pitch =
             pitch_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
-        let mut f_fore = ((m_pitch - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
+        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
+        // The vertical forces carry the wanted moment less the push's: a horizontal force at the paws,
+        // `height` below the centre of mass, pitches the trunk too (forward: nose up).
+        let mut f_fore =
+            ((m_pitch - height * push - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
         let mut f_hind = (f_height - f_fore).max(0.0);
         let fore_stance = stance.iter().filter(|l| LEGS[**l].1 == Limb::Fore).count();
         let hind_stance = stance.len() - fore_stance;
@@ -384,7 +406,6 @@ impl Controller {
             f_fore += f_hind;
             f_hind = 0.0;
         }
-        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
         // Lateral: the centre of mass held over the stance paws' centre, within the friction cone.
         let right = heading.cross(Vec3::Y);
         let contact_of = |l: usize| {
@@ -401,13 +422,26 @@ impl Controller {
             * (wl * wl * (support - trunk.com).dot(right)
                 - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right)))
         .clamp(-f_height.max(0.0), f_height.max(0.0));
+        // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
+        // paws: the dorsal side held up.
+        let wr = TAU * g.roll_hz;
+        let m_roll = self.roll_inertia
+            * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
         // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
-        // no roll moment, and no roll set-point.
+        // its share of the roll moment, less the roll its share of the lateral force puts on the trunk
+        // (at the paws, `height` below the centre of mass).
         let vertical = |leg: usize| {
             let limb = LEGS[leg].1;
+            let girdle = stance.iter().filter(|l| LEGS[**l].1 == limb).count() as f32;
+            let lateral_share = lateral * girdle / stance.len() as f32;
             let total = match limb {
                 Limb::Fore => f_fore,
                 Limb::Hind => f_hind,
+            };
+            let roll_share = if f_fore + f_hind > 0.0 {
+                m_roll * total / (f_fore + f_hind)
+            } else {
+                0.0
             };
             let other = stance
                 .iter()
@@ -421,7 +455,8 @@ impl Controller {
                     if (y - y_other).abs() < 1e-4 {
                         total / 2.0
                     } else {
-                        (total * -y_other / (y - y_other)).clamp(0.0, total)
+                        ((roll_share - height * lateral_share - total * y_other) / (y - y_other))
+                            .clamp(0.0, total)
                     }
                 }
             }

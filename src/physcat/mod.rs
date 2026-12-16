@@ -180,6 +180,13 @@ pub struct Trace {
     pub load: [f32; 4],
     pub phase: [f32; 4],
     pub balance: Balance,
+    /// The trunk halves' (rear, front) dorsal axes, and the centre of mass.
+    pub up: [Vec3; 2],
+    pub com: Vec3,
+    /// Each paw's lowest point.
+    pub paws: [Vec3; 4],
+    /// Each hinge's angle from rest, rad.
+    pub angles: Vec<f32>,
     /// (τ commanded, cap), N·m.
     pub hinges: Vec<(f32, f32)>,
 }
@@ -479,6 +486,15 @@ fn control(
             load: h.load,
             phase: h.controller.phase,
             balance: h.controller.balance,
+            up: [REAR, FRONT].map(|i| segments[i].rot * Vec3::Y),
+            com: control::centre_of_mass(body, &segments).0,
+            paws: std::array::from_fn(|leg| {
+                let (c, r) = control::paw_centre(body, &segments, leg);
+                c - Vec3::Y * r
+            }),
+            angles: (0..body.segments.len())
+                .map(|i| control::hinge_angle(body, &segments, i).0)
+                .collect(),
             hinges,
         });
     }

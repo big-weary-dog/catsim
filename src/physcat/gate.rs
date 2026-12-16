@@ -701,24 +701,40 @@ fn push_trace() {
             (n, i)
         })
         .collect();
-    let mut out = String::from("t,com,xi,lo,hi");
+    let mut out = String::from("t,com,xi,lo,hi,roll_rear,roll_front,com_y");
     for leg in 0..4 {
         write!(out, ",phase{leg},load{leg}").unwrap();
     }
     for (n, _) in &segs {
-        write!(out, ",{n}_tau,{n}_cap").unwrap();
+        write!(out, ",{n}_tau,{n}_cap,{n}_angle").unwrap();
+    }
+    for leg in 0..4 {
+        write!(out, ",paw{leg}_x,paw{leg}_y").unwrap();
     }
     out.push('\n');
     for tr in run.trace.iter().filter(|tr| (9.8..12.0).contains(&tr.t)) {
         let b = tr.balance;
         let (lo, hi) = b.base.unwrap_or((f32::NAN, f32::NAN));
-        write!(out, "{:.5},{:.5},{:.5},{lo:.5},{hi:.5}", tr.t, b.com, b.xi).unwrap();
+        write!(
+            out,
+            "{:.5},{:.5},{:.5},{lo:.5},{hi:.5},{:.4},{:.4},{:.4}",
+            tr.t,
+            b.com,
+            b.xi,
+            tr.up[0].x.atan2(tr.up[0].y),
+            tr.up[1].x.atan2(tr.up[1].y),
+            tr.com.y
+        )
+        .unwrap();
         for leg in 0..4 {
             write!(out, ",{:.3},{:.3}", tr.phase[leg], tr.load[leg]).unwrap();
         }
         for (_, i) in &segs {
             let (tau, cap) = tr.hinges[*i];
-            write!(out, ",{tau:.4},{cap:.4}").unwrap();
+            write!(out, ",{tau:.4},{cap:.4},{:.4}", tr.angles[*i]).unwrap();
+        }
+        for p in tr.paws {
+            write!(out, ",{:.4},{:.4}", p.x, p.y).unwrap();
         }
         out.push('\n');
     }
