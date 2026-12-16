@@ -326,3 +326,355 @@ fn fit(theta: &[f32], rate: f64) -> (f64, f64) {
     };
     (prod_s.sqrt(), -sum_s)
 }
+
+/// What `paw_bench` measures over its last 5 s.
+struct PawBench {
+    /// Mean spin of the light body about the axes its hinge forbids, rad/s.
+    off_axis_spin: f32,
+    /// Mean speed of its contact point, by its velocity, m/s.
+    contact_speed: f32,
+    /// Mean depth of the paw in the ground, m.
+    penetration: f32,
+    /// How far the contact point moved, m.
+    creep: f32,
+    /// Its direction, and where the paw lies from the hinge.
+    creep_dir: Vec3,
+    paw_from_hinge: Vec3,
+}
+
+impl PawBench {
+    fn line(&self) -> String {
+        format!(
+            "off-axis spin {:.1e} rad/s, contact speed {:.4} m/s, penetration {:.3} mm, creep {:.2} mm \
+             along {:+.2?} (paw from hinge {:+.3?})",
+            self.off_axis_spin,
+            self.contact_speed,
+            self.penetration * 1e3,
+            self.creep * 1e3,
+            self.creep_dir,
+            self.paw_from_hinge
+        )
+    }
+}
+
+/// Two bodies of the built cat on one hinge, a paw on the ground: the left hind tibia (rotation locked,
+/// carrying its leg's standing share of the weight) and the tarsus, its ankle motor holding rest at the
+/// harness's stance setting. `tune` adjusts the app (solver settings); `joint` the hinge.
+fn paw_bench(
+    substeps: u32,
+    light_scale: f32,
+    damping: f32,
+    load_scale: f32,
+    locked: bool,
+    tune: impl Fn(&mut App),
+    joint: impl Fn(RevoluteJoint) -> RevoluteJoint,
+) -> PawBench {
+    let hz = super::PHYSICS_HZ;
+    let (upper, lower) = (BODY.index("tibia_l"), BODY.index("tarsus_l"));
+    let leg = BODY.segments[lower].leg.unwrap();
+    let hinge = BODY.segments[lower].hinge.unwrap();
+    let (paw, r) = BODY.segments[lower].paw.unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::default(),
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / hz,
+    )))
+    .insert_resource(Time::<Fixed>::from_hz(hz))
+    .insert_resource(SubstepCount(substeps));
+    tune(&mut app);
+    while app.plugins_state() == PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let lift = Vec3::Y * (r - paw.y);
+    let weight = BODY.total_mass * 9.81;
+    let load = BODY.standing_loads()[leg] * weight
+        - (BODY.segments[upper].mass + light_scale * BODY.segments[lower].mass) * 9.81;
+    let world = app.world_mut();
+    world.spawn((
+        RigidBody::Static,
+        Collider::cuboid(4.0, 0.1, 4.0),
+        Position(Vec3::new(0.0, -0.05, 0.0)),
+        Friction::new(super::FRICTION),
+    ));
+    let spawn = |world: &mut World, i: usize, scale: f32| {
+        let seg = &BODY.segments[i];
+        world
+            .spawn((
+                RigidBody::Dynamic,
+                Position(seg.origin + lift),
+                Mass(seg.mass * scale),
+                AngularInertia::from_mat3_unchecked(seg.inertia * scale),
+                CenterOfMass(seg.com - seg.origin),
+                NoAutoMass,
+                NoAutoAngularInertia,
+                NoAutoCenterOfMass,
+                SleepingDisabled,
+                Transform::from_translation(seg.origin + lift),
+            ))
+            .id()
+    };
+    let a = spawn(world, upper, 1.0);
+    world
+        .entity_mut(a)
+        .insert(ConstantForce(Vec3::NEG_Y * load * load_scale));
+    if locked {
+        world.entity_mut(a).insert(LockedAxes::ROTATION_LOCKED);
+    } else {
+        // Upright for the run by inertia alone.
+        world
+            .entity_mut(a)
+            .insert(AngularInertia::from_mat3_unchecked(
+                BODY.segments[upper].inertia * 1.0e5,
+            ));
+    }
+    let b = spawn(world, lower, light_scale);
+    world.spawn((
+        Collider::sphere(r),
+        ColliderDensity(0.0),
+        Friction::new(super::FRICTION),
+        Transform::from_translation(paw - BODY.segments[lower].origin),
+        ChildOf(b),
+    ));
+    let g = gains();
+    let st = muscle::strength(hinge.group);
+    let k = g.stance_stiffness * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+    let w_sum = BODY.segments[lower]
+        .inertia
+        .inverse()
+        .mul_vec3(hinge.axis)
+        .dot(hinge.axis)
+        / light_scale;
+    let h = (1.0 / (hz * f64::from(substeps))) as f32;
+    let (frequency, damping_ratio) = muscle::motor_setting(k, k * g.stance_damping_s, w_sum, h);
+    world.spawn((
+        JointDamping {
+            linear: damping,
+            angular: damping,
+        },
+        joint(
+            RevoluteJoint::new(a, b)
+                .with_local_anchor1(BODY.segments[lower].origin - BODY.segments[upper].origin)
+                .with_local_anchor2(Vec3::ZERO)
+                .with_hinge_axis(hinge.axis)
+                .with_angle_limits(hinge.lo, hinge.hi)
+                .with_motor(
+                    AngularMotor::new(MotorModel::SpringDamper {
+                        frequency,
+                        damping_ratio,
+                    })
+                    .with_max_torque(st.plus.tau_max.max(st.minus.tau_max)),
+                ),
+        ),
+    ));
+    let contact = |w: &World| {
+        let (p, q) = (
+            w.get::<Position>(b).unwrap().0,
+            w.get::<Rotation>(b).unwrap().0,
+        );
+        let c = p + q * (paw - BODY.segments[lower].origin);
+        let com = p + q * (BODY.segments[lower].com - BODY.segments[lower].origin);
+        let v = w.get::<LinearVelocity>(b).unwrap().0;
+        let ang = w.get::<AngularVelocity>(b).unwrap().0;
+        let at = c - Vec3::Y * r;
+        let axis = q * hinge.axis;
+        (
+            at,
+            v + ang.cross(at - com),
+            (ang - axis * ang.dot(axis)).length(),
+        )
+    };
+    for _ in 0..hz as usize {
+        app.update();
+    }
+    let (start, _, _) = contact(app.world());
+    let steps = 5 * hz as usize;
+    let (mut spin, mut speed, mut depth) = (0.0, 0.0, 0.0);
+    for _ in 0..steps {
+        app.update();
+        let (at, v, off) = contact(app.world());
+        spin += off;
+        speed += v.length();
+        depth += (-at.y).max(0.0);
+    }
+    let (end, _, _) = contact(app.world());
+    let n = steps as f32;
+    PawBench {
+        off_axis_spin: spin / n,
+        contact_speed: speed / n,
+        penetration: depth / n,
+        creep: end.with_y(0.0).distance(start.with_y(0.0)),
+        creep_dir: (end - start).with_y(0.0).normalize_or_zero(),
+        paw_from_hinge: paw - BODY.segments[lower].origin,
+    }
+}
+
+/// The paw-slip artefact on two bodies of the built cat: see `paw_bench`. Prints its measures at 16
+/// and 32 substeps; run with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn paw_bench_measures() {
+    for substeps in [16, 32] {
+        let m = paw_bench(substeps, 1.0, 0.0, 1.0, true, |_| {}, |j| j);
+        eprintln!("{substeps} substeps: {}", m.line());
+    }
+    use avian3d::dynamics::solver::SolverConfig;
+    let solver = |f: fn(&mut SolverConfig)| {
+        move |app: &mut App| {
+            let mut c = SolverConfig::default();
+            f(&mut c);
+            app.insert_resource(c);
+        }
+    };
+    let cases: Vec<(&str, PawBench)> = vec![
+        (
+            "freq ×4",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                solver(|c| c.contact_frequency_factor = 6.0),
+                |j| j,
+            ),
+        ),
+        (
+            "freq ×0.25",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                solver(|c| c.contact_frequency_factor = 0.375),
+                |j| j,
+            ),
+        ),
+        (
+            "damping 1",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                solver(|c| c.contact_damping_ratio = 1.0),
+                |j| j,
+            ),
+        ),
+        (
+            "damping 50",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                solver(|c| c.contact_damping_ratio = 50.0),
+                |j| j,
+            ),
+        ),
+        (
+            "overlap 0.05",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                solver(|c| c.max_overlap_solve_speed = 0.05),
+                |j| j,
+            ),
+        ),
+        (
+            "point compliance 1e-6",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                |_| {},
+                |j| j.with_point_compliance(1e-6),
+            ),
+        ),
+        (
+            "align compliance 1e-4",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                |_| {},
+                |j| j.with_align_compliance(1e-4),
+            ),
+        ),
+        (
+            "joint damping 1",
+            paw_bench(16, 1.0, 1.0, 1.0, true, |_| {}, |j| j),
+        ),
+        (
+            "light body ×3.4 (tarsus fused into tibia)",
+            paw_bench(16, 3.4, 0.0, 1.0, true, |_| {}, |j| j),
+        ),
+        (
+            "light body ×10",
+            paw_bench(16, 10.0, 0.0, 1.0, true, |_| {}, |j| j),
+        ),
+        (
+            "light body ×30",
+            paw_bench(16, 30.0, 0.0, 1.0, true, |_| {}, |j| j),
+        ),
+        ("no load", paw_bench(16, 1.0, 0.0, 0.0, true, |_| {}, |j| j)),
+        (
+            "tibia unlocked (inertia ×1e5)",
+            paw_bench(16, 1.0, 0.0, 1.0, false, |_| {}, |j| j),
+        ),
+        (
+            "tibia unlocked, 32",
+            paw_bench(32, 1.0, 0.0, 1.0, false, |_| {}, |j| j),
+        ),
+        (
+            "no motor, limits hold rest",
+            paw_bench(
+                16,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                |_| {},
+                |mut j| {
+                    j.motor.enabled = false;
+                    j.with_angle_limits(-1e-3, 1e-3)
+                },
+            ),
+        ),
+        (
+            "no motor, limits hold rest, 32",
+            paw_bench(
+                32,
+                1.0,
+                0.0,
+                1.0,
+                true,
+                |_| {},
+                |mut j| {
+                    j.motor.enabled = false;
+                    j.with_angle_limits(-1e-3, 1e-3)
+                },
+            ),
+        ),
+    ];
+    for (name, m) in cases {
+        eprintln!("{name}: {}", m.line());
+    }
+}
