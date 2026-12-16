@@ -1,15 +1,19 @@
-//! The camera rig: a third-person orbit camera behind the cat.
+//! The camera rig: a third-person orbit camera behind the cat, one rule set.
 //!
-//! - **Look.** `CatInput::look` (mouse counts, right stick) turns the orbit: yaw round the cat, pitch up and
-//!   down within limits. Yaw lives in `ViewYaw`, which movement reads for "forward"; the look-ahead and
-//!   collision move the eye but never `ViewYaw`, so strafing does not curve the cat.
-//! - **Follow.** The point it looks at eases after the cat with a slight lag, and leads in the direction of
-//!   travel (look-ahead, scaled by speed and smoothed).
-//! - **Field of view** widens with speed, so a gallop or a long fall feels fast.
-//! - **Framing.** The look-at point shifts up while the cat hangs on or climbs a ledge (the ledge top shows)
-//!   and down while it falls (the landing shows), easing in and out.
-//! - **Collision.** A sphere is cast from the cat's head to the wanted camera spot; the camera stops short of
-//!   anything in between, snaps in at once and eases back out.
+//! - **Orbit.** The eye sits `distance` behind a pivot above the cat, turned by `ViewYaw` and a pitch.
+//!   Only `CatInput::look` (mouse counts, right stick) turns it; nothing the camera does changes `ViewYaw`,
+//!   so movement's "forward" never depends on the camera's own motion.
+//! - **Follow.** The pivot eases after the cat's interpolated transform with one time constant
+//!   (`follow_s`); everything the camera looks at besides the cat (the lead in the direction of travel,
+//!   the ledge and long-fall framing) is one offset eased with a second (`aim_s`), as is the field of view.
+//! - **Field of view** widens with horizontal speed.
+//! - **Framing.** The aim rises while the cat hangs on or climbs a ledge (the ledge top shows) and tips
+//!   down only on a fall of more than `drop_min_height_m` (the landing shows); hops leave it be.
+//! - **Collision.** A sphere is cast from the pivot to the eye; the distance eases in and out towards what
+//!   is clear, at most `collision_speed_mps`, and never below `distance_min_m`, so a box edge glides the
+//!   camera in rather than snapping it.
+//! - **Pitch floor.** The pitch never drops the eye lower than `eye_min_height_m` above the cat's ground.
+//! - **Cuts.** The rig jumps only on a `CameraCut` (sent when the cat is placed) and when it starts.
 //!
 //! No rig crate fits: `bevy_third_person_camera` targets Bevy 0.18 and `bevy_panorbit_camera` (0.20) has
 //! neither collision nor look-ahead nor state-driven framing, so it would be driven around anyway.
@@ -25,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::cat::{CAT_SPAWN, Cat};
 use crate::input::{CatInput, InputSystems, ViewYaw};
 use crate::movement::{MoveState, Movement};
+use crate::pose::math::{ease, smoothstep, yaw_of};
 use crate::tuning::register_tuning;
 
 /// Camera rig tuning, `assets/tuning/camera.ron`.
@@ -34,76 +39,73 @@ use crate::tuning::register_tuning;
 pub struct CameraTuning {
     /// Turn per mouse count, radians.
     pub look_sensitivity_rad: f32,
-    /// Pitch limits, degrees; positive looks down on the cat.
-    pub pitch_min_deg: f32,
+    /// Highest pitch, degrees; positive looks down on the cat. The lowest is the pitch floor.
     pub pitch_max_deg: f32,
     /// Pitch at the start and after a cut, degrees.
     pub pitch_start_deg: f32,
-    /// Distance from the look-at point to the camera, m.
+    /// The pitch floor: the eye stays at least this high above the cat's ground point, m.
+    pub eye_min_height_m: f32,
+    /// Distance from the pivot to the eye with nothing in the way, m.
     pub distance_m: f32,
-    /// How far above the cat's root the look-at point sits, m.
+    /// The closest collision pulls the eye in to, m.
+    pub distance_min_m: f32,
+    /// How far above the cat's ground point the pivot sits (the orbit's centre and the cast's start), m.
+    pub pivot_height_m: f32,
+    /// How far above the cat's ground point the camera looks, m.
     pub focus_height_m: f32,
-    /// Time constant of the follow lag, s. 0 follows rigidly.
-    pub follow_lag_s: f32,
-    /// How far ahead of the cat the look-at point leads at full speed, m.
+    /// Time constant of the pivot's follow and of the collision distance, s. 0 follows rigidly.
+    pub follow_s: f32,
+    /// Time constant of the aim offset (lead and framing) and of the field of view, s.
+    pub aim_s: f32,
+    /// How far ahead of the cat the aim leads at full speed, m (the cap).
     pub look_ahead_m: f32,
     /// Horizontal speed at which the lead is full, m/s.
     pub look_ahead_full_mps: f32,
-    /// Time constant of the lead, s.
-    pub look_ahead_smooth_s: f32,
-    /// Field of view at rest and at `fov_full_speed_mps`, degrees.
+    /// Field of view at rest and at `fov_full_speed_mps` of horizontal speed, degrees.
     pub fov_base_deg: f32,
     pub fov_max_deg: f32,
-    /// Speed at which the field of view is widest, m/s.
     pub fov_full_speed_mps: f32,
-    /// Time constant of the field-of-view change, s.
-    pub fov_smooth_s: f32,
-    /// How far the look-at point rises while hanging on or climbing a ledge, m.
+    /// How far the aim rises while hanging on or climbing a ledge, m.
     pub ledge_raise_m: f32,
-    /// How far it drops at `drop_full_fall_mps` of fall speed, m (the view tips down to show the ground).
+    /// How far the aim drops at `drop_full_height_m` of fall, m (the view tips down to show the ground).
     pub drop_lower_m: f32,
-    /// Fall speed below which the framing does not drop, m/s.
-    pub drop_min_fall_mps: f32,
-    /// Fall speed at which the drop is full, m/s.
-    pub drop_full_fall_mps: f32,
-    /// Time constant of the framing shift, s.
-    pub shift_smooth_s: f32,
+    /// Fall height (from the highest point since leaving the ground) below which the aim does not drop, m.
+    pub drop_min_height_m: f32,
+    /// Fall height at which the drop is full, m.
+    pub drop_full_height_m: f32,
     /// Radius of the collision sphere, m.
     pub collision_radius_m: f32,
     /// The camera stops this far short of what it would hit, m.
     pub collision_skin_m: f32,
-    /// Time constant of the camera easing back out after a collision, s.
-    pub collision_ease_out_s: f32,
-    /// A cat further than this from the look-at point in one frame is a teleport: the rig cuts, m.
-    pub cut_distance_m: f32,
+    /// Fastest the collision moves the eye in or out, m/s.
+    pub collision_speed_mps: f32,
 }
 
 impl Default for CameraTuning {
     fn default() -> Self {
         Self {
             look_sensitivity_rad: 0.0025,
-            pitch_min_deg: -25.0,
             pitch_max_deg: 70.0,
-            pitch_start_deg: 16.0,
+            pitch_start_deg: 12.0,
+            eye_min_height_m: 0.3,
             distance_m: 3.4,
+            distance_min_m: 0.8,
+            pivot_height_m: 0.7,
             focus_height_m: 0.4,
-            follow_lag_s: 0.12,
+            follow_s: 0.12,
+            aim_s: 0.35,
             look_ahead_m: 0.9,
             look_ahead_full_mps: 6.0,
-            look_ahead_smooth_s: 0.35,
             fov_base_deg: 62.0,
             fov_max_deg: 82.0,
             fov_full_speed_mps: 10.0,
-            fov_smooth_s: 0.3,
             ledge_raise_m: 0.7,
             drop_lower_m: 1.2,
-            drop_min_fall_mps: 3.0,
-            drop_full_fall_mps: 12.0,
-            shift_smooth_s: 0.35,
+            drop_min_height_m: 1.5,
+            drop_full_height_m: 4.0,
             collision_radius_m: 0.2,
             collision_skin_m: 0.05,
-            collision_ease_out_s: 0.45,
-            cut_distance_m: 4.0,
+            collision_speed_mps: 1.2,
         }
     }
 }
@@ -112,20 +114,48 @@ impl Default for CameraTuning {
 #[derive(Component)]
 pub struct FixedCamera;
 
+/// The cat was put somewhere new (spawned, respawned, a scene started): the rig jumps behind it instead of
+/// following, the one time it moves without easing.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct CameraCut;
+
 /// The rig's state, on the camera.
 #[derive(Component, Debug, Default)]
 struct CameraRig {
     started: bool,
     /// Angle looking down, radians.
     pitch: f32,
-    /// The lagged look-at point, before lead and shift.
-    focus: Vec3,
-    /// The smoothed lead, world offset.
-    ahead: Vec3,
-    /// The smoothed framing shift, m (up positive).
-    shift: f32,
-    /// The smoothed share (0..1) of the way to the wanted spot the camera may go.
-    clear: f32,
+    /// The eased pivot, world.
+    pivot: Vec3,
+    /// The eased aim offset from the pivot, world.
+    aim: Vec3,
+    /// The eased distance from the pivot to the eye, m.
+    distance: f32,
+    /// The highest the cat's ground point has been since it last stood on the ground, m.
+    fall_top: f32,
+}
+
+impl CameraRig {
+    /// Jumps to the cat at `ground` facing `yaw`, as if it had always been there.
+    fn cut(&mut self, tuning: &CameraTuning, ground: Vec3) {
+        self.started = true;
+        self.pitch = tuning.pitch_start_deg.to_radians();
+        self.pivot = ground + Vec3::Y * tuning.pivot_height_m;
+        self.aim = Vec3::Y * (tuning.focus_height_m - tuning.pivot_height_m);
+        self.distance = tuning.distance_m;
+        self.fall_top = ground.y;
+    }
+
+    /// Turns the pitch by look input `look_y` (counts, +up), between the floor and `pitch_max_deg`.
+    fn look(&mut self, tuning: &CameraTuning, look_y: f32) {
+        self.pitch = (self.pitch - look_y * tuning.look_sensitivity_rad)
+            .clamp(pitch_floor(tuning), tuning.pitch_max_deg.to_radians());
+    }
+
+    /// The eye for the orbit's `yaw`.
+    fn eye(&self, yaw: f32) -> Vec3 {
+        self.pivot - orientation(yaw, self.pitch) * Vec3::NEG_Z * self.distance
+    }
 }
 
 pub struct CameraRigPlugin;
@@ -133,7 +163,8 @@ pub struct CameraRigPlugin;
 impl Plugin for CameraRigPlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<CameraTuning>(app, "camera");
-        app.add_systems(Startup, spawn_camera)
+        app.add_message::<CameraCut>()
+            .add_systems(Startup, spawn_camera)
             .add_systems(
                 PreUpdate,
                 view_from_fixed_camera.in_set(InputSystems::Edges),
@@ -150,8 +181,8 @@ fn view_from_fixed_camera(
 ) {
     if let Some(camera) = cameras.iter().next() {
         let forward = camera.forward().as_vec3();
-        if let Some(flat) = Vec2::new(forward.x, forward.z).try_normalize() {
-            view.0 = (-flat.x).atan2(-flat.y);
+        if Vec2::new(forward.x, forward.z).length_squared() > 1e-12 {
+            view.0 = yaw_of(forward);
         }
     }
 }
@@ -172,38 +203,42 @@ fn spawn_camera(mut commands: Commands, tuning: Res<CameraTuning>) {
     ));
 }
 
-/// Exponential smoothing: the share of the gap closed in `dt` with time constant `tau`.
-fn ease(dt: f32, tau: f32) -> f32 {
-    if tau <= 1e-4 {
-        1.0
-    } else {
-        1.0 - (-dt / tau).exp()
-    }
+/// The lowest pitch, radians: at full distance the eye is `eye_min_height_m` above the cat's ground point,
+/// and pulled in it is higher still.
+fn pitch_floor(tuning: &CameraTuning) -> f32 {
+    let drop = tuning.pivot_height_m - tuning.eye_min_height_m;
+    -(drop / tuning.distance_m.max(1e-3)).clamp(-1.0, 1.0).asin()
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// The look-at point's vertical framing shift wanted for this state and vertical velocity, m.
-fn wanted_shift(tuning: &CameraTuning, state: MoveState, vertical_mps: f32) -> f32 {
+/// The aim's vertical framing shift for a state and the fall so far, m: up on a ledge, down on a long fall.
+fn wanted_shift(tuning: &CameraTuning, state: MoveState, fall_m: f32) -> f32 {
     match state {
         MoveState::LedgeHang | MoveState::ClimbUp | MoveState::WallScramble => tuning.ledge_raise_m,
-        // Falling, including the touch-down's first moments, which the ease carries on a little.
         _ => {
-            let fall = -vertical_mps;
             -tuning.drop_lower_m
-                * smoothstep(tuning.drop_min_fall_mps, tuning.drop_full_fall_mps, fall)
+                * smoothstep(tuning.drop_min_height_m, tuning.drop_full_height_m, fall_m)
         }
     }
 }
 
-/// The horizontal lead for a velocity: the heading scaled by speed up to `look_ahead_m`.
+/// The horizontal lead for a velocity: the heading scaled by speed, capped at `look_ahead_m`.
 fn wanted_ahead(tuning: &CameraTuning, velocity: Vec3) -> Vec3 {
     let flat = Vec3::new(velocity.x, 0.0, velocity.z);
     let share = (flat.length() / tuning.look_ahead_full_mps.max(1e-3)).min(1.0);
     flat.normalize_or_zero() * tuning.look_ahead_m * share
+}
+
+/// The field of view for a velocity, degrees: wider with horizontal speed only.
+fn wanted_fov(tuning: &CameraTuning, velocity: Vec3) -> f32 {
+    let wide = smoothstep(0.0, tuning.fov_full_speed_mps, velocity.xz().length());
+    tuning.fov_base_deg + (tuning.fov_max_deg - tuning.fov_base_deg) * wide
+}
+
+/// The pivot-to-eye distance one frame on: eased towards what is `open`, but by at most
+/// `collision_speed_mps` × `dt` either way.
+fn approach_distance(tuning: &CameraTuning, distance: f32, open: f32, dt: f32) -> f32 {
+    let step = tuning.collision_speed_mps * dt;
+    distance + ((open - distance) * ease(dt, tuning.follow_s)).clamp(-step, step)
 }
 
 /// The camera's rotation for a yaw and a downward pitch.
@@ -217,6 +252,7 @@ fn follow_cat(
     tuning: Res<CameraTuning>,
     input: Res<CatInput>,
     mut view: ResMut<ViewYaw>,
+    mut cuts: MessageReader<CameraCut>,
     spatial: SpatialQuery,
     cats: Query<(Entity, &Transform, Option<&Movement>), (With<Cat>, Without<CameraRig>)>,
     children: Query<&Children>,
@@ -225,92 +261,68 @@ fn follow_cat(
         (Without<FixedCamera>, Without<Cat>),
     >,
 ) {
+    let cut = cuts.read().count() > 0;
     let Ok((cat, cat_transform, movement)) = cats.single() else {
         return;
     };
     let dt = time.delta_secs();
     let velocity = movement.map_or(Vec3::ZERO, |m| m.velocity);
     let state = movement.map_or(MoveState::Idle, |m| m.state);
-    let head = cat_transform.translation + Vec3::Y * tuning.focus_height_m;
+    let grounded = movement.is_none_or(|m| m.grounded);
+    let ground = cat_transform.translation;
 
     let mut ignore = vec![cat];
     ignore.extend(children.iter_descendants(cat));
     let filter = SpatialQueryFilter::from_excluded_entities(ignore);
 
     for (mut transform, mut projection, mut rig) in &mut cameras {
-        let cut = !rig.started || rig.focus.distance(head) > tuning.cut_distance_m;
+        let cut = cut || !rig.started;
         if cut {
-            // Start behind the cat, looking where it faces.
-            let facing = cat_transform.forward().as_vec3();
-            view.0 = (-facing.x).atan2(-facing.z);
-            rig.pitch = tuning.pitch_start_deg.to_radians();
-            rig.focus = head;
-            rig.ahead = Vec3::ZERO;
-            rig.shift = 0.0;
-            rig.clear = 1.0;
-            rig.started = true;
+            // Behind the cat, looking where it faces.
+            view.0 = yaw_of(cat_transform.forward().as_vec3());
+            rig.cut(&tuning, ground);
         }
-
         view.0 -= input.look.x * tuning.look_sensitivity_rad;
-        rig.pitch = (rig.pitch + input.look.y * -tuning.look_sensitivity_rad).clamp(
-            tuning.pitch_min_deg.to_radians(),
-            tuning.pitch_max_deg.to_radians(),
-        );
+        rig.look(&tuning, input.look.y);
 
-        let follow = ease(dt, tuning.follow_lag_s);
-        rig.focus = rig.focus.lerp(head, follow);
-        let ahead = wanted_ahead(&tuning, velocity);
-        rig.ahead = rig.ahead.lerp(ahead, ease(dt, tuning.look_ahead_smooth_s));
-        let shift = wanted_shift(&tuning, state, velocity.y);
-        rig.shift += (shift - rig.shift) * ease(dt, tuning.shift_smooth_s);
+        rig.fall_top = if grounded {
+            ground.y
+        } else {
+            rig.fall_top.max(ground.y)
+        };
+        let pivot = ground + Vec3::Y * tuning.pivot_height_m;
+        rig.pivot = rig.pivot.lerp(pivot, ease(dt, tuning.follow_s));
+        let aim = Vec3::Y * (tuning.focus_height_m - tuning.pivot_height_m)
+            + wanted_ahead(&tuning, velocity)
+            + Vec3::Y * wanted_shift(&tuning, state, rig.fall_top - ground.y);
+        rig.aim = rig.aim.lerp(aim, ease(dt, tuning.aim_s));
 
-        let look_at = rig.focus + rig.ahead + Vec3::Y * rig.shift;
-        let rotation = orientation(view.0, rig.pitch);
-        let wanted = look_at - rotation * Vec3::NEG_Z * tuning.distance_m;
-
-        // Cast from the cat's head, not the lagged point, so the camera is never behind a wall the cat is
-        // in front of.
-        let to_camera = wanted - head;
-        let reach = to_camera.length();
-        let mut eye = wanted;
-        if let Ok(direction) = Dir3::new(to_camera) {
-            let hit = spatial.cast_shape(
+        let back = orientation(view.0, rig.pitch) * Vec3::Z;
+        let open = spatial
+            .cast_shape(
                 &Collider::sphere(tuning.collision_radius_m),
-                head,
+                rig.pivot,
                 Quat::IDENTITY,
-                direction,
-                &ShapeCastConfig::from_max_distance(reach),
+                Dir3::new(back).unwrap_or(Dir3::Z),
+                &ShapeCastConfig::from_max_distance(tuning.distance_m),
                 &filter,
-            );
-            let open = hit.map_or(1.0, |hit| {
-                ((hit.distance - tuning.collision_skin_m) / reach).clamp(0.0, 1.0)
-            });
-            // Pull in at once, ease back out.
-            rig.clear = if open < rig.clear {
-                open
-            } else {
-                rig.clear + (open - rig.clear) * ease(dt, tuning.collision_ease_out_s)
-            };
-            eye = head + to_camera * rig.clear;
-        }
+            )
+            .map_or(tuning.distance_m, |hit| {
+                hit.distance - tuning.collision_skin_m
+            })
+            .clamp(tuning.distance_min_m, tuning.distance_m);
+        rig.distance = approach_distance(&tuning, rig.distance, open, dt);
 
-        // Aim from the eye at the look-at point, so a pulled-in camera still looks where the cat is.
-        let aim = (look_at - eye)
-            .try_normalize()
-            .unwrap_or(rotation * Vec3::NEG_Z);
+        let eye = rig.eye(view.0);
+        let look_at = rig.pivot + rig.aim;
+        let aim = (look_at - eye).try_normalize().unwrap_or(-back);
         *transform = Transform::from_translation(eye).looking_to(aim, Vec3::Y);
 
         if let Projection::Perspective(perspective) = &mut *projection {
-            let wide = smoothstep(0.0, tuning.fov_full_speed_mps, velocity.length());
-            let wanted_fov =
-                tuning.fov_base_deg + (tuning.fov_max_deg - tuning.fov_base_deg) * wide;
-            let fov = perspective.fov.to_degrees();
-            let fov = if cut {
-                wanted_fov
-            } else {
-                fov + (wanted_fov - fov) * ease(dt, tuning.fov_smooth_s)
-            };
-            perspective.fov = fov.to_radians();
+            let fov = wanted_fov(&tuning, velocity);
+            let now = perspective.fov.to_degrees();
+            let share = if cut { 1.0 } else { ease(dt, tuning.aim_s) };
+            perspective.fov = (now + (fov - now) * share).to_radians();
         }
     }
 }
@@ -359,17 +371,18 @@ mod tests {
     }
 
     #[test]
-    fn ledge_states_raise_and_falls_lower_the_framing() {
+    fn ledges_raise_and_only_long_falls_lower_the_framing() {
         let t = CameraTuning::default();
         assert_eq!(wanted_shift(&t, MoveState::LedgeHang, 0.0), t.ledge_raise_m);
         assert_eq!(wanted_shift(&t, MoveState::ClimbUp, 0.0), t.ledge_raise_m);
         assert_eq!(wanted_shift(&t, MoveState::Airborne, 0.0), 0.0);
+        // A hop's fall, however fast, leaves the framing be.
         assert_eq!(
-            wanted_shift(&t, MoveState::Airborne, -t.drop_min_fall_mps),
+            wanted_shift(&t, MoveState::Airborne, t.drop_min_height_m),
             0.0
         );
         assert_eq!(
-            wanted_shift(&t, MoveState::Airborne, -t.drop_full_fall_mps),
+            wanted_shift(&t, MoveState::Airborne, t.drop_full_height_m),
             -t.drop_lower_m
         );
         assert_eq!(wanted_shift(&t, MoveState::Gallop, 0.0), 0.0);
@@ -386,7 +399,63 @@ mod tests {
     }
 
     #[test]
-    fn strafing_with_the_look_ahead_offset_keeps_the_heading() {
+    fn fov_follows_horizontal_speed_only() {
+        let t = CameraTuning::default();
+        assert_eq!(wanted_fov(&t, Vec3::new(0.0, -12.0, 0.0)), t.fov_base_deg);
+        assert_eq!(
+            wanted_fov(&t, Vec3::new(t.fov_full_speed_mps, -12.0, 0.0)),
+            t.fov_max_deg
+        );
+    }
+
+    #[test]
+    fn collision_pull_in_is_bounded_per_frame() {
+        let t = CameraTuning::default();
+        for dt in [1.0 / 144.0, 1.0 / 60.0, 1.0 / 20.0] {
+            let bound = t.collision_speed_mps * dt + 1e-6;
+            // A wall right behind the pivot, then gone again.
+            let mut distance = t.distance_m;
+            for _ in 0..(10.0 / dt) as usize {
+                let next = approach_distance(&t, distance, t.distance_min_m, dt);
+                assert!(next < distance + 1e-6 && distance - next <= bound, "{dt}");
+                distance = next;
+            }
+            assert!((distance - t.distance_min_m).abs() < 1e-3);
+            for _ in 0..(10.0 / dt) as usize {
+                let next = approach_distance(&t, distance, t.distance_m, dt);
+                assert!(next > distance - 1e-6 && next - distance <= bound, "{dt}");
+                distance = next;
+            }
+            assert!((distance - t.distance_m).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_pitch_floor_keeps_the_eye_above_the_ground() {
+        let t = CameraTuning::default();
+        let ground = Vec3::new(2.0, 1.5, -3.0);
+        let mut rig = CameraRig::default();
+        rig.cut(&t, ground);
+        // Looking all the way up: the pitch stops at the floor.
+        rig.look(&t, 1e6);
+        assert_eq!(rig.pitch, pitch_floor(&t));
+        assert!(rig.pitch < 0.0);
+        for distance in [t.distance_min_m, 1.7, t.distance_m] {
+            rig.distance = distance;
+            for yaw in [0.0, 1.0, -2.5] {
+                let eye = rig.eye(yaw);
+                assert!(eye.y >= ground.y + t.eye_min_height_m - 1e-5, "{eye}");
+            }
+        }
+        rig.distance = t.distance_m;
+        assert!((rig.eye(0.0).y - ground.y - t.eye_min_height_m).abs() < 1e-5);
+        // And all the way down, at the top limit.
+        rig.look(&t, -1e6);
+        assert_eq!(rig.pitch, t.pitch_max_deg.to_radians());
+    }
+
+    #[test]
+    fn strafing_with_the_lead_keeps_the_heading() {
         use crate::input::stick_world;
         let t = CameraTuning::default();
         let view = ViewYaw(0.3);
@@ -395,36 +464,23 @@ mod tests {
             ..default()
         };
         let heading = stick_world(&input, view).normalize();
-        // Strafing sideways: the lead builds up to the side, so a pulled-in camera aims off the view yaw.
+        // Strafing sideways: the lead builds up to the side, so the camera aims off the view yaw.
         let side = orientation(view.0, 0.0) * Vec3::X;
-        let mut ahead = Vec3::ZERO;
+        let mut rig = CameraRig::default();
+        rig.cut(&t, Vec3::ZERO);
+        rig.distance = t.distance_min_m;
         let mut drift = 0.0f32;
         for _ in 0..200 {
-            ahead = ahead.lerp(
-                wanted_ahead(&t, side * 6.0),
-                ease(1.0 / 60.0, t.look_ahead_smooth_s),
-            );
-            let look_at = ahead;
-            // The camera pulled in by a wall, as `follow_cat` does from the head at the origin.
-            let wanted = look_at - orientation(view.0, 0.0) * Vec3::NEG_Z * t.distance_m;
-            let eye = wanted * 0.4;
-            let aim = (look_at - eye).normalize();
-            let aimed_yaw = (-aim.x).atan2(-aim.z);
-            drift = drift.max((aimed_yaw - view.0).abs());
+            rig.aim = rig
+                .aim
+                .lerp(wanted_ahead(&t, side * 6.0), ease(1.0 / 60.0, t.aim_s));
+            let aim = rig.pivot + rig.aim - rig.eye(view.0);
+            drift = drift.max((yaw_of(aim) - view.0).abs());
             // The heading is read from `ViewYaw` alone, whatever the eye does.
             assert!((stick_world(&input, view).normalize() - heading).length() < 1e-6);
         }
-        assert!(ahead.length() > 0.5 * t.look_ahead_m);
-        // The eye's aim did turn off the view yaw, and the heading stayed the stick's right of it.
         assert!(drift > 0.01, "{drift}");
         assert!((heading - Vec2::new(view.0.cos(), -view.0.sin())).length() < 1e-6);
-    }
-
-    #[test]
-    fn ease_is_a_share_of_the_gap() {
-        assert_eq!(ease(0.016, 0.0), 1.0);
-        let e = ease(0.1, 0.1);
-        assert!((e - (1.0 - (-1.0f32).exp())).abs() < 1e-6);
     }
 
     #[test]
@@ -433,5 +489,6 @@ mod tests {
         assert!(forward.abs_diff_eq(Vec3::NEG_Z, 1e-6));
         let down = orientation(0.0, 0.5) * Vec3::NEG_Z;
         assert!(down.y < 0.0);
+        assert!((yaw_of(orientation(0.7, 0.3) * Vec3::NEG_Z) - 0.7).abs() < 1e-5);
     }
 }
