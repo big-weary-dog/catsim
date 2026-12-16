@@ -24,7 +24,7 @@ use crate::input::CatInput;
 use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
-use super::math::{smoothstep, step_toward};
+use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{Shift, SourcePose};
 
 /// The bones the body pitches through.
@@ -355,11 +355,11 @@ fn mixed_shape(weights: ShapeWeights, ground_speed: f32, tuning: &AirPoseTuning)
 pub(super) fn pose(
     state: &mut AirPoseState,
     tuning: &AirPoseTuning,
-    time: &Time,
+    clock: Clock,
     input: &CatInput,
     movement: &Movement,
 ) -> SourcePose {
-    let dt = time.delta_secs();
+    let dt = clock.dt;
     let charging = input.jump && movement.grounded && can_charge(movement.state);
     let airborne = movement.state == MoveState::Airborne;
     state.charge = if charging {
@@ -375,7 +375,7 @@ pub(super) fn pose(
     if airborne {
         state.flight = Flight {
             vertical_mps: movement.velocity.y,
-            time_s: movement.time_in_state,
+            time_s: clock.back(movement.time_in_state),
         };
     }
     let weights = shape_weights(

@@ -31,13 +31,13 @@ use super::air::{self, AirPoseState, AirPoseTuning};
 use super::climb::{self, ClimbPose};
 use super::gait::{self, GaitState, GaitTuning};
 use super::landing::{self, LandingPoseState, LandingPoseTuning, Righting};
-use super::math::{BODY_PIVOT, blend};
+use super::math::{BODY_PIVOT, Clock, blend};
 use super::tail::{self, TailState, TailTuning};
 use crate::analysis::metrics::rom_limits;
 use crate::cat::Cat;
 use crate::cat::skeleton::{BONES, Bone, CatBones, bone_def, rest_root_space};
 use crate::input::CatInput;
-use crate::movement::{Climb, ClimbTuning, Landing, Movement};
+use crate::movement::{CatBody, Climb, ClimbTuning, Landing, Movement};
 use crate::reference::CatReference;
 use crate::telemetry::joints::{
     AngleDef, FORE_ANGLES, HIND_ANGLES, Limb, Side, Skeleton, bone_of, included_deg,
@@ -635,11 +635,19 @@ pub(super) struct Tunings<'w> {
     climb: Res<'w, ClimbTuning>,
 }
 
+/// The frame's time, and the fixed steps' for where the interpolated body shows.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Clocks<'w> {
+    time: Res<'w, Time>,
+    fixed: Res<'w, Time<Fixed>>,
+}
+
 /// Builds and writes each cat's pose.
 pub(super) fn solve_pose(
-    time: Res<Time>,
+    clocks: Clocks,
     input: Res<CatInput>,
     tunings: Tunings,
+    body: Res<CatBody>,
     spatial: SpatialQuery,
     mut cats: Query<SolvedCat, With<Cat>>,
     mut bones: Query<&mut Transform, (With<Bone>, Without<Cat>)>,
@@ -659,23 +667,25 @@ pub(super) fn solve_pose(
         mut climb_pose,
     ) in &mut cats
     {
-        let ground = gait::ground_probe(&spatial, cat, root, &tunings.gait);
+        let clock = Clock::of(&clocks.time, &clocks.fixed);
+        let ground = gait::ground_probe(&spatial, cat, root);
         let locomotion = gait.advance(
             &tunings.gait,
-            &gait::Frame::new(&time, root, movement),
+            &gait::Frame::new(&clocks.time, root, &body, movement),
             ground,
         );
-        let tail = tail::pose(&mut tail, &tunings.tail, &time, root, movement);
-        let air = air::pose(&mut air, &tunings.air, &time, &input, movement);
+        let tail = tail::pose(&mut tail, &tunings.tail, &clocks.time, root, movement);
+        let air = air::pose(&mut air, &tunings.air, clock, &input, movement);
         let [righted, touched] = landing::pose(
             &mut touch,
             &tunings.landing,
-            &time,
+            &body,
+            clock,
             movement,
             landing,
             righting,
         );
-        let climbed = climb::pose(&mut climb_pose, &tunings.climb, &time, climb, root);
+        let climbed = climb::pose(&mut climb_pose, &tunings.climb, &body, clock, climb, root);
         let sources = [&tail, &air, &righted, &touched, &climbed];
         for (name, local) in solve(&locomotion, &sources) {
             if let Some(mut bone) = cat_bones.get(name).and_then(|e| bones.get_mut(e).ok()) {

@@ -19,7 +19,6 @@
         tibia_deg: -80.0,
         tarsus_deg: 55.0,
     ),
-    standing_height_m: 0.25,
     compress_min: 0.2,
     compress_max: 0.5,
     compress_stumble: 0.55,

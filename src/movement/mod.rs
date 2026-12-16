@@ -17,7 +17,7 @@ use bevy_tnua::TnuaToggle;
 use bevy_tnua::prelude::TnuaController;
 
 use crate::cat::Cat;
-pub(crate) use body::{BODY_LENGTH_M, BODY_RADIUS_M};
+pub use body::CatBody;
 pub(crate) use climb::{Climb, ClimbShape, ClimbTuning, Keyed, ROOM, WALL_GAP_M};
 pub(crate) use jump::{JumpKind, JumpTuning};
 pub use landing::Landing;
@@ -58,8 +58,10 @@ impl Plugin for MovementPlugin {
     }
 }
 
-/// Puts every cat at `at`, turned by `rotation`, as if it had just spawned there: velocities zeroed and the
-/// controller's state (move, heading, jump, climb, landing, Tnua) reset, so nothing carries over from before.
+/// Puts every cat's body centre at `at`, turned by `rotation` about it, as if it had just spawned there: the
+/// origin (the ground point under the cat) goes `CatBody::centre` under `at` in the cat's frame, velocities
+/// are zeroed and the controller's state (move, heading, jump, climb, landing, Tnua) reset, so nothing
+/// carries over from before.
 pub(crate) fn place_cat(world: &mut World, at: Vec3, rotation: Quat) {
     let cats: Vec<Entity> = world
         .query_filtered::<Entity, With<Cat>>()
@@ -67,10 +69,13 @@ pub(crate) fn place_cat(world: &mut World, at: Vec3, rotation: Quat) {
         .collect();
     // Yaw about +Y, 0 facing -Z, as `run` measures the heading.
     let (yaw, _, _) = rotation.to_euler(EulerRot::YXZ);
+    // Worlds without the body (the course tests) place a cat of the default build.
+    let body = world.get_resource::<CatBody>().copied().unwrap_or_default();
+    let origin = at - rotation * body.centre();
     for cat in cats {
         world.entity_mut(cat).insert((
-            Transform::from_translation(at).with_rotation(rotation),
-            Position(at),
+            Transform::from_translation(origin).with_rotation(rotation),
+            Position(origin),
             Rotation(rotation),
             LinearVelocity::ZERO,
             AngularVelocity::ZERO,

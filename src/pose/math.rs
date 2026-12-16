@@ -36,6 +36,48 @@ pub fn angle_diff(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
 }
 
+/// A rendered frame's time for the pose sources: its length, and how far the rendered body is behind
+/// the last fixed step. The cat's transform is interpolated (`TransformInterpolation`): between steps it
+/// shows the step before the last one eased towards the last by the overstep fraction. Sources timed by
+/// a fixed-step clock (`Movement::time_in_state`, the righting's and the climb's) read it through `back`,
+/// so the pose is on the clock the root shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Clock {
+    /// The frame's length, s.
+    pub dt: f32,
+    lag_s: f32,
+}
+
+impl Clock {
+    pub fn of(time: &Time, fixed: &Time<Fixed>) -> Self {
+        Self {
+            dt: time.delta_secs(),
+            lag_s: (1.0 - fixed.overstep_fraction()) * fixed.timestep().as_secs_f32(),
+        }
+    }
+
+    /// A frame `dt` s long, with the body on the last fixed step.
+    #[cfg(test)]
+    pub fn frame(dt: f32) -> Self {
+        Self { dt, lag_s: 0.0 }
+    }
+
+    /// The fixed-step clock `t` (s) at the moment the rendered body shows.
+    pub fn back(self, t: f32) -> f32 {
+        (t - self.lag_s).max(0.0)
+    }
+}
+
+/// Yaw of a horizontal direction, with yaw 0 facing -Z (the cat's forward).
+pub fn yaw_of(dir: Vec3) -> f32 {
+    (-dir.x).atan2(-dir.z)
+}
+
+/// The horizontal unit direction of `yaw` (yaw 0 faces -Z).
+pub fn dir_of(yaw: f32) -> Vec3 {
+    Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
+}
+
 /// `from` moved towards `to` by at most `step`.
 pub fn step_toward(from: f32, to: f32, step: f32) -> f32 {
     from + (to - from).clamp(-step, step)
@@ -56,6 +98,16 @@ mod tests {
         assert_eq!(step_toward(0.0, 1.0, 0.2), 0.2);
         assert_eq!(step_toward(0.9, 1.0, 0.5), 1.0);
         assert_eq!(step_toward(0.1, 0.0, 0.5), 0.0);
+        let mut fixed = Time::<Fixed>::from_hz(50.0);
+        let time = Time::default();
+        assert!((Clock::of(&time, &fixed).back(1.0) - 0.98).abs() < 1e-6);
+        fixed.accumulate_overstep(std::time::Duration::from_millis(10));
+        assert!((Clock::of(&time, &fixed).back(1.0) - 0.99).abs() < 1e-6);
+        assert_eq!(Clock::of(&time, &fixed).back(0.0), 0.0);
+        for yaw in [-3.0, -1.0, 0.0, 0.5, 2.0] {
+            assert!((yaw_of(dir_of(yaw)) - yaw).abs() < 1e-5);
+        }
+        assert!(dir_of(0.0).abs_diff_eq(Vec3::NEG_Z, 1e-6));
     }
 
     #[test]
