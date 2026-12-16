@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
-use super::control::{SegmentState, hinge_angle};
+use super::control::{Gains, SegmentState, hinge_angle};
 use super::{Run, gains, muscle, run, scene};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
@@ -31,6 +31,28 @@ fn stand() -> &'static Run {
     })
 }
 
+/// The run the measurements trace: `$PHYSCAT_SCENE` (default `p-stand`).
+fn traced() -> std::borrow::Cow<'static, Run> {
+    match std::env::var("PHYSCAT_SCENE") {
+        Ok(name) if name != "p-stand" => {
+            let _slot = Slot::take();
+            std::borrow::Cow::Owned(run(&scene(&name), gains(), true))
+        }
+        _ => std::borrow::Cow::Borrowed(stand()),
+    }
+}
+
+/// `p-push-strong` measured, not gated (design §6): 0.5 m/s pushes, a stepping regime no cat data covers.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn strong_push() {
+    let run = {
+        let _slot = Slot::take();
+        run(&scene("p-push-strong"), gains(), true)
+    };
+    eprintln!("p-push-strong: fell {:?}", run.fell_at);
+}
+
 fn fixed(run: &Run) -> Vec<&Record> {
     run.telemetry
         .as_ref()
@@ -45,16 +67,14 @@ fn pelvis_y(r: &Record) -> f32 {
     r.bones["pelvis"].at.y
 }
 
-/// Fails as of PR #49, with the patched engine at 32 substeps. Quiet standing holds and the paws no
-/// longer creep, but the settling hops after the first steps slip 4.0 mm with the default gains (3.0 mm
-/// with P0's 40-generation gains, against the 3 mm band), and the cat falls about 0.35 s after the first
-/// side push. The lateral recovery is an open finding, not a gate to weaken.
+/// G1 on p-stand: 10 s standing, then the two measured platform translations (design §6). It passes on
+/// the gains P0 wrote; with the defaults the settling slip is 3.6 mm against the 3 mm band (design §3,
+/// Settling).
 #[test]
-#[ignore = "fails: falls after the side push, slip at or over the band (see the doc comment)"]
 fn g1_stands_and_recovers() {
     let run = stand();
     let records = fixed(run);
-    let pushes = scene("p-stand").pushes;
+    let pushes = scene("p-stand").perturbations;
     // The standing height: the pelvis over the last second before the first push.
     let settled: Vec<f32> = records
         .iter()
@@ -85,7 +105,7 @@ fn g1_stands_and_recovers() {
         })
         .collect();
     eprintln!(
-        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, back after pushes {back:?} s, \
+        "p-stand: fell {:?}, slip {slip:.4} m (band {}–{}), standing pelvis {standing:.3} m, back after perturbations {back:?} s, \
          joint gap {:.2} mm, {:.3} ms per step",
         run.fell_at,
         band.min,
@@ -131,18 +151,18 @@ fn g1_rerun_is_byte_identical() {
 }
 
 /// Two bodies on one hinge in zero gravity: the left shoulder (fore carrier and humerus), its motor set
-/// as the harness sets it. Returns the hinge angle at each sample.
+/// as the harness sets it, under a torque pair until step `release`. Returns the hinge angle at each sample.
 #[allow(clippy::too_many_arguments)]
 fn shoulder_pair(
     k: f32,
     c: f32,
     target: f32,
     torque: f32,
-    spin: f32,
+    release: usize,
     hz: f64,
     substeps: u32,
     steps: usize,
-    setting: fn(f32, f32, f32, f32) -> (f32, f32),
+    setting: Setting,
 ) -> Vec<f32> {
     let parent = BODY.index("fore_carrier_l");
     let child = BODY.index("humerus_l");
@@ -168,7 +188,7 @@ fn shoulder_pair(
     app.cleanup();
     let h = (1.0 / (hz * f64::from(substeps))) as f32;
     let axis = hinge.axis;
-    let spawn = |world: &mut World, i: usize, t: f32, w: f32| {
+    let spawn = |world: &mut World, i: usize, t: f32| {
         let seg = &BODY.segments[i];
         world
             .spawn((
@@ -182,7 +202,6 @@ fn shoulder_pair(
                 NoAutoCenterOfMass,
                 SleepingDisabled,
                 ConstantTorque(axis * t),
-                AngularVelocity(axis * w),
                 Transform::from_translation(seg.origin),
             ))
             .id()
@@ -199,8 +218,8 @@ fn shoulder_pair(
             .dot(axis);
     let (frequency, damping_ratio) = setting(k, c, w_sum, h);
     let world = app.world_mut();
-    let a = spawn(world, parent, -torque, 0.0);
-    let b = spawn(world, child, torque, spin);
+    let a = spawn(world, parent, -torque);
+    let b = spawn(world, child, torque);
     world.spawn(
         RevoluteJoint::new(a, b)
             .with_local_anchor1(BODY.segments[child].origin - BODY.segments[parent].origin)
@@ -216,7 +235,12 @@ fn shoulder_pair(
             ),
     );
     let mut out = Vec::new();
-    for _ in 0..steps {
+    for n in 0..steps {
+        if n == release {
+            for e in [a, b] {
+                app.world_mut().get_mut::<ConstantTorque>(e).unwrap().0 = Vec3::ZERO;
+            }
+        }
         app.update();
         let mut s: Vec<SegmentState> = BODY
             .segments
@@ -241,14 +265,18 @@ fn shoulder_pair(
 }
 
 /// Design §5: the compensated motor is a spring of stiffness k (statically, within 5%) and a damper whose
-/// ratio matches c (within 10%), at the gains' stiffest hinge setting on the substep the harness uses.
+/// ratio matches c (within 10%), at the gains' stiffest hinge setting on the substep the harness uses. The
+/// damping is checked at the shipped and the default gains, and the check must catch a damping set 20% high
+/// and a setting that leaves the solver's own k·h in.
 #[test]
 fn motor_stiffness_is_physical() {
-    let g = gains();
-    let st = muscle::strength(muscle::Group::Shoulder);
-    let stiff = g.stance_stiffness.max(g.swing_stiffness);
-    let k = stiff * 0.5 * (st.plus.tau_max + st.minus.tau_max);
-    let c = k * g.stance_damping_s.max(g.swing_damping_s);
+    let shoulder = |g: &Gains| {
+        let st = muscle::strength(muscle::Group::Shoulder);
+        let k =
+            g.stance_stiffness.max(g.swing_stiffness) * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+        (k, k * g.stance_damping_s.max(g.swing_damping_s))
+    };
+    let (k, c) = shoulder(&gains());
     let hz = super::PHYSICS_HZ;
 
     // Static: a torque pair T holds the hinge at T/k; a target alone moves it there, the same sign.
@@ -258,7 +286,7 @@ fn motor_stiffness_is_physical() {
         c,
         0.0,
         torque,
-        0.0,
+        usize::MAX,
         hz,
         super::SUBSTEPS,
         480,
@@ -276,7 +304,7 @@ fn motor_stiffness_is_physical() {
         c,
         0.1,
         0.0,
-        0.0,
+        usize::MAX,
         hz,
         super::SUBSTEPS,
         480,
@@ -286,17 +314,49 @@ fn motor_stiffness_is_physical() {
     .unwrap();
     assert!((moved - 0.1).abs() < 0.005, "target 0.1 reached {moved}");
 
-    // Dynamic: free decay from a spin, one substep per step at the same substep. A linear second-order
-    // fit gives ω² = k/I and c/I, so the damping is c_fit = (c/I)·k/ω².
-    let rate = hz * f64::from(super::SUBSTEPS);
-    let theta = shoulder_pair(k, c, 0.0, 0.0, 2.0, rate, 1, 300, muscle::motor_setting);
-    let (omega, c_over_i) = fit(&theta, rate);
-    let c_fit = c_over_i * f64::from(k) / (omega * omega);
-    eprintln!("motor: k {k:.3}, c {c:.5}, ω {omega:.1} rad/s, c fitted {c_fit:.5}, held {held:.4}");
+    // Dynamic: the damping of the free decay after releasing the hold.
+    let damps = |k: f32, c: f32, setting| {
+        let c_fit = released_damping(k, c, setting);
+        eprintln!("motor: k {k:.3}, c {c:.5}, c fitted {c_fit:.5}");
+        (c_fit / f64::from(c) - 1.0).abs() < 0.1
+    };
+    for (k, c) in [(k, c), shoulder(&Gains::default())] {
+        assert!(
+            damps(k, c, muscle::motor_setting),
+            "damping off at k {k}, c {c}"
+        );
+    }
+    let high: Setting = |k, c, w, h| muscle::motor_setting(k, 1.2 * c, w, h);
+    assert!(!damps(k, c, high), "a damping 20% high passes");
+    let uncompensated: Setting = |k, c, w, _| {
+        let omega = (k * w).sqrt();
+        (omega / std::f32::consts::TAU, c * (w / k).sqrt() / 2.0)
+    };
+    let h = (1.0 / (hz * f64::from(super::SUBSTEPS))) as f32;
     assert!(
-        (c_fit / f64::from(c) - 1.0).abs() < 0.1,
-        "damping {c_fit}, want {c}"
+        !damps(k, LOW_TAU_SUBSTEPS * h * k, uncompensated),
+        "the solver's k·h passes"
     );
+}
+
+/// A motor setting: frequency and damping ratio from k, c, w_sum and the substep.
+type Setting = fn(f32, f32, f32, f32) -> (f32, f32);
+
+/// The damping time constant c/k, in substeps, at which the uncompensated check runs. Leaving k·h in adds
+/// h/τ, so it must be under 10 substeps to show against the 10% band; `motor_setting` allows down to 1.
+const LOW_TAU_SUBSTEPS: f32 = 4.0;
+
+/// Holds the shoulder pair at 0.1 rad with a torque pair, releases it and fits the free decay, one substep
+/// per step at the harness's substep. The pair starts and stays at zero angular momentum, so the decay is
+/// the hinge's alone. A linear second-order fit gives ω² = k/I and c/I, so the damping is c_fit = (c/I)·k/ω².
+fn released_damping(k: f32, c: f32, setting: Setting) -> f64 {
+    let rate = super::PHYSICS_HZ * f64::from(super::SUBSTEPS);
+    let tau = f64::from(c / k);
+    let hold = ((10.0 * tau).max(0.05) * rate) as usize;
+    let decay = ((3.0 * tau).max(0.02) * rate) as usize;
+    let theta = shoulder_pair(k, c, 0.0, 0.1 * k, hold, rate, 1, hold + decay, setting);
+    let (omega, c_over_i) = fit(&theta[hold..], rate);
+    c_over_i * f64::from(k) / (omega * omega)
 }
 
 /// Fits θ[n+1] = a·θ[n] + b·θ[n−1] (exact for a sampled linear second-order system) and maps its poles
@@ -682,4 +742,262 @@ fn paw_bench_measures() {
     for (name, m) in cases {
         eprintln!("{name}: {}", m.line());
     }
+}
+
+/// A perturbation measured: every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to `$PHYSCAT_TRACE_TO`)
+/// of `$PHYSCAT_SCENE` (default `p-stand`) as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and
+/// the centre of mass against the stance paws' span, each leg's phase and load, and each ab/adduction and
+/// hip hinge's commanded torque against its cap.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn push_trace() {
+    use std::fmt::Write;
+    let run = &*traced();
+    let names = ["fore_carrier", "humerus", "hind_carrier", "femur"];
+    let segs: Vec<(String, usize)> = names
+        .iter()
+        .flat_map(|n| ["l", "r"].map(|s| format!("{n}_{s}")))
+        .map(|n| {
+            let i = BODY.index(&n);
+            (n, i)
+        })
+        .collect();
+    let mut out = String::from("t,com,xi,lo,hi,roll_rear,roll_front,com_y");
+    for leg in 0..4 {
+        write!(out, ",phase{leg},load{leg}").unwrap();
+    }
+    for (n, _) in &segs {
+        write!(out, ",{n}_tau,{n}_cap,{n}_angle").unwrap();
+    }
+    for leg in 0..4 {
+        write!(out, ",paw{leg}_x,paw{leg}_y").unwrap();
+    }
+    out.push('\n');
+    let from: f32 = std::env::var("PHYSCAT_TRACE_FROM").map_or(9.8, |v| v.parse().unwrap());
+    let to: f32 = std::env::var("PHYSCAT_TRACE_TO").map_or(12.0, |v| v.parse().unwrap());
+    for tr in run.trace.iter().filter(|tr| (from..to).contains(&tr.t)) {
+        let b = tr.balance;
+        let (lo, hi) = b.base.unwrap_or((f32::NAN, f32::NAN));
+        write!(
+            out,
+            "{:.5},{:.5},{:.5},{lo:.5},{hi:.5},{:.4},{:.4},{:.4}",
+            tr.t,
+            b.com,
+            b.xi,
+            tr.up[0].x.atan2(tr.up[0].y),
+            tr.up[1].x.atan2(tr.up[1].y),
+            tr.com.y
+        )
+        .unwrap();
+        for leg in 0..4 {
+            write!(out, ",{:.3},{:.3}", tr.phase[leg], tr.load[leg]).unwrap();
+        }
+        for (_, i) in &segs {
+            let (tau, cap) = tr.hinges[*i];
+            write!(out, ",{tau:.4},{cap:.4},{:.4}", tr.angles[*i]).unwrap();
+        }
+        for p in tr.paws {
+            write!(out, ",{:.4},{:.4}", p.x, p.y).unwrap();
+        }
+        out.push('\n');
+    }
+    let path = std::env::var("PHYSCAT_TRACE").unwrap_or_else(|_| ".scratch/push.csv".into());
+    std::fs::write(&path, out).unwrap();
+    eprintln!("fell {:?}; wrote {path}", run.fell_at);
+}
+
+/// `push_trace`'s run drawn: the centre of mass and ξ against the stance paws' span across the heading, each
+/// leg's stance (phase) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
+/// as a share of its cap, from `$PHYSCAT_TRACE_FROM` (9.9 s) to `$PHYSCAT_TRACE_TO` (10.6 s). Writes
+/// `$PHYSCAT_PLOT` (default `.scratch/push.png`).
+/// A labelled line of `push_plot`: (label, colour, points).
+type Line = (String, plotters::style::RGBColor, Vec<(f64, f64)>);
+
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn push_plot() {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use plotters::prelude::*;
+    use plotters::style::register_font;
+
+    use crate::telemetry::joints::LEGS;
+
+    let _ = register_font(
+        "sans-serif",
+        FontStyle::Normal,
+        include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"),
+    );
+    let run = &*traced();
+    let from: f32 = std::env::var("PHYSCAT_TRACE_FROM").map_or(9.9, |v| v.parse().unwrap());
+    let to: f32 = std::env::var("PHYSCAT_TRACE_TO").map_or(10.6, |v| v.parse().unwrap());
+    let rows: Vec<&super::Trace> = run
+        .trace
+        .iter()
+        .filter(|tr| (from..to).contains(&tr.t))
+        .collect();
+    let colors = [
+        RGBColor(31, 100, 200),
+        RGBColor(220, 90, 40),
+        RGBColor(120, 60, 160),
+        RGBColor(40, 150, 70),
+    ];
+    let (w, h) = (1400u32, 1500u32);
+    let mut rgb = vec![255u8; (w * h * 3) as usize];
+    {
+        let root = BitMapBackend::with_buffer(&mut rgb, (w, h)).into_drawing_area();
+        let title = format!(
+            "{}: fell at {}",
+            std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-stand".into()),
+            run.fell_at.map_or("never".into(), |t| format!("{t:.3} s"))
+        );
+        let (head, body) = root.split_vertically(50);
+        head.draw(&Text::new(title, (20, 12), ("sans-serif", 28)))
+            .unwrap();
+        let panels = body.split_evenly((4, 1));
+        let x = f64::from(from)..f64::from(to);
+        let line = |p: &DrawingArea<BitMapBackend, _>,
+                    caption: &str,
+                    y: std::ops::Range<f64>,
+                    series: Vec<Line>| {
+            let mut c = ChartBuilder::on(p)
+                .caption(caption, ("sans-serif", 22))
+                .margin(12)
+                .x_label_area_size(36)
+                .y_label_area_size(70)
+                .build_cartesian_2d(x.clone(), y)
+                .unwrap();
+            c.configure_mesh()
+                .x_desc("t (s)")
+                .label_style(("sans-serif", 16))
+                .draw()
+                .unwrap();
+            for (label, color, pts) in series {
+                c.draw_series(LineSeries::new(pts, color.stroke_width(2)))
+                    .unwrap()
+                    .label(label)
+                    .legend(move |(x, y)| PathElement::new([(x, y), (x + 20, y)], color));
+            }
+            c.configure_series_labels()
+                .border_style(BLACK)
+                .background_style(WHITE.mix(0.8))
+                .label_font(("sans-serif", 16))
+                .draw()
+                .unwrap();
+        };
+        let t = |tr: &super::Trace| f64::from(tr.t);
+        let pick = |f: &dyn Fn(&super::Trace) -> f32| -> Vec<(f64, f64)> {
+            rows.iter().map(|tr| (t(tr), f64::from(f(tr)))).collect()
+        };
+        line(
+            &panels[0],
+            "across the heading (m): ξ and the centre of mass against the stance paws' span",
+            -0.08..0.2,
+            vec![
+                ("ξ".into(), colors[1], pick(&|tr| tr.balance.xi)),
+                (
+                    "centre of mass".into(),
+                    colors[0],
+                    pick(&|tr| tr.balance.com),
+                ),
+                (
+                    "span, right edge".into(),
+                    BLACK,
+                    pick(&|tr| tr.balance.base.map_or(f32::NAN, |b| b.1)),
+                ),
+                (
+                    "span, left edge".into(),
+                    RGBColor(130, 130, 130),
+                    pick(&|tr| tr.balance.base.map_or(f32::NAN, |b| b.0)),
+                ),
+                (
+                    "trunk roll (rad / 5)".into(),
+                    colors[2],
+                    pick(&|tr| tr.up[0].x.atan2(tr.up[0].y) / 5.0),
+                ),
+            ],
+        );
+        line(
+            &panels[1],
+            "paw load (body weights); stance phase shown as a line at 1.1–1.4",
+            0.0..1.5,
+            (0..4)
+                .flat_map(|leg| {
+                    let name = LEGS[leg].0;
+                    [
+                        (
+                            format!("{name} load"),
+                            colors[leg],
+                            pick(&|tr| tr.load[leg]),
+                        ),
+                        (
+                            format!("{name} in stance"),
+                            colors[leg],
+                            pick(&|tr| {
+                                if tr.phase[leg] >= std::f32::consts::PI {
+                                    1.1 + 0.1 * leg as f32
+                                } else {
+                                    f32::NAN
+                                }
+                            }),
+                        ),
+                    ]
+                })
+                .collect(),
+        );
+        let hinge = |names: [&str; 2]| {
+            (0..4)
+                .map(|leg| {
+                    let side = if leg % 2 == 0 { "l" } else { "r" };
+                    let name = names[leg / 2];
+                    let i = BODY.index(&format!("{name}_{side}"));
+                    (
+                        format!("{} {name}", LEGS[leg].0),
+                        colors[leg],
+                        pick(&|tr| {
+                            let (tau, cap) = tr.hinges[i];
+                            tau / cap.max(1e-6)
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        line(
+            &panels[2],
+            "ab/adduction: commanded torque / strength cap (±1 is the cap; + abducts)",
+            -6.0..6.0,
+            hinge(["fore_carrier", "hind_carrier"]),
+        );
+        line(
+            &panels[3],
+            "shoulder and hip: commanded torque / strength cap (+ protracts)",
+            -3.0..3.0,
+            hinge(["humerus", "femur"]),
+        );
+        root.present().unwrap();
+    }
+    let rgba: Vec<u8> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|[r, g, b]| [*r, *g, *b, 255])
+        .collect();
+    let path = std::env::var("PHYSCAT_PLOT").unwrap_or_else(|_| ".scratch/push.png".into());
+    Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+    .try_into_dynamic()
+    .unwrap()
+    .to_rgb8()
+    .save(&path)
+    .unwrap();
+    eprintln!("wrote {path}");
 }

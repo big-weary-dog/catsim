@@ -7,9 +7,9 @@
 //! - **Drive**: D = K_p·(v* − v) + K_i·∫(v* − v) along the heading (D_ff ≡ 0 until physcat-sweep). It sets
 //!   ω(D) = ω_min + ω_D·|D| and the push force D·m·g along the heading.
 //! - **Stance**: centre-of-mass height and trunk pitch virtual forces, from state 50 ms old, split between
-//!   the girdles by moments about the centre of mass, then evenly over each girdle's stance legs; each
-//!   leg's hinges get τ = Jᵀ·(−F) as a set-point shift on top of the standing posture (the rest pose).
-//!   No roll set-point.
+//!   the girdles by moments about the centre of mass, then over each girdle's stance legs by roll moments
+//!   (a trunk roll virtual moment, less the roll of the lateral force); each leg's hinges get τ = Jᵀ·(−F)
+//!   as a set-point shift on top of the standing posture (the rest pose).
 //! - **Swing**: the paw moves from where it lifted to the placement target (design §4) on a sine arc,
 //!   followed by IK set-points at the swing stiffness.
 //!
@@ -29,6 +29,18 @@ use crate::telemetry::joints::{LEGS, Limb};
 const G: f32 = 9.81;
 /// The oscillator's fixed reference rate ω₀, rad/s [E]: σ̂ is the optimiser's.
 pub const OMEGA0: f32 = TAU;
+/// Swing duration, fore and hind, s: Halbertsma 1983 (Table 3, cat SN, T_sw = 0.052·T_c + 0.177 fore and
+/// 0.128·T_c + 0.160 hind) at a 1 s stride, a slow walk [D]. Swing shrinks far less with speed than stance
+/// does (his Fig. 5): over 0.5–2 s strides it spans 0.20–0.28 s fore and 0.22–0.42 s hind.
+pub const SWING_S: [f32; 2] = [0.229, 0.288];
+
+/// The swing rate of `leg`, rad/s: half a cycle in its `SWING_S`.
+pub fn swing_rate(leg: usize) -> f32 {
+    PI / match LEGS[leg].1 {
+        Limb::Fore => SWING_S[0],
+        Limb::Hind => SWING_S[1],
+    }
+}
 /// The load the stand condition must hold at: the least-loaded leg's standing share of body weight.
 pub fn min_standing_load() -> f32 {
     BODY.standing_loads()
@@ -49,7 +61,7 @@ const TOUCHDOWN_SINK_M: f32 = 0.005;
 pub struct Gains {
     /// Oscillator load gain σ̂ (per body weight, × `OMEGA0`).
     pub sigma: f32,
-    /// Intrinsic rate at zero drive, rad/s.
+    /// Intrinsic stance rate at zero drive, rad/s (swing runs at `swing_rate`).
     pub omega_min: f32,
     /// Rise of the intrinsic rate per unit drive, rad/s.
     pub omega_drive: f32,
@@ -69,6 +81,9 @@ pub struct Gains {
     /// Pitch virtual force, the same way for trunk pitch.
     pub pitch_hz: f32,
     pub pitch_zeta: f32,
+    /// Roll virtual moment, the same way for trunk roll (dorsal side up, Deliagina et al. 2006).
+    pub roll_hz: f32,
+    pub roll_zeta: f32,
     /// Lateral virtual force, the same way for the centre of mass over the stance paws.
     pub lateral_hz: f32,
     pub lateral_zeta: f32,
@@ -97,6 +112,8 @@ impl Default for Gains {
             height_zeta: 1.0,
             pitch_hz: 1.0,
             pitch_zeta: 1.0,
+            roll_hz: 1.0,
+            roll_zeta: 1.0,
             lateral_hz: 1.0,
             lateral_zeta: 1.0,
             capture: 1.0,
@@ -107,7 +124,8 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held and only an unloaded one steps.
+    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held in stance and only an unloaded one
+    /// is carried into swing (which then runs at `swing_rate`, whatever the gains).
     pub fn stand_condition_holds(&self) -> bool {
         self.omega_min > 0.0 && self.omega_min < 0.5 * self.sigma * OMEGA0 * min_standing_load()
     }
@@ -147,7 +165,21 @@ struct Trunk {
     com_vel: Vec3,
     pitch: f32,
     pitch_rate: f32,
+    /// Roll: the dorsal axis's tilt to the right, rad, and its rate.
+    roll: f32,
+    roll_rate: f32,
     yaw: f32,
+}
+
+/// The balance state of one step, kept for measurement: the capture point and the base of support
+/// across the heading, m, from the delayed trunk state.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Balance {
+    /// Centre of mass and capture point ξ across the heading.
+    pub com: f32,
+    pub xi: f32,
+    /// The stance paws' span across the heading, if any paw is in stance.
+    pub base: Option<(f32, f32)>,
 }
 
 /// The controller's memory.
@@ -165,6 +197,10 @@ pub struct Controller {
     /// `Body::standing_angles` and `Body::standing_paws`, kept.
     standing_angles: Vec<f32>,
     standing_paws: [Vec3; 4],
+    /// The roll moment's inertia: body mass at the standing paws' mean square half-track, kg·m².
+    roll_inertia: f32,
+    /// This step's balance state.
+    pub balance: Balance,
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -250,6 +286,10 @@ impl Controller {
             standing_height,
             standing_angles: BODY.standing_angles(),
             standing_paws: BODY.standing_paws(),
+            roll_inertia: BODY.total_mass
+                * BODY.standing_paws().iter().map(|p| p.x * p.x).sum::<f32>()
+                / 4.0,
+            balance: Balance::default(),
         }
     }
 
@@ -276,12 +316,17 @@ impl Controller {
         let rest_axis = body.segments[FRONT].origin - body.segments[REAR].origin;
         let rest_pitch = rest_axis.y.atan2(rest_axis.xz().length());
         let pitch_rate = (s[REAR].ang + s[FRONT].ang).x * 0.5;
+        let yaw = yaw_of(s[REAR].rot);
+        let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         self.trunks.push_back(Trunk {
             com,
             com_vel,
             pitch: pitch - rest_pitch,
             pitch_rate,
-            yaw: yaw_of(s[REAR].rot),
+            roll: up.dot(forward.cross(Vec3::Y)).atan2(up.y),
+            roll_rate: (s[REAR].ang + s[FRONT].ang).dot(forward) * 0.5,
+            yaw,
         });
         while self.trunks.len() > steps(POSTURAL_DELAY_S) + 1 {
             self.trunks.pop_front();
@@ -299,7 +344,9 @@ impl Controller {
         // Oscillators.
         for leg in 0..4 {
             let before = self.phase[leg];
-            let rate = omega - g.sigma * OMEGA0 * load[leg] * before.cos();
+            // Swing at the leg's own rate (design §3), stance at the drive's.
+            let free = if before < PI { swing_rate(leg) } else { omega };
+            let rate = free - g.sigma * OMEGA0 * load[leg] * before.cos();
             let after = (before + rate * dt).rem_euclid(TAU);
             if before >= PI && after < PI {
                 self.lift[leg] = paw_centre(body, s, leg).0;
@@ -358,7 +405,11 @@ impl Controller {
         // Nose-up moment wanted.
         let m_pitch =
             pitch_inertia * (-wp * wp * trunk.pitch - 2.0 * g.pitch_zeta * wp * trunk.pitch_rate);
-        let mut f_fore = ((m_pitch - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
+        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
+        // The vertical forces carry the wanted moment less the push's: a horizontal force at the paws,
+        // `height` below the centre of mass, pitches the trunk too (forward: nose up).
+        let mut f_fore =
+            ((m_pitch - height * push - f_height * x_hind) / (x_fore - x_hind)).max(0.0);
         let mut f_hind = (f_height - f_fore).max(0.0);
         let fore_stance = stance.iter().filter(|l| LEGS[**l].1 == Limb::Fore).count();
         let hind_stance = stance.len() - fore_stance;
@@ -370,7 +421,6 @@ impl Controller {
             f_fore += f_hind;
             f_hind = 0.0;
         }
-        let push = (drive * m * G).clamp(-f_height.max(0.0), f_height.max(0.0));
         // Lateral: the centre of mass held over the stance paws' centre, within the friction cone.
         let right = heading.cross(Vec3::Y);
         let contact_of = |l: usize| {
@@ -387,13 +437,26 @@ impl Controller {
             * (wl * wl * (support - trunk.com).dot(right)
                 - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right)))
         .clamp(-f_height.max(0.0), f_height.max(0.0));
+        // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
+        // paws: the dorsal side held up.
+        let wr = TAU * g.roll_hz;
+        let m_roll =
+            self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
         // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
-        // no roll moment, and no roll set-point.
+        // its share of the roll moment, less the roll its share of the lateral force puts on the trunk
+        // (at the paws, `height` below the centre of mass).
         let vertical = |leg: usize| {
             let limb = LEGS[leg].1;
+            let girdle = stance.iter().filter(|l| LEGS[**l].1 == limb).count() as f32;
+            let lateral_share = lateral * girdle / stance.len() as f32;
             let total = match limb {
                 Limb::Fore => f_fore,
                 Limb::Hind => f_hind,
+            };
+            let roll_share = if f_fore + f_hind > 0.0 {
+                m_roll * total / (f_fore + f_hind)
+            } else {
+                0.0
             };
             let other = stance
                 .iter()
@@ -407,7 +470,8 @@ impl Controller {
                     if (y - y_other).abs() < 1e-4 {
                         total / 2.0
                     } else {
-                        (total * -y_other / (y - y_other)).clamp(0.0, total)
+                        ((roll_share - height * lateral_share - total * y_other) / (y - y_other))
+                            .clamp(0.0, total)
                     }
                 }
             }
@@ -420,6 +484,15 @@ impl Controller {
                 Some(span.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))))
             },
         );
+
+        // The capture point across the heading (Hof, Gazendam & Sinke 2005).
+        let t_lip = (self.standing_height.max(0.05) / G).sqrt();
+        let xi = (trunk.com + trunk.com_vel.with_y(0.0) * t_lip).dot(right);
+        self.balance = Balance {
+            com: trunk.com.dot(right),
+            xi,
+            base,
+        };
 
         // The ground forces asked of the stance legs: (contact, force).
         let mut ground = Vec::new();
@@ -441,7 +514,7 @@ impl Controller {
                     out[seg] = Some(cmd);
                 }
             } else {
-                let target = self.swing_target(s, leg, trunk, intent, r, base);
+                let target = self.swing_target(s, leg, trunk, intent, r);
                 let set = leg_ik(body, s, leg, target);
                 for (seg, theta) in segs.iter().zip(set) {
                     out[*seg] = Some(command(*seg, g.swing_stiffness, g.swing_damping_s, theta));
@@ -479,7 +552,6 @@ impl Controller {
         trunk: Trunk,
         intent: Intent,
         r: f32,
-        base: Option<(f32, f32)>,
     ) -> Vec3 {
         let body = &*BODY;
         let g = self.gains;
@@ -494,7 +566,7 @@ impl Controller {
         let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
         let wanted = heading * intent.speed;
         let turn = g.heading * wrap(intent.heading - trunk.yaw);
-        // Stance time at the current rate: half a cycle.
+        // Stance time at the standing rate: half a cycle.
         let t_stance = PI / g.omega_min.max(0.1);
         let target = under
             + v * (t_stance / 2.0).min(0.2)
@@ -503,7 +575,7 @@ impl Controller {
         // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
         // beyond ξ across the heading.
         let side = heading.cross(Vec3::Y);
-        let xi = (trunk.com + v * t_lip).dot(side);
+        let Balance { xi, base, .. } = self.balance;
         let now = target.dot(side);
         let across = match base {
             Some((_, hi)) if xi > hi => now.max(xi),

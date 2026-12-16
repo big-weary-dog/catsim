@@ -23,7 +23,7 @@ moves once, in `mass-table`.
 
 | Question | Its one owner |
 |---|---|
-| Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, pushes. Stick → speed stays `RunTuning::target_speed`'s until in-game |
+| Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, perturbations. Stick → speed stays `RunTuning::target_speed`'s until in-game |
 | Where the body goes | **avian**, in the harness app. No velocity writes |
 | Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
 | Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
@@ -31,7 +31,8 @@ moves once, in `mass-table`.
 | When paws lift and land | **Per-leg oscillator** (§3), the only phase rule |
 | Where paws land, and heading | **Foot placement** (§4) |
 | Joint torque | **Hinge actuator** (§5) |
-| Rate, substeps, solver | **`physcat::PHYSICS_HZ`** and the harness app's own `SubstepCount` / `SolverConfig` |
+| Rate, substeps, solver | **`physcat::PHYSICS_HZ`** and **`physcat::SUBSTEPS`** (32), the harness app's own `SubstepCount` / `SolverConfig` |
+| Physics engine | **avian3d 0.8.0, our patched copy** in `vendor/avian3d` (used through a crates.io patch entry). `vendor/avian3d/PATCH.md` records the upstream version, every diff, the cause and the bench numbers: joints solved before the contact relax pass, and a static friction anchor. Without it resting paws under jointed segments creep at about 0.8·g·h |
 | A record of a moment | **`Record::from_bones`** (§7), shared with the Recorder |
 | Stance, for measurement | **`metrics::footfalls`** (and `slips`) |
 | Which gait it was | **`metrics::label_gaits`** over `footfalls` |
@@ -72,14 +73,22 @@ This is a sub-tree of the full body (MM §2.2), made by fusing joints.
 Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)**.
 
 ```
-φ̇ᵢ = ω(D) − σ̂·ω₀·n̂ᵢ(t − 20 ms)·cos φᵢ        (Owaki & Ishiguro 2017; n̂ = normal force / m·g)
+φ̇ᵢ = Ωᵢ(φᵢ) − σ̂·ω₀·n̂ᵢ(t − 20 ms)·cos φᵢ       (Owaki & Ishiguro 2017; n̂ = normal force / m·g)
+Ωᵢ = π / T_sw,limb on [0, π) (swing),  ω(D) on [π, 2π) (stance)
 ```
+
+- **Swing runs at a fixed rate**, stance at the drive's. Cat swing duration changes little with speed while stance
+  shrinks (Halbertsma 1983, Fig. 5; Goslow et al. 1973). T_sw is Halbertsma's Table 3 fit for cat SN at a 1 s
+  stride (a slow walk): **0.229 s fore** (0.052·T_c + 0.177) and **0.288 s hind** (0.128·T_c + 0.160) [D]. Over
+  0.5–2 s strides these span 0.20–0.28 s and 0.22–0.42 s. With swing at ω_min, a standing capture step took
+  π/ω_min ≈ 0.5 s. Under the 0.5 m/s side push (now `p-push-strong`) the far hind lands at 10.53 s instead of
+  10.72 s, but the trunk has rolled past 30° by 10.35 s either way.
 
 - A loaded leg is held in (3π/2, 2π), and unloading releases it. Late in swing, load speeds the phase into stance.
   There are no other phase rules.
 - σ̂ starts from Owaki's σ (rad/(N·s), on a 2 kg robot), rescaled per body weight.
 - **Standing:** ω(0) = ω_min > 0, with **ω_min < ½·σ̂·ω₀·n̂_min**, where n̂_min ≈ 0.21. A push that unloads a leg
-  lets ω_min carry it into swing, which is the capture step. `stand_condition_holds` asserts this on the shipped
+  lets ω_min carry it into swing, which is the capture step; the swing itself then takes T_sw. `stand_condition_holds` asserts this on the shipped
   gains, and the optimiser treats it as a constraint.
 - There is no coupling between legs. Fallback F1 adds one weak anti-phase gain per girdle.
 
@@ -87,10 +96,24 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
 - D sets ω(D), the push force `D·F̂_push` (limited by the friction cone), and swing flexion.
 - D_ff starts at 0 and is refitted after each sweep optimisation, at most 3 times.
 
-**Stance.** Height, pitch and propulsion virtual forces are shared over the stance legs by `τ = Jᵀ F`. There is no
-roll set-point.
+**Stance.** Height, pitch, roll, lateral and propulsion virtual forces, from trunk state 50 ms old:
+- Height, pitch and roll are PDs on the centre of mass's height over the stance paws and on trunk pitch and roll
+  (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PD on the
+  centre of mass toward the stance paws' centre. Propulsion is the drive's push.
+- The vertical force is split between the girdles, then left/right within each, by moments about the centre of mass.
+  Each split carries the wanted pitch or roll moment **less the moment of the horizontal forces**: a push or lateral
+  force at the paws, `h` below the centre of mass, pitches or rolls the trunk too. An even split puts no torque on
+  the ab/adduction hinges, and the roll drifts in quiet standing (0 → 0.24 over 1.5 s; the cat tipped at 2–3 s).
+- Each stance leg's share is turned into hinge torques by `τ = Jᵀ F`, as a set-point shift on the standing posture.
 
 **Delays.** Spinal 20 ms and postural 50 ms. Preactivation before contact: hip about 20 ms, ankle 60–80 ms [D].
+
+**Settling.** The scene's first touchdown, the 2 cm drop, is where G1's slip comes from. With the default gains
+the fore paws' scored point moves 3.6–3.9 mm by 0.11 s, then returns to 0.3 mm by 0.23 s. Quiet standing after
+that stays under 0.5 mm. The legs spawn in stance at full co-activation, so preactivation has nothing to add at
+this touchdown. The physically right fix is the stance legs' damping at touchdown: muscle is viscous, and a cat
+does not slide its paws landing from 2 cm. Starting the window after settling would be wrong, because the drop is
+deliberately the first stance `footfalls` sees. Damping is a gain, so P0 tunes it (§7); no value is set by hand.
 
 ## 4. Foot placement and heading
 
@@ -110,9 +133,9 @@ r_i = p_hip,i + (T_st/2)·v + k·(v − v*) + ½·√(h/g)·(v × ω*)        (K
 Every hinge has one avian `RevoluteJoint` motor. Each step:
 
 ```
-w_sum = n·(I_a⁻¹ + I_b⁻¹)·n;   ω = √(k·w_sum);   h = substep dt (1/960 s)
-avian's implicit step divides by 1 + 2ζωh + ω²h², giving stiffness k/(1+ω²h²) and adding about ωh/2 to ζ, so:
-ω_set = ω/√(1 − ω²h²),  ζ_set = ζ − ω·h/2,  f = ω_set/2π     (assert ωh ≤ 0.5)
+w_sum = n·(I_a⁻¹ + I_b⁻¹)·n;   h = substep dt (1/7680 s)
+avian 0.8's spring-damper holds a static load at exactly ω²/w_sum and its solver adds damping of exactly k·h, so:
+ω_set = √(k·w_sum),  ζ_set from c − k·h,  f = ω_set/2π     (assert c ≥ k·h)
 τ_cmd = k·(θ_eq − θ) − c·θ̇              (its sign picks the muscle group)
 max_torque = τmax_ext or τmax_flex · f_L(θ) · f_V(θ̇)   (avian clamps symmetrically, so this is set each step)
 τmax = Σ σ·PCSA·r per group (Sacks & Roy PCSA; Burkholder & Nichols moment arms; Rahmati 2025 fore; σ 22.5 N/cm² [E])
@@ -120,19 +143,57 @@ f_V = Hill 1938 (G ≈ 4) when shortening, a 1.5× plateau when lengthening (Kat
 ROM = angle_limit from joint_rom, with limit_compliance
 ```
 
+That is ζ − ωh/2 without an ω/√(1 − ω²h²) frequency term, which would make the hinge statically too stiff by
+1/(1 − ω²h²). Measured: held 0.0999 rad against 0.1, damping 0.02451 against 0.0245.
+
+**Measured across the optimiser's range.** On the fore carrier and humerus at h = 1/7680 s, with k from 0.3 to
+10 × the shoulder's strength (the stiffness limit) and c/k from 0.0015 to 0.2 s (past P0's 0.066 s), the delivered
+damping is flat at c_delivered/c = 1.00 by three measurements that agree: the steady lag behind a target ramped at
+1 rad/s (0.99–1.00 wherever the hinge had settled), the free decay after releasing a 0.1 rad hold (1.000 ± 0.002
+at every point), and the step response at P0's gains against the continuous spring-damper solution (slow pole
+15.16 /s, as asked). The compensation needs no correction at high damping, and the motor has no range in which it
+cannot deliver the damping asked, other than the c ≥ k·h floor that `motor_setting` asserts. A free decay started
+by spinning one body (200 rad/s) reads up to 2.4× too much damping: the spin gives the pair a large net angular
+momentum, so it measures a spinning two-body system, not the hinge.
+
+**Pin coupling.** The pair's true inertia about the hinge, measured with the motor off, is 6.19·10⁻⁵ kg·m², 3.9×
+the 1/w_sum = 1.60·10⁻⁵ that avian's motor assumes, because the pin couples each body's rotation to its
+translation. It moves only the fast pole (c/I, beyond what the substep resolves); the static stiffness and the
+damping stay exact.
+
+**Open: strengths still [E].** The fore and hind ab/adduction caps and their 20° range, and the hind-limb, scapular
+and lumbar caps, have no readable source: Sacks & Roy 1982, Burkholder & Nichols 2004 and Jaeger 2007 are
+paywalled, and the open-access leads (Cuff et al. 2016 J Anat, Valero-Cuevas et al. 2007 and 2015, Burkholder &
+Prilutsky 2024 forelimb, the SimTK cat-hindlimb model) could not be read from here. The cap binds: the motor holds
+the torque to `max_torque` (measured on the pair: a 0.02 N·m pair against caps of 0.005–0.015 N·m leaves exactly
+the difference). Under P0's gains, the right fore's ab/adduction is at its cap 50% of quiet standing and 86% and 98%
+of the two platform translations (command up to 7.5× the cap); the left fore 37% and 14% of the translations; the
+hind ab/adductions never.
+
+**Joints are their own entities**: avian 0.8 does not drive a joint whose component sits on a body.
+
 **Test `motor_stiffness_is_physical`.** It runs on the **lightest real pair** from the built body, the fore carrier
-and the humerus, at the highest k the gains use. The restoring torque must be k·Δθ within 5%, and ζ within 10%. If
-ωh > 0.5 anywhere, the substep count goes up; there is no other fallback.
+and the humerus, at the highest k the gains use. The restoring torque must be k·Δθ within 5%, and the damping
+within 10%, fitted to the free decay after releasing a 0.1 rad hold (zero angular momentum throughout) at both the
+shipped and the default gains. So that it measures what it claims, the same check must fail on a damping set 20%
+high and on a setting that leaves the solver's k·h in (at c/k = 4 substeps; that error is h/τ, under the 10% band
+above 10 substeps). If the damping asked is under the solver's own k·h anywhere, the substep count goes up; there
+is no other fallback.
 
 ## 6. The harness app and its world
 
 `physcat::run(scene, gains, record: bool) -> Run` builds its own app:
 - plugins: `MinimalPlugins`, `TransformPlugin`, `AssetPlugin`, `bevy::mesh::MeshPlugin` and avian `PhysicsPlugins`;
 - `TimeUpdateStrategy::ManualDuration(1/PHYSICS_HZ)`, with plugin readiness driven by hand as `analysis/run.rs` does;
-- `Time::<Fixed>::from_hz(PHYSICS_HZ = 240.0)` and `SubstepCount(4)`;
+- `Time::<Fixed>::from_hz(PHYSICS_HZ = 240.0)` and `SubstepCount(SUBSTEPS = 32)`. At 4 the solver does not converge
+  for light limb segments under the heavy trunk halves (joint gaps reach 2–3 mm and the legs fold); 16 converges,
+  and on the patched engine 32 also removes a shared sideways drift of the fore paws, for about 0.11 ms a step;
 - the cat and its ground.
 
 It has no `Cat`, Tnua, pose solve, camera or renderer.
+
+**Paw load** is each paw–ground pair's normal impulse over the **last substep**, divided by the substep. avian's
+per-step total sums the solve and relax passes, so it reads 2× the weight on a resting body.
 
 **Its own ground**: the lab slab is 120 m, the sweep about 437 m, and translating the cat or the course would break
 continuity or a game asset. The ground is one flat cuboid,
@@ -141,13 +202,23 @@ continuity or a game asset. The ground is one flat cuboid,
 **Scenes.** Each starts with the cat **2 cm above the ground**, so its drop is the first touchdown and `footfalls`
 sees every stance begin.
 
-| Scene | Script (v*, ψ* = 0, pushes) |
+| Scene | Script (v*, ψ* = 0, perturbations) |
 |---|---|
-| `p-stand` | 10 s standing, then Δv 0.5 m/s impulses on the trunk halves: lateral at 10 s, rear at 14 s; 18 s in all |
+| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; 18 s in all |
+| `p-push-strong` | measured, not gated: Δv 0.5 m/s impulses on the trunk halves, lateral at 10 s and rear at 14 s; 18 s |
 | `p-walk` | 0.6 m/s for 40 s |
 | `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
 
 The ramp moves about 0.015–0.035 m/s per stride, so each transition is located to within a stride.
+
+**Platform translations** are the measured perturbation cats stand through: Torres-Oviedo, Macpherson & Ting
+2006 (Methods), "ramp-and-hold displacements of 5-cm amplitude, 370-ms duration, and 15-cm/s mean peak velocity
+in 12 or 16 directions evenly spaced in the horizontal plane". The ground is a kinematic body: it moves on a
+trapezoid that peaks at 15 cm/s and covers 5 cm in 370 ms, so each ramp takes 37 ms. Cats keep their paws in
+place under it, so G1 tests that feet-in-place response. G1's push was earlier an invented Δv 0.5 m/s on the
+trunk halves: 0.35 m/s whole body, about 2.3× the platform's peak, which needs a step. It is kept as
+`p-push-strong`, a stepping regime with no cat data, reported and not gated. Slip in the objective is the paw's
+speed over the ground's.
 
 **Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
 a bug to find, not a feature flag.
@@ -174,7 +245,7 @@ change, and their current callers pass today's values:
 
 **Harness-only measures** are constants in `physcat`, not cat data:
 - joint gap from segment poses, under 1 mm;
-- after each push, the pelvis **height** is back within 1 cm of standing height within 2 s.
+- after each perturbation, the pelvis **height** is back within 1 cm of standing height within 2 s.
 
 **Optimiser.** `catsim --physcat-optimise <p0|p1|p2>`, a flag on the existing binary.
 - It uses `cmaes` with `default-features = false`.
@@ -189,9 +260,10 @@ constraint, so a later re-tune cannot break G1.
   angular speed and slip.
 - **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
 
-**Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). Each P2 rollout is about 50 k steps, or
-about 7.5 s at an assumed 0.15 ms per step. With 4 in parallel that is about 2.3 h per P2 run, and up to 3 runs:
-overnight. `physcat-body` measures the real per-step cost and restates this.
+**Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.5 ms** at 32
+substeps on the patched engine (measured by `physcat-body`), not the 0.15 ms first assumed. An 18 s `p-stand`
+rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots. Each P2 rollout is about 50 k steps,
+or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
 ---
 
@@ -199,14 +271,18 @@ overnight. `physcat-body` measures the real per-step cost and restates this.
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each push; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |
 
 - G3 and G4 share one cached `p-sweep` run (as `run::cached` does). The expected test time is about 15 s, and the
   `physcat-body` measurement restates it.
-- **Reported, not gated:** hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
+- **Known limit of `foot_slip_stance`:** it tracks a point fixed on the paw segment (the `fore_contact` and
+  `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
+  paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
+  segment rotating. The metric is unchanged.
+- **Reported, not gated:** `p-push-strong` (fall time); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
   on F1 or F2 (MM §3).

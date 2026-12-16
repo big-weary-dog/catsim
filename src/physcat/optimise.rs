@@ -25,7 +25,7 @@ fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     }
 }
 
-fn to_array(g: &Gains) -> [f32; 18] {
+fn to_array(g: &Gains) -> [f32; 20] {
     [
         g.sigma,
         g.omega_min,
@@ -40,6 +40,8 @@ fn to_array(g: &Gains) -> [f32; 18] {
         g.height_zeta,
         g.pitch_hz,
         g.pitch_zeta,
+        g.roll_hz,
+        g.roll_zeta,
         g.lateral_hz,
         g.lateral_zeta,
         g.capture,
@@ -48,7 +50,7 @@ fn to_array(g: &Gains) -> [f32; 18] {
     ]
 }
 
-fn from_array(a: [f32; 18]) -> Gains {
+fn from_array(a: [f32; 20]) -> Gains {
     Gains {
         sigma: a[0],
         omega_min: a[1],
@@ -63,11 +65,13 @@ fn from_array(a: [f32; 18]) -> Gains {
         height_zeta: a[10],
         pitch_hz: a[11],
         pitch_zeta: a[12],
-        lateral_hz: a[13],
-        lateral_zeta: a[14],
-        capture: a[15],
-        heading: a[16],
-        clearance_m: a[17],
+        roll_hz: a[13],
+        roll_zeta: a[14],
+        lateral_hz: a[15],
+        lateral_zeta: a[16],
+        capture: a[17],
+        heading: a[18],
+        clearance_m: a[19],
     }
 }
 
@@ -113,7 +117,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let start = gains();
     // Quiet the panic hook: infeasible candidates are expected.
     std::panic::set_hook(Box::new(|_| {}));
-    let mut cmaes = CMAESOptions::new(vec![0.0; 18], STEP)
+    let mut cmaes = CMAESOptions::new(vec![0.0; 20], STEP)
         .population_size(POPULATION)
         .max_generations(generations)
         .seed(1)
@@ -156,6 +160,6 @@ mod tests {
     fn gains_round_trip() {
         let g = Gains::default();
         assert_eq!(from_array(to_array(&g)), g);
-        assert_eq!(decode(&g, &DVector::from_element(18, 0.0)), g);
+        assert_eq!(decode(&g, &DVector::from_element(20, 0.0)), g);
     }
 }
