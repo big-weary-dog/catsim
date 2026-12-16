@@ -45,20 +45,6 @@ pub struct Clip<'a> {
 }
 
 impl Clip<'_> {
-    /// The direction the cat faces over the clip: its root's mean horizontal heading.
-    fn forward(&self) -> Vec3 {
-        let sum: Vec3 = self
-            .records
-            .iter()
-            .map(|r| {
-                (r.root.rotation * Vec3::NEG_Z)
-                    .with_y(0.0)
-                    .normalize_or_zero()
-            })
-            .sum();
-        sum.try_normalize().unwrap_or(Vec3::NEG_Z)
-    }
-
     fn span(&self) -> (f64, f64) {
         match (self.records.first(), self.records.last()) {
             (Some(a), Some(b)) => (f64::from(a.t), f64::from(b.t).max(f64::from(a.t) + 1e-3)),
@@ -105,13 +91,22 @@ pub fn frame(
     })
 }
 
+/// The direction the cat faces at `r`: its root's horizontal heading. Each frame takes its own, so a clip
+/// that turns or falls is still drawn from the cat's right.
+fn forward(r: &Record) -> Vec3 {
+    (r.root.rotation * Vec3::NEG_Z)
+        .with_y(0.0)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z)
+}
+
 /// The skeleton seen from the cat's right, each bone a line to its parent; far legs pale, paws in stance
 /// filled.
 fn stick_figure(area: &Area, clip: &Clip, ff: &Footfalls, i: usize) -> Result<(), String> {
     let (w, h) = area.dim_in_pixel();
     let scale = w as f32 / (BEHIND_M + AHEAD_M);
     let r = clip.records[i];
-    let forward = clip.forward();
+    let forward = forward(r);
     let centre = r.root.at;
     let px = |x: f32, y: f32| -> (i32, i32) {
         (

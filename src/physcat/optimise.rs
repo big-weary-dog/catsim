@@ -21,7 +21,8 @@ const STEP: f64 = 0.4;
 fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     match name {
         "p0" => Ok(vec!["p-stand"]),
-        other => Err(format!("no physcat objective `{other}` (have: p0)")),
+        "p1" => Ok(vec!["p-stand", "p-walk"]),
+        other => Err(format!("no physcat objective `{other}` (have: p0, p1)")),
     }
 }
 
@@ -104,7 +105,7 @@ impl ParallelObjectiveFunction for Objective {
 pub fn main(args: &[String]) -> Result<(), String> {
     let name = args
         .first()
-        .ok_or("usage: catsim --physcat-optimise <p0> [--generations <n>]")?;
+        .ok_or("usage: catsim --physcat-optimise <p0|p1> [--generations <n>]")?;
     let scenes = objective(name)?;
     let generations = match args.get(1).map(String::as_str) {
         Some("--generations") => args

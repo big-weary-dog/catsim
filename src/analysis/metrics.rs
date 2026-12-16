@@ -28,7 +28,7 @@ use serde::Serialize;
 
 use crate::cat::bone_def;
 use crate::reference::{CatReference, JointCurve, Rom};
-use crate::telemetry::joints::{LEGS, Side, Skeleton, bone_of};
+use crate::telemetry::joints::{LEGS, Limb, Side, Skeleton, bone_of};
 use crate::telemetry::record::{Record, RecordKind, Telemetry};
 use crate::telemetry::scenes::lab_scenes;
 
@@ -89,6 +89,11 @@ const SMOOTH_S: f32 = 0.25;
 const SETTLED_MPS: f32 = 0.05;
 /// A trunk half is upright when its dorsal axis is within this of vertical, deg.
 pub const UPRIGHT_DEG: f32 = 30.0;
+/// A stride gets a gait label only on a body upright and supported (`supported`): its hip joints over the
+/// ground within this band, as shares of the reference standing hip height (`stance_hip_height`, its min
+/// and max). The low end is the crouched walk's least hip height over standing (Trank 1996,
+/// `crouch_hip_height_ratio`), so a prowl is still on its legs; the high end allows a gallop's flight [E].
+pub const SUPPORTED_HIP_RATIO: (f64, f64) = (0.5, 1.25);
 /// How long after fore touchdown the fore cushioning is looked for, s.
 const BUFFER_WINDOW_S: f32 = 0.3;
 
@@ -716,11 +721,44 @@ pub struct Labelled {
     pub gait: Option<Gait>,
 }
 
+/// A body standing on its legs: both trunk halves upright (`upright`), the hip joints over the ground
+/// within `SUPPORTED_HIP_RATIO` of the reference standing hip height, and every paw below its girdle's
+/// joint (shoulder or hip).
+pub fn supported(r: &Record) -> bool {
+    let map = skeleton_map(r);
+    let sk = Skeleton(&map);
+    if ![true, false]
+        .iter()
+        .all(|front| upright(&sk, *front) == Some(true))
+    {
+        return false;
+    }
+    let (Some(hip), Some(shoulder), Some(ground)) = (
+        both_sides(&sk, "hip"),
+        both_sides(&sk, "shoulder"),
+        ground_y(r),
+    ) else {
+        return false;
+    };
+    let standing = CatReference::get().check("stance_hip_height");
+    let (lo, hi) = SUPPORTED_HIP_RATIO;
+    let height = f64::from(hip.y - ground);
+    let paws_below = LEGS.iter().all(|(name, limb, _)| {
+        let girdle = match limb {
+            Limb::Fore => shoulder.y,
+            Limb::Hind => hip.y,
+        };
+        r.paws.get(*name).is_some_and(|p| p.contact.y < girdle)
+    });
+    (lo * standing.min..=hi * standing.max).contains(&height) && paws_below
+}
+
 /// Labels each stride of `records` (from `footfalls`) by Hildebrand's footfall patterns: each paw's
 /// touchdown phase in the stride (LH = 0) against the reference's `gaits.*.footfall_phase` for walk,
 /// trot, pace, half-bound and the rotary and transverse gallops, as recorded and mirrored left for right;
 /// the nearest pattern, by summed phase distance, names the stride. The phases alone separate these
-/// gaits; duty factor does not change the label.
+/// gaits; duty factor does not change the label. A stride whose body is not `supported` on every record
+/// from its first touchdown to its last (a fallen cat's paws still touch down) has no gait.
 pub fn label_gaits(records: &[&Record]) -> Vec<Labelled> {
     let g = &CatReference::get().gaits;
     let patterns = [
@@ -736,16 +774,24 @@ pub fn label_gaits(records: &[&Record]) -> Vec<Labelled> {
     ff.strides
         .iter()
         .map(|s| {
-            let phases: Option<Vec<f64>> = ff
+            let touches: Option<Vec<Stance>> = ff
                 .stances
                 .iter()
                 .map(|stances| {
-                    let touch = stances
+                    stances
                         .iter()
-                        .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)?;
-                    Some(f64::from((touch.t_on - s.t0) / (s.t1 - s.t0)))
+                        .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)
+                        .copied()
                 })
                 .collect();
+            // Its touchdowns run from its own LH one to the next stride's.
+            let upright = records[s.i0..=s.i1].iter().all(|r| supported(r));
+            let phases = touches.filter(|_| upright).map(|touches| {
+                touches
+                    .iter()
+                    .map(|st| f64::from((st.t_on - s.t0) / (s.t1 - s.t0)))
+                    .collect::<Vec<f64>>()
+            });
             let gait = phases.map(|p| {
                 let [lf, rf, _, rh] = [p[0], p[1], p[2], p[3]];
                 // Left for right: RH becomes the stride's start.
@@ -1109,6 +1155,12 @@ fn landing(frames: &[&Record]) -> (f64, f64) {
     )
 }
 
+/// Whether the front or rear half of the trunk is upright: its dorsal axis (`trunk_up`) within
+/// `UPRIGHT_DEG` of vertical. `None` without its girdle bone.
+pub fn upright(sk: &Skeleton, front: bool) -> Option<bool> {
+    trunk_up(sk, front).map(|up| up.y >= UPRIGHT_DEG.to_radians().cos())
+}
+
 /// The dorsal axis of the front (chest) or rear (pelvis) half of the trunk: the girdle bone's world
 /// rotation away from its rest orientation under the root, applied to up.
 pub fn trunk_up(sk: &Skeleton, front: bool) -> Option<Vec3> {
@@ -1129,8 +1181,7 @@ fn righting(frames: &[&Record]) -> (f64, f64) {
     let upright = |front: bool| {
         frames.iter().find_map(|r| {
             let map = skeleton_map(r);
-            let up = trunk_up(&Skeleton(&map), front)?;
-            (up.y >= UPRIGHT_DEG.to_radians().cos()).then_some(f64::from(r.t))
+            upright(&Skeleton(&map), front)?.then_some(f64::from(r.t))
         })
     };
     let start = frames.first().map_or(0.0, |r| f64::from(r.t));
@@ -1570,6 +1621,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::cat::skeleton::rest_root_space;
     use crate::telemetry::record::{
         BodyRecord, CameraRecord, HeadRecord, PawRecord, Pose, Recorder, record_step,
     };
@@ -1627,11 +1679,13 @@ mod tests {
     fn stepping(phase: [f32; 4], duty: f32, slide: f32, speed: f32, from: f32) -> Vec<Record> {
         let (period, seconds) = (0.75, 6.0);
         let stride = speed * period;
+        let rest = rest_root_space();
         (0..(seconds * HZ) as usize)
             .map(|i| {
                 let t = from + i as f32 / HZ;
                 let mut r = record(t, "Walk");
                 r.root.at = Vec3::new(speed * t, 0.0, 0.0);
+                r.bones = skeleton(&rest, r.root.at, Quat::IDENTITY);
                 r.input.move_dir = Vec2::X;
                 r.body = Some(BodyRecord {
                     velocity: Vec3::X * speed,
@@ -1663,6 +1717,23 @@ mod tests {
                     );
                 }
                 r
+            })
+            .collect()
+    }
+
+    /// The rest skeleton (`rest`, from `rest_root_space`) turned by `turn` about `at`, its root there.
+    fn skeleton(
+        rest: &std::collections::HashMap<&'static str, Transform>,
+        at: Vec3,
+        turn: Quat,
+    ) -> BTreeMap<String, Pose> {
+        rest.iter()
+            .map(|(name, t)| {
+                let pose = Pose {
+                    at: at + turn * t.translation,
+                    rotation: turn * t.rotation,
+                };
+                ((*name).to_string(), pose)
             })
             .collect()
     }
@@ -1703,6 +1774,32 @@ mod tests {
                 "{want:?}: {labels:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_fallen_body_has_no_gait() {
+        // On its side (rolled a quarter turn about its long axis), the trunk at ground level, while the
+        // paws keep touching down in each gait's pattern.
+        let rest = rest_root_space();
+        let side = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        for (phase, duty) in [
+            (LATERAL_SEQUENCE, 0.65),
+            (TROT, 0.45),
+            (PACE, 0.6),
+            (HALF_BOUND, 0.3),
+            (GALLOP_RIGHT_LEAD, 0.3),
+        ] {
+            let mut records = walk(phase, duty, 0.0);
+            for r in &mut records {
+                r.bones = skeleton(&rest, r.root.at + Vec3::Y * 0.05, side);
+            }
+            let labels = labels_of(&records);
+            assert!(labels.len() >= 6, "{labels:?}");
+            assert!(labels.iter().all(Option::is_none), "{labels:?}");
+            assert!(!records.iter().any(supported));
+        }
+        // Upright, the same footfalls are supported (`strides_are_labelled_by_their_footfall_pattern`).
+        assert!(walk(LATERAL_SEQUENCE, 0.65, 0.0).iter().all(supported));
     }
 
     #[test]
