@@ -279,20 +279,21 @@ fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity;
             CollisionLayers::new(Layer::Ground, Layer::Cat),
         ))
         .id();
-    // The paws' lowest points at rest, relative to the ground: stand them on it, then lift.
-    let lowest = body
-        .segments
+    // The cat in its standing posture, its paws' lowest points on the ground, then lifted.
+    let pose = body.pose(&body.standing_angles());
+    let bottoms: Vec<f32> = body
+        .standing_paws()
         .iter()
-        .filter_map(|s| s.paw.map(|(c, r)| c.y - r))
-        .fold(f32::INFINITY, f32::min);
-    let mean_lowest = {
-        let paws: Vec<f32> = body
-            .segments
-            .iter()
-            .filter_map(|s| s.paw.map(|(c, r)| c.y - r))
-            .collect();
-        paws.iter().sum::<f32>() / paws.len() as f32
-    };
+        .zip(&body.legs)
+        .map(|(c, segs)| {
+            c.y - body.segments[*segs.last().expect("a leg")]
+                .paw
+                .expect("paw")
+                .1
+        })
+        .collect();
+    let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
+    let mean_lowest = bottoms.iter().sum::<f32>() / bottoms.len() as f32;
     let lift = Vec3::Y * (DROP_M - lowest);
     let standing_height = body.com().y - mean_lowest;
 
@@ -300,13 +301,13 @@ fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity;
     let mut bodies = Vec::new();
     let mut paws = [Entity::PLACEHOLDER; 4];
     let mut joints = vec![None; body.segments.len()];
-    for seg in &body.segments {
+    for (seg, (at, rot)) in body.segments.iter().zip(&pose) {
         let inertia = AngularInertia::from_mat3_unchecked(seg.inertia);
         let e = world
             .spawn((
                 RigidBody::Dynamic,
-                Position(seg.origin + lift),
-                Rotation::default(),
+                Position(*at + lift),
+                Rotation(*rot),
                 Mass(seg.mass),
                 inertia,
                 CenterOfMass(seg.com - seg.origin),
@@ -314,7 +315,7 @@ fn spawn(world: &mut World) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity;
                 NoAutoAngularInertia,
                 NoAutoCenterOfMass,
                 SleepingDisabled,
-                Transform::from_translation(seg.origin + lift),
+                Transform::from_translation(*at + lift).with_rotation(*rot),
             ))
             .id();
         bodies.push(e);

@@ -102,6 +102,72 @@ impl Body {
         self.segments.iter().map(|s| s.com * s.mass).sum::<Vec3>() / self.total_mass
     }
 
+    /// Each hinge's angle in the standing posture, by segment: zero but for ab/adduction, which turns the
+    /// whole limb at its girdle (its own geometry unchanged, dossier §1.4) to the reference stance track
+    /// width (`paw_track_width_stance_m`, Deliagina 2006).
+    pub fn standing_angles(&self) -> Vec<f32> {
+        let reference = CatReference::get();
+        let mut angles = vec![0.0; self.segments.len()];
+        for (leg, segs) in self.legs.iter().enumerate() {
+            let (_, limb, side) = LEGS[leg];
+            let track = reference.value(match limb {
+                Limb::Fore => "body.paw_track_width_stance_m.fore",
+                Limb::Hind => "body.paw_track_width_stance_m.hind",
+            }) as f32;
+            let out = match side {
+                Side::Left => -1.0,
+                Side::Right => 1.0,
+            };
+            let paw_seg = *segs.last().expect("a leg");
+            let (paw, _) = self.segments[paw_seg].paw.expect("paw");
+            let carrier = *segs
+                .iter()
+                .find(|i| {
+                    matches!(
+                        self.segments[**i].hinge.map(|h| h.group),
+                        Some(Group::ForeAbduction | Group::HindAbduction)
+                    )
+                })
+                .expect("an ab/adduction hinge");
+            let hinge = self.segments[carrier].hinge.expect("hinge");
+            // The paw swung about the hinge's (±Z) axis until it is half the track out from the midline.
+            let d = paw - self.segments[carrier].origin;
+            let reach = d.xy().length();
+            let want =
+                ((out * track / 2.0 - self.segments[carrier].origin.x) / reach).clamp(-1.0, 1.0);
+            let beta = want.asin() - d.x.atan2(-d.y);
+            angles[carrier] = beta * hinge.axis.z;
+        }
+        angles
+    }
+
+    /// Each segment's origin and rotation with its hinges at `angles` (by segment), the root at rest.
+    pub fn pose(&self, angles: &[f32]) -> Vec<(Vec3, Quat)> {
+        let mut out: Vec<(Vec3, Quat)> = Vec::with_capacity(self.segments.len());
+        for (i, seg) in self.segments.iter().enumerate() {
+            out.push(match (seg.parent, seg.hinge) {
+                (Some(p), hinge) => {
+                    let (pp, pr) = out[p];
+                    let turn =
+                        hinge.map_or(Quat::IDENTITY, |h| Quat::from_axis_angle(h.axis, angles[i]));
+                    (pp + pr * (seg.origin - self.segments[p].origin), pr * turn)
+                }
+                (None, _) => (seg.origin, Quat::IDENTITY),
+            });
+        }
+        out
+    }
+
+    /// Each leg's paw centre in the standing posture.
+    pub fn standing_paws(&self) -> [Vec3; 4] {
+        let pose = self.pose(&self.standing_angles());
+        std::array::from_fn(|leg| {
+            let i = *self.legs[leg].last().expect("a leg");
+            let (c, _) = self.segments[i].paw.expect("paw");
+            pose[i].0 + pose[i].1 * (c - self.segments[i].origin)
+        })
+    }
+
     /// Each leg's share of body weight standing still at rest, from the centre of mass between the hips
     /// and shoulders (each girdle's share split evenly between its legs).
     pub fn standing_loads(&self) -> [f32; 4] {

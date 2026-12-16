@@ -162,6 +162,9 @@ pub struct Controller {
     drive_integral: f32,
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
+    /// `Body::standing_angles` and `Body::standing_paws`, kept.
+    standing_angles: Vec<f32>,
+    standing_paws: [Vec3; 4],
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -245,6 +248,8 @@ impl Controller {
             trunks: VecDeque::new(),
             drive_integral: 0.0,
             standing_height,
+            standing_angles: BODY.standing_angles(),
+            standing_paws: BODY.standing_paws(),
         }
     }
 
@@ -408,6 +413,14 @@ impl Controller {
             }
         };
 
+        // The stance paws' span across the heading: the base of support.
+        let base = stance.iter().map(|l| contact_of(*l).dot(right)).fold(
+            None,
+            |span: Option<(f32, f32)>, y| {
+                Some(span.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))))
+            },
+        );
+
         // The ground forces asked of the stance legs: (contact, force).
         let mut ground = Vec::new();
         for leg in 0..4 {
@@ -424,11 +437,11 @@ impl Controller {
                     let a = s[parent].rot * h.axis;
                     let tau = a.cross(contact - s[seg].pos).dot(-force);
                     let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                    cmd.theta_eq = tau / cmd.k;
+                    cmd.theta_eq = self.standing_angles[seg] + tau / cmd.k;
                     out[seg] = Some(cmd);
                 }
             } else {
-                let target = self.swing_target(body, s, leg, trunk, intent, r);
+                let target = self.swing_target(s, leg, trunk, intent, r, base);
                 let set = leg_ik(body, s, leg, target);
                 for (seg, theta) in segs.iter().zip(set) {
                     out[*seg] = Some(command(*seg, g.swing_stiffness, g.swing_damping_s, theta));
@@ -461,21 +474,18 @@ impl Controller {
     /// §4) on a sine arc.
     fn swing_target(
         &self,
-        body: &Body,
         s: &[SegmentState],
         leg: usize,
         trunk: Trunk,
         intent: Intent,
         r: f32,
+        base: Option<(f32, f32)>,
     ) -> Vec3 {
+        let body = &*BODY;
         let g = self.gains;
         let girdle = girdle_point(body, leg);
-        // The paw's rest place under its girdle, turned with the trunk's yaw.
-        let (rest_paw, _) = {
-            let i = *body.legs[leg].last().expect("a leg");
-            body.segments[i].paw.expect("paw")
-        };
-        let rest_offset = rest_paw - body.segments[girdle].origin;
+        // The paw's standing place under its girdle, turned with the trunk's yaw.
+        let rest_offset = self.standing_paws[leg] - body.segments[girdle].origin;
         let yaw = Quat::from_rotation_y(trunk.yaw);
         let under = s[girdle].pos + yaw * Vec3::new(rest_offset.x, 0.0, rest_offset.z);
         let h = self.standing_height.max(0.05);
@@ -490,7 +500,17 @@ impl Controller {
             + v * (t_stance / 2.0).min(0.2)
             + (v - wanted) * t_lip * g.capture
             + 0.5 * t_lip * v.cross(Vec3::Y * turn);
-        let target = target.with_y(r - TOUCHDOWN_SINK_M);
+        // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
+        // beyond ξ across the heading.
+        let side = heading.cross(Vec3::Y);
+        let xi = (trunk.com + v * t_lip).dot(side);
+        let now = target.dot(side);
+        let across = match base {
+            Some((_, hi)) if xi > hi => now.max(xi),
+            Some((lo, _)) if xi < lo => now.min(xi),
+            _ => now,
+        };
+        let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
         let s01 = (self.phase[leg] / PI).clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
         let mut at = self.lift[leg].lerp(target, ease);
