@@ -52,12 +52,12 @@ This is a sub-tree of the full body (MM §2.2), made by fusing joints.
 
 - **Masses.** Each body's mass is its `MASSES` fraction × 4.0 kg, with fused parts summed. Inertia comes from the new
   `radius_of_gyration` column.
-  - Rear half: 25.8% + 2% = **1.11 kg**. Front half: 33% + 3% + 7% = **1.72 kg**.
+  - Rear half: 24.0% + 2% = **1.04 kg**. Front half: 30.8% + 4.9% + 7.9% = **1.74 kg**.
   - A carrier takes 25% [E] of its bone.
-  - `mass-table` sources the scapula/humerus split of the one "upper arm with scapula" row, or marks a split by
-    length [E].
-- **Worst mass ratio.** The fore carrier is about 20–30 g against the 1.72 kg front half, roughly 1:60–1:85. This is
-  the case the motor test (§5) uses.
+  - The scapula (2.15%) and humerus (2.75%) split Hoy & Zernicke's one "arm and scapula" row by the masses Rahmati
+    et al. 2025 compute with the same regressions.
+- **Worst mass ratio.** The fore carrier is about 28 g against the 1.74 kg front half, roughly 1:63. This is the case
+  the motor test (§5) uses.
 - **Collisions.** All cat bodies are on a `Cat` layer that never collides with itself. The ground collides with the
   `Cat` layer, and so does nothing else.
 - **Paws.** A sphere (fore 1.2 cm, hind 1.0 cm) is fused to the distal segment at the toe-tip bone's rest offset,
