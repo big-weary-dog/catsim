@@ -263,6 +263,8 @@ pub struct Trace {
     pub com: Vec3,
     /// Each paw's lowest point.
     pub paws: [Vec3; 4],
+    /// Each leg's ab/adduction hinge (shoulder or hip).
+    pub girdles: [Vec3; 4],
     /// Each hinge's angle from rest, rad.
     pub angles: Vec<f32>,
     /// (τ commanded, cap), N·m.
@@ -613,6 +615,19 @@ fn control(
             paws: std::array::from_fn(|leg| {
                 let (c, r) = control::paw_centre(body, &segments, leg);
                 c - Vec3::Y * r
+            }),
+            girdles: std::array::from_fn(|leg| {
+                let carrier = body.legs[leg]
+                    .iter()
+                    .copied()
+                    .find(|i| {
+                        matches!(
+                            body.segments[*i].hinge.map(|h| h.group),
+                            Some(muscle::Group::ForeAbduction | muscle::Group::HindAbduction)
+                        )
+                    })
+                    .expect("an ab/adduction hinge");
+                segments[carrier].pos
             }),
             angles: (0..body.segments.len())
                 .map(|i| control::hinge_angle(body, &segments, i).0)

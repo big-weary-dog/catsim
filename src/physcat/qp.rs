@@ -100,7 +100,8 @@ fn rows(edge: f64) -> [DVec3; ROWS] {
 /// Solves the square system `m x = rhs` (row-major `n × n`) by Gaussian elimination with partial pivoting.
 fn solve_dense(m: &mut [f64], rhs: &mut [f64], n: usize) -> Option<()> {
     for col in 0..n {
-        let pivot = (col..n).max_by(|a, b| m[a * n + col].abs().total_cmp(&m[b * n + col].abs()))?;
+        let pivot =
+            (col..n).max_by(|a, b| m[a * n + col].abs().total_cmp(&m[b * n + col].abs()))?;
         if m[pivot * n + col].abs() < 1e-14 {
             return None;
         }
@@ -455,12 +456,18 @@ mod tests {
             let total: Vec3 = f.iter().sum();
             assert!((total - Vec3::Y * 40.0).length() < 0.05, "{total}");
             for (l, r) in [(0, 1), (2, 3)] {
-                assert!((f[l] - f[r] * Vec3::new(-1.0, 1.0, 1.0)).length() < 1e-3, "{f:?}");
+                assert!(
+                    (f[l] - f[r] * Vec3::new(-1.0, 1.0, 1.0)).length() < 1e-3,
+                    "{f:?}"
+                );
             }
             // The hind paws stand outside their girdles: least ab/ad effort pushes them in.
             assert!(f[2].x > 0.1 && f[3].x < -0.1, "{f:?}");
         }
-        assert_eq!(again.changes, 0, "a warm start at the optimum moves nothing");
+        assert_eq!(
+            again.changes, 0,
+            "a warm start at the optimum moves nothing"
+        );
     }
 
     #[test]
@@ -470,7 +477,10 @@ mod tests {
         assert!(!s.capped);
         for f in s.forces {
             let bound = f.y / std::f32::consts::SQRT_2 + 1e-4;
-            assert!(f.y >= -1e-6 && f.x.abs() <= bound && f.z.abs() <= bound, "{f}");
+            assert!(
+                f.y >= -1e-6 && f.x.abs() <= bound && f.z.abs() <= bound,
+                "{f}"
+            );
         }
         assert!(s.residual > 1.0);
     }

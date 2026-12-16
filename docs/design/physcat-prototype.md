@@ -96,15 +96,25 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
 - D sets ω(D), the push force `D·F̂_push` (limited by the friction cone), and swing flexion.
 - D_ff starts at 0 and is refitted after each sweep optimisation, at most 3 times.
 
-**Stance.** Height, pitch, roll, lateral and propulsion virtual forces, from trunk state 50 ms old:
+**Stance.** A wanted wrench on the body, from trunk state 50 ms old, shared over the paws by an effort QP
+(coupling amendment §3.2):
 - Height, pitch and roll are PDs on the centre of mass's height over the stance paws and on trunk pitch and roll
   (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PD on the
-  centre of mass toward the stance paws' centre. Propulsion is the drive's push.
-- The vertical force is split between the girdles, then left/right within each, by moments about the centre of mass.
-  Each split carries the wanted pitch or roll moment **less the moment of the horizontal forces**: a push or lateral
-  force at the paws, `h` below the centre of mass, pitches or rolls the trunk too. An even split puts no torque on
-  the ab/adduction hinges, and the roll drifts in quiet standing (0 → 0.24 over 1.5 s; the cat tipped at 2–3 s).
-- Each stance leg's share is turned into hinge torques by `τ = Jᵀ F`, as a set-point shift on the standing posture.
+  centre of mass toward the stance paws' centre. Propulsion is the drive's push. Yaw is rate damping only, on the
+  trunk's inertia about its girdles at the pitch loop's damping; heading belongs to placement (§4).
+- The QP (`physcat::qp`) asks each paw on the ground for the force that tracks the wrench (weighted 10³ over effort,
+  so it dominates) at the least Σ (τ_j / (τmax_j(dir)·cᵢ))² over the leg's hinges, on the friction pyramid. cᵢ is
+  the leg's support weight: 1 in stance, 0.05 for a swing leg still loaded over 2% BW (interim, until the spinal
+  network's f(V_E)). It replaces the girdle and left/right split, whose clamps bound on 22% of leg-steps.
+- **Solver: exact primal active set**, dense in f64, over each paw's four pyramid faces (they imply F_up ≥ 0),
+  warm-started from the last step's forces and active faces; Bland's rule after a degenerate step. A hinge's effort
+  weight takes the cap of the direction it pulls at the warm start, re-solved once if a torque changes sign. More
+  than 30 active-set changes returns the current feasible iterate and counts a `qp_cap_hits`; the wrench residual
+  is in every step's trace. The amendment's projected Gauss–Seidel was replaced: with the 10³ tracking weight the
+  effort optimum lies in the paws' internal-force null space, which no one-paw update can move along. On p-stand it
+  hit its 30-sweep cap on 591 of 4320 steps (still 170 at 300 sweeps and 20 at 3000), and its left/right split
+  followed the sweep order. The active set hits its cap on none, with at most 5 changes a step.
+- Each stance leg's force is turned into hinge torques by `τ = Jᵀ F`, as a set-point shift on the standing posture.
 
 **Delays.** Spinal 20 ms and postural 50 ms. Preactivation before contact: hip about 20 ms, ankle 60–80 ms [D].
 
@@ -166,9 +176,19 @@ and lumbar caps, have no readable source: Sacks & Roy 1982, Burkholder & Nichols
 paywalled, and the open-access leads (Cuff et al. 2016 J Anat, Valero-Cuevas et al. 2007 and 2015, Burkholder &
 Prilutsky 2024 forelimb, the SimTK cat-hindlimb model) could not be read from here. The cap binds: the motor holds
 the torque to `max_torque` (measured on the pair: a 0.02 N·m pair against caps of 0.005–0.015 N·m leaves exactly
-the difference). Under P0's gains, the right fore's ab/adduction is at its cap 50% of quiet standing and 86% and 98%
-of the two platform translations (command up to 7.5× the cap); the left fore 37% and 14% of the translations; the
-hind ab/adductions never.
+the difference).
+
+**Fore ab/adduction saturation was a solver artefact, now fixed.** Under P0's gains the right fore's ab/adduction sat
+over its cap 54% of quiet standing and the left 37%, all of it the damping term on a hinge rate avian misreported:
+the fore carrier's rate read rms 1.03 rad/s with a −0.84 rad/s bias, against a finite-difference rms of 0.02. avian
+solves a revolute joint's axis, motor, limit and pivot once per substep; the pivot's correction turns the bodies and
+leaves the axis out of line until the next substep, so every hinge rate rings at about g·h over its lever (∝ 1/substeps;
+zero without gravity; independent of the motor's stiffness, damping or warm start). The vendored avian now solves a
+joint's axis, limit and pivot `JOINT_ITERATIONS` = 3 times per substep, the motor once (`vendor/avian3d/PATCH.md`,
+change 3; two passes leave slip at the band's 3 mm edge). The fore carrier then reads rms 0.026 rad/s, and both fore
+ab/adductions spend 0.0% over the cap. `hinge_rates_follow_the_angle` gates the shoulder chain at 32 and 33 substeps.
+The body is symmetric (every left/right pair equal to 0.0000 mm and g), and +0.05 rad of abduction moves every paw
+outward (9.7 mm fore, 11.6 mm hind).
 
 **Joints are their own entities**: avian 0.8 does not drive a joint whose component sits on a body.
 
@@ -260,9 +280,10 @@ constraint, so a later re-tune cannot break G1.
   angular speed and slip.
 - **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
 
-**Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.5 ms** at 32
-substeps on the patched engine (measured by `physcat-body`), not the 0.15 ms first assumed. An 18 s `p-stand`
-rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots. Each P2 rollout is about 50 k steps,
+**Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.65 ms** at 32
+substeps on the patched engine with three hinge passes (0.5 ms with one, measured by `physcat-body`), not the 0.15 ms
+first assumed. An 18 s `p-stand` rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots;
+that outlasts `heavy`'s 900 s default deadline, so pass `heavy --timeout`. Each P2 rollout is about 50 k steps,
 or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
 ---
@@ -271,7 +292,7 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |

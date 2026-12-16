@@ -31,6 +31,16 @@ const FORE_ABAD_SHARE: f32 = 0.3;
 const ABAD_PAIR_NM: f32 = 0.05;
 /// A paw's horizontal force is scored while its vertical load is over this share of body weight (§5.1).
 const SCORED_LOAD_BW: f32 = 0.02;
+/// §5.1's horizontal force, per girdle, from the paw's measured offset outboard of its ab/ad hinge: a paw
+/// further out than this is outboard (the ground must push it in), further in is inboard (out), and between
+/// is under the joint, m.
+const UNDER_JOINT_M: f32 = 0.005;
+/// Under the joint the sideways force must be about zero: at most this share of the paw's vertical load. The
+/// minimum-effort force is about load × offset / leg height, 2.2% at the band's edge on the fore paws (5 mm,
+/// 11.4 N, 0.23 m), so 3% holds anything the band admits.
+const UNDER_JOINT_SHARE: f32 = 0.03;
+/// Left and right sideways forces of a girdle this close, as a share of the pair's mean vertical load.
+const MIRROR_SHARE: f32 = 0.03;
 /// The effort QP may hit its change cap on at most this share of steps (amendment §7, G1).
 const QP_CAP_SHARE: f32 = 0.001;
 /// How far the standing paw track may sit from the reference stance track, m: the pin (§5.2 step 5).
@@ -86,9 +96,6 @@ fn pelvis_y(r: &Record) -> f32 {
 #[test]
 fn g1_stands_and_recovers() {
     let run = stand();
-    if std::env::var("X_DIAG").is_ok() {
-        g1_stance_forces(run);
-    }
     let records = fixed(run);
     let pushes = scene("p-stand").perturbations;
     // The standing height: the pelvis over the last second before the first push.
@@ -158,8 +165,9 @@ fn g1_stands_and_recovers() {
 
 /// G1's stance clauses (coupling amendment §5.1, §7) over quiet standing: the paw track pinned to the
 /// reference, hinges within their caps, the fore ab/ad pair light and even, the effort QP inside its change
-/// cap, and the ground pushing every loaded paw towards the midline, measured from avian's contact
-/// impulses.
+/// cap, and each paw's sideways ground force (measured from avian's contact impulses) as minimum effort
+/// predicts from its offset to its shoulder or hip: in when outboard, out when inboard, about zero under the
+/// joint, mirrored left and right.
 fn g1_stance_forces(run: &Run) {
     let rows: Vec<&super::Trace> = run
         .trace
@@ -177,7 +185,7 @@ fn g1_stance_forces(run: &Run) {
             / n;
         let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
         eprintln!("{limb} track {track:.4} m (reference {want})");
-        if !((track - want).abs() <= TRACK_PIN_M) {
+        if (track - want).abs() > TRACK_PIN_M {
             failed.push(format!("{limb} paw track {track} m, reference {want} m"));
         }
     }
@@ -190,7 +198,7 @@ fn g1_stance_forces(run: &Run) {
             .filter(|t| t.hinges[i].0.abs() > t.hinges[i].1)
             .count() as f32
             / n;
-        if !(over <= OVER_CAP_SHARE) {
+        if over > OVER_CAP_SHARE {
             failed.push(format!(
                 "{} over its cap {:.1}% of quiet standing",
                 seg.name,
@@ -207,12 +215,12 @@ fn g1_stance_forces(run: &Run) {
             / n;
         let mean = rows.iter().map(|t| t.hinges[i].0).sum::<f32>() / n;
         eprintln!("{name}: mean |τ|/τmax {share:.3}, mean τ {mean:+.4} N·m (+ abducts)");
-        if !(share <= FORE_ABAD_SHARE) {
+        if share > FORE_ABAD_SHARE {
             failed.push(format!("{name} mean |τ|/τmax {share}"));
         }
         mean
     });
-    if !((abad[0] - abad[1]).abs() <= ABAD_PAIR_NM) {
+    if (abad[0] - abad[1]).abs() > ABAD_PAIR_NM {
         failed.push(format!("fore ab/ad means {abad:?} N·m"));
     }
     let capped = run.trace.iter().filter(|t| t.qp.capped).count();
@@ -222,42 +230,60 @@ fn g1_stance_forces(run: &Run) {
         "QP: capped {capped} of {} steps, most active-set changes {changes}, mean quiet residual {residual:.4}",
         run.trace.len()
     );
-    if !(capped as f32 <= QP_CAP_SHARE * run.trace.len() as f32) {
+    if capped as f32 > QP_CAP_SHARE * run.trace.len() as f32 {
         failed.push(format!(
             "the effort QP hit its change cap on {capped} of {} steps",
             run.trace.len()
         ));
     }
     let weight = BODY.total_mass * 9.81;
+    let mut sideways = [(0.0f32, 0.0f32); 4];
     for (leg, (name, ..)) in crate::telemetry::joints::LEGS.iter().enumerate() {
-        let loaded: Vec<(Vec3, f32)> = rows
+        let loaded: Vec<&&super::Trace> = rows
             .iter()
             .filter(|t| t.grf[leg].y > SCORED_LOAD_BW * weight)
-            .map(|t| {
-                // Inward: towards the midline through the centre of mass, across the heading (-z).
-                let inward = -(t.paws[leg].x - t.com.x).signum();
-                (t.grf[leg], inward)
-            })
             .collect();
         let m = loaded.len() as f32;
-        let inward = loaded.iter().map(|(f, s)| f.x * s).sum::<f32>() / m;
-        let forward = loaded.iter().map(|(f, _)| -f.z).sum::<f32>() / m;
-        let vertical = loaded.iter().map(|(f, _)| f.y).sum::<f32>() / m;
-        let asked = rows
-            .iter()
-            .filter(|t| t.grf[leg].y > SCORED_LOAD_BW * weight)
-            .map(|t| -(t.paws[leg].x - t.com.x).signum() * t.qp.forces[leg].x)
-            .sum::<f32>()
-            / m;
+        // Inward: towards the midline through the centre of mass, across the heading (-z).
+        let inward_of = |t: &super::Trace, f: Vec3| -(t.paws[leg].x - t.com.x).signum() * f.x;
+        let mean = |f: &dyn Fn(&super::Trace) -> f32| loaded.iter().map(|t| f(t)).sum::<f32>() / m;
+        let inward = mean(&|t| inward_of(t, t.grf[leg]));
+        let asked = mean(&|t| inward_of(t, t.qp.forces[leg]));
+        let forward = mean(&|t| -t.grf[leg].z);
+        let vertical = mean(&|t| t.grf[leg].y);
+        let outboard =
+            mean(&|t| (t.paws[leg].x - t.com.x).abs() - (t.girdles[leg].x - t.com.x).abs());
         eprintln!(
-            "{name}: ground force inward {inward:+.3} N, forward {forward:+.3} N, vertical {vertical:.2} N \
-             over {} loaded steps (the QP asked {asked:+.3} N inward); horizontal angle {:+.1}° from forward \
-             towards the midline",
+            "{name}: paw {:+.1} mm outboard of its joint; ground force inward {inward:+.3} N (the QP asked \
+             {asked:+.3}), forward {forward:+.3} N, vertical {vertical:.2} N over {} loaded steps; horizontal \
+             angle {:+.1}° from forward towards the midline",
+            outboard * 1e3,
             loaded.len(),
             inward.atan2(forward).to_degrees()
         );
-        if !(!loaded.is_empty() && inward > 0.0) {
-            failed.push(format!("{name}: inward ground force {inward} N"));
+        sideways[leg] = (inward, vertical);
+        let expected = if loaded.is_empty() {
+            Some("loaded")
+        } else if outboard > UNDER_JOINT_M {
+            (inward <= 0.0).then_some("pushed inward (outboard)")
+        } else if outboard < -UNDER_JOINT_M {
+            (inward >= 0.0).then_some("pushed outward (inboard)")
+        } else {
+            (inward.abs() > UNDER_JOINT_SHARE * vertical)
+                .then_some("about zero sideways (under the joint)")
+        };
+        if let Some(want) = expected {
+            failed.push(format!(
+                "{name}: inward ground force {inward} N, want {want}"
+            ));
+        }
+    }
+    for (girdle, (l, r)) in [("fore", (0, 1)), ("hind", (2, 3))] {
+        let ((in_l, v_l), (in_r, v_r)) = (sideways[l], sideways[r]);
+        if (in_l - in_r).abs() > MIRROR_SHARE * 0.5 * (v_l + v_r) {
+            failed.push(format!(
+                "{girdle} sideways ground forces not mirrored: {in_l} and {in_r} N inward"
+            ));
         }
     }
     assert!(failed.is_empty(), "G1 stance clauses: {failed:#?}");

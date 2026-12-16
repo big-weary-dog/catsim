@@ -1,6 +1,6 @@
 # catsim's patched avian3d
 
-This is avian3d **0.8.0** from crates.io (avianphysics/avian, released 2026-10-20), with two changes that
+This is avian3d **0.8.0** from crates.io (avianphysics/avian, released 2026-10-20), with four changes that
 catsim's physics cat needs. catsim uses it through `[patch.crates-io]` in its `Cargo.toml`, so
 bevy-tnua-avian3d builds against this copy as well. Everything else is the upstream crate unchanged,
 including its licences (`LICENSE-MIT`, `LICENSE-APACHE`). catsim's gate doesn't format, lint or test
@@ -65,7 +65,44 @@ A first attempt solved anchored friction in the biased solve stage instead. That
 slide (425 mm in 5 s even with zero anchor strength), so friction is still solved only in the relax pass,
 as upstream does.
 
-## Results
+## Change 3: repeat a revolute joint's position passes within a substep
+
+`RevoluteJoint` gains `position_iterations` (default 1, upstream's behaviour) and a
+`with_position_iterations` builder. Its XPBD `solve` runs align → limits → point that many times per
+substep, and the motor only on the first pass, so the motor's spring-damper stays as asked.
+
+**Symptom.** In 0.8 each substep solves the axis alignment, motor, limit and pivot once. The pivot's
+correction turns the bodies and leaves the axis out of line until the next substep, whose alignment undoes
+it. Under gravity every hinge's reported rate therefore rings at about g·h over its lever, a period-2-substep
+mode (3 840 Hz at 32 substeps) that an even substep count aliases into a constant bias. It scales as 1/substeps,
+vanishes without gravity, and doesn't change with the motor's stiffness or damping, its warm start, or putting
+the motor first. A motor's damping term reads this rate, so the cat's light fore ab/ad hinge (the shoulder's
+carrier body) spent 37–54% of quiet standing over its torque cap fighting a motion that wasn't there.
+Repeating the whole joint step (motor included) at the plugin level, and solving the pivot first, both went
+unstable.
+
+**Bench** (catsim's `hinge_rates_follow_the_angle`: a static scapula, carrier, humerus and forearm on motors
+at the cat's gains; reported rate rms against the finite-difference rms, rad/s):
+
+| substeps | carrier, 1 pass | carrier, 3 passes | humerus, 1 / 3 | forearm, 1 / 3 |
+|---|---|---|---|---|
+| 32 | 0.083 (0.005) | 0.0047 (0.0004) | 0.207 / 0.0042 | 0.041 / 0.0024 |
+| 33 | 0.088 (0.005) | 0.0045 (0.0003) | 0.188 / 0.0041 | 0.047 / 0.0023 |
+
+One pass rms on the carrier: 0.35, 0.17, 0.083, 0.040 at 8, 16, 32, 64 substeps.
+
+**Whole cat**, quiet standing at 32 substeps, 3 passes: the fore carrier's rate rms 1.03 → 0.026 rad/s
+(finite difference 0.022 → 0.0015), and time over the fore ab/ad caps 37.4% / 54.3% → 0.0%. Two passes
+put stance slip at 3.0 mm and three at 1.6 mm. Whole-cat step cost (harness and effort QP included) 0.515 → 0.655 ms, +27%.
+
+## Change 4: record each contact's friction impulse in world space
+
+`ContactPoint.tangent_impulse` is the last substep's accumulated friction impulse in world space, written
+with the normal impulse when the solver stores impulses, and negated when the contact is flipped. Upstream
+keeps friction only in the per-step tangent basis (`warm_start_tangent_impulse`), which isn't stored, so a
+contact's horizontal force couldn't be read back. catsim measures each paw's ground reaction force from it.
+
+## Results (changes 1 and 2)
 
 Paw bench, 5 s:
 
@@ -109,40 +146,83 @@ diff -ru a/src/collision/contact_types/mod.rs b/src/collision/contact_types/mod.
                      break;
                  }
              }
-@@ -663,6 +665,9 @@
+@@ -663,6 +665,12 @@
      #[cfg(feature = "3d")]
      #[doc(alias = "warm_start_friction_impulse")]
      pub warm_start_tangent_impulse: Vec2,
 +    /// How far the contact points have slid apart along the surface since the contact last stuck,
 +    /// `point2 - point1` in world space: the static friction anchor (catsim patch).
 +    pub friction_drift: Vector,
++    /// The last substep's accumulated friction impulse in world space, the same impulse as
++    /// `warm_start_tangent_impulse` (catsim patch): it acts on the second body, and its opposite on the first.
++    pub tangent_impulse: Vector,
      /// The contact feature ID on the first shape. This indicates the ID of
      /// the vertex, edge, or face of the contact, if one can be determined.
      pub feature_id1: PackedFeatureId,
-@@ -692,6 +697,7 @@
+@@ -692,6 +700,8 @@
              warm_start_tangent_impulse: 0.0,
              #[cfg(feature = "3d")]
              warm_start_tangent_impulse: Vec2::ZERO,
 +            friction_drift: Vector::ZERO,
++            tangent_impulse: Vector::ZERO,
              feature_id1: PackedFeatureId::UNKNOWN,
              feature_id2: PackedFeatureId::UNKNOWN,
          }
-@@ -714,6 +720,7 @@
+@@ -714,6 +724,8 @@
          self.normal_impulse = -self.normal_impulse;
          self.warm_start_normal_impulse = -self.warm_start_normal_impulse;
          self.warm_start_tangent_impulse = -self.warm_start_tangent_impulse;
 +        self.friction_drift = -self.friction_drift;
++        self.tangent_impulse = -self.tangent_impulse;
      }
  
      /// Returns a flipped copy of the contact data, swapping the points and feature IDs,
-@@ -730,6 +737,7 @@
+@@ -730,6 +742,8 @@
              normal_speed: self.normal_speed,
              warm_start_normal_impulse: -self.warm_start_normal_impulse,
              warm_start_tangent_impulse: -self.warm_start_tangent_impulse,
 +            friction_drift: -self.friction_drift,
++            tangent_impulse: -self.tangent_impulse,
              feature_id1: self.feature_id2,
              feature_id2: self.feature_id1,
          }
+diff -ru a/src/dynamics/joints/revolute.rs b/src/dynamics/joints/revolute.rs
+--- a/src/dynamics/joints/revolute.rs
++++ b/src/dynamics/joints/revolute.rs
+@@ -72,6 +72,10 @@
+     pub limit_compliance: f32,
+     /// A motor for driving the joint.
+     pub motor: AngularMotor,
++    /// How many times each substep the axis alignment, angle limit and point constraint are solved, in
++    /// turn, after the motor (catsim patch). The point constraint's correction turns the bodies, so one
++    /// pass leaves the axis out of line until the next substep; 1 is upstream's behaviour.
++    pub position_iterations: usize,
+ }
+ 
+ impl EntityConstraint<2> for RevoluteJoint {
+@@ -101,6 +105,7 @@
+             align_compliance: 0.0,
+             limit_compliance: 0.0,
+             motor: AngularMotor::new_disabled(MotorModel::DEFAULT),
++            position_iterations: 1,
+         }
+     }
+ 
+@@ -322,6 +327,14 @@
+         self
+     }
+ 
++    /// Sets how many times each substep the joint's position constraints are solved (catsim patch); see
++    /// [`position_iterations`](Self::position_iterations).
++    #[inline]
++    pub const fn with_position_iterations(mut self, iterations: usize) -> Self {
++        self.position_iterations = iterations;
++        self
++    }
++
+     /// Sets the compliance of the point-to-point constraint (inverse of stiffness, m / N).
+     #[inline]
+     pub const fn with_point_compliance(mut self, compliance: f32) -> Self {
 diff -ru a/src/dynamics/solver/contact/mod.rs b/src/dynamics/solver/contact/mod.rs
 --- a/src/dynamics/solver/contact/mod.rs
 +++ b/src/dynamics/solver/contact/mod.rs
@@ -209,14 +289,119 @@ diff -ru a/src/dynamics/solver/contact/mod.rs b/src/dynamics/solver/contact/mod.
 diff -ru a/src/dynamics/solver/plugin.rs b/src/dynamics/solver/plugin.rs
 --- a/src/dynamics/solver/plugin.rs
 +++ b/src/dynamics/solver/plugin.rs
-@@ -1083,6 +1083,7 @@
+@@ -1083,6 +1083,15 @@
                      .as_ref()
                      .map_or(default(), |part| part.impulse);
                  contact.normal_impulse = constraint_point.normal_part.total_impulse;
 +                contact.friction_drift = constraint_point.drift;
++                #[cfg(feature = "3d")]
++                {
++                    let [t1, t2] = constraint.tangent_directions();
++                    contact.tangent_impulse = constraint_point.tangent_part.as_ref().map_or(
++                        Vector::ZERO,
++                        |part| t1 * part.impulse.x + t2 * part.impulse.y,
++                    );
++                }
              }
          }
      }
+diff -ru a/src/dynamics/solver/xpbd/joints/revolute.rs b/src/dynamics/solver/xpbd/joints/revolute.rs
+--- a/src/dynamics/solver/xpbd/joints/revolute.rs
++++ b/src/dynamics/solver/xpbd/joints/revolute.rs
+@@ -129,49 +129,58 @@
+         let inv_angular_inertia1 = inertia1.effective_inv_angular_inertia();
+         let inv_angular_inertia2 = inertia2.effective_inv_angular_inertia();
+ 
+-        #[cfg(feature = "3d")]
+-        {
+-            // Constrain the relative rotation of the bodies, only allowing rotation around one free axis
+-            let a1 = body1.delta_rotation * solver_data.a1;
+-            let a2 = body2.delta_rotation * solver_data.a2;
+-            let difference = a1.cross(a2);
++        // catsim patch: the position constraints run `position_iterations` times; the motor only in the
++        // first pass, so its strength doesn't depend on the count.
++        for pass in 0..self.position_iterations.max(1) {
++            #[cfg(feature = "3d")]
++            {
++                // Constrain the relative rotation of the bodies, only allowing rotation around one free axis
++                let a1 = body1.delta_rotation * solver_data.a1;
++                let a2 = body2.delta_rotation * solver_data.a2;
++                let difference = a1.cross(a2);
++
++                solver_data.total_align_lagrange += self.align_orientation(
++                    body1,
++                    body2,
++                    inv_angular_inertia1,
++                    inv_angular_inertia2,
++                    difference,
++                    0.0,
++                    self.align_compliance,
++                    dt,
++                );
++            }
++
++            // Solve motors before limits to give limits higher priority.
++            if pass == 0 {
++                self.apply_motor(
++                    body1,
++                    body2,
++                    inv_angular_inertia1,
++                    inv_angular_inertia2,
++                    solver_data,
++                    dt,
++                );
++            }
+ 
+-            solver_data.total_align_lagrange += self.align_orientation(
++            // Apply angle limits when rotating around the free axis
++            self.apply_angle_limits(
+                 body1,
+                 body2,
+                 inv_angular_inertia1,
+                 inv_angular_inertia2,
+-                difference,
+-                0.0,
+-                self.align_compliance,
++                solver_data,
+                 dt,
+             );
+-        }
+ 
+-        // Solve motors before limits to give limits higher priority.
+-        self.apply_motor(
+-            body1,
+-            body2,
+-            inv_angular_inertia1,
+-            inv_angular_inertia2,
+-            solver_data,
+-            dt,
+-        );
+-
+-        // Apply angle limits when rotating around the free axis
+-        self.apply_angle_limits(
+-            body1,
+-            body2,
+-            inv_angular_inertia1,
+-            inv_angular_inertia2,
+-            solver_data,
+-            dt,
+-        );
+-
+-        // Align positions
+-        solver_data
+-            .point_constraint
+-            .solve([body1, body2], inertias, self.point_compliance, dt);
++            // Align positions
++            solver_data.point_constraint.solve(
++                [&mut *body1, &mut *body2],
++                inertias,
++                self.point_compliance,
++                dt,
++            );
++        }
+     }
+ 
+     fn warm_start_motors(
 diff -ru a/src/dynamics/solver/xpbd/plugin.rs b/src/dynamics/solver/xpbd/plugin.rs
 --- a/src/dynamics/solver/xpbd/plugin.rs
 +++ b/src/dynamics/solver/xpbd/plugin.rs
