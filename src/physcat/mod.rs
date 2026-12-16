@@ -40,7 +40,7 @@ use crate::telemetry::record::{
 /// The physics rate, Hz (design §1: the one owner).
 pub const PHYSICS_HZ: f64 = 240.0;
 /// Substeps per physics step.
-pub const SUBSTEPS: u32 = 16;
+pub const SUBSTEPS: u32 = 32;
 /// The substep, s: what the hinge compensation takes off.
 pub fn substep() -> f32 {
     (1.0 / (PHYSICS_HZ * f64::from(SUBSTEPS))) as f32

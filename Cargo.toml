@@ -21,3 +21,6 @@ bevy-inspector-egui = "0.38"
 # Dev runs only (the `play` profile: `cargo play`, scripts/play.sh): Bevy as one shared library, so a
 # rebuild relinks a small binary instead of all of Bevy. Release builds and the gate's builds leave it off.
 dev = ["bevy/dynamic_linking"]
+
+[patch.crates-io]
+avian3d = { path = "vendor/avian3d" }
