@@ -854,7 +854,6 @@ mod tests {
             }
         }
 
-        /// Spawns the cat at `at` facing +X and lets it settle.
         /// Spawns the cat with its body's centre at `at`, facing +X, and lets it settle.
         fn spawn_cat(app: &mut App, at: Vec3) -> Entity {
             let origin = at - app.world().resource::<CatBody>().centre();
