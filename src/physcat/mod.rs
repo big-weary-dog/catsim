@@ -26,6 +26,8 @@ pub mod spinal;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use avian3d::dynamics::solver::constraint_graph::ConstraintGraph;
+use avian3d::dynamics::solver::schedule::{SubstepSchedule, SubstepSolverSystems};
 use avian3d::prelude::*;
 use bevy::app::PluginsState;
 use bevy::prelude::*;
@@ -244,6 +246,8 @@ pub struct Run {
     pub step_seconds: f64,
     /// With `record`, the controller's side of every step.
     pub trace: Vec<Trace>,
+    /// Which paws spawned on the ground.
+    pub spawned_in_contact: [bool; 4],
 }
 
 /// The controller's side of one step, for measurement: what it sensed, its phases and balance state, and
@@ -269,10 +273,20 @@ pub struct Trace {
     pub angles: Vec<f32>,
     /// (τ commanded, cap), N·m.
     pub hinges: Vec<(f32, f32)>,
-    /// The ground's force on each paw, from the contact impulses of the step before, world, N.
+    /// Each hinge's commanded stiffness k, N·m/rad (zero for the rear half).
+    pub stiffness: Vec<f32>,
+    /// The ground's force on each paw, the mean over the substeps of the step before, world, N.
     pub grf: [Vec3; 4],
     /// The effort QP's solution this step.
     pub qp: qp::Solution,
+    /// Each paw's debounced contact state (contact Stance), this step.
+    pub contact: [bool; 4],
+    /// The drive's speed-error integral, m.
+    pub drive_integral: f32,
+    /// A QP hinge's limb needed more than its cap this step.
+    pub gravity_limited: bool,
+    /// Per segment: (Jᵀ F + g, the cap that way) for the QP's hinges, N·m.
+    pub held: Vec<(f32, f32)>,
 }
 
 /// The harness's state, a resource of its app.
@@ -287,8 +301,10 @@ struct Harness {
     ground: Entity,
     step: usize,
     load: [f32; 4],
-    /// The ground's force on each paw over the last substep, world, N.
+    /// The ground's mean force on each paw over the last step's substeps, world, N.
     grf: [Vec3; 4],
+    /// This step's per-paw sums over its substeps: normal impulse (N·s) and the impulse on the paw.
+    impulses: [(f32, Vec3); 4],
     commands: Vec<Option<Command>>,
     record: Option<(Telemetry, LastPaws)>,
     trace: Option<Vec<Trace>>,
@@ -299,6 +315,11 @@ struct Harness {
 
 /// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
 pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
+    run_from(scene, gains, DROP_M, record)
+}
+
+/// `run`, the lowest paw spawned `drop_m` above the ground (0: in contact).
+pub fn run_from(scene: &Scene, gains: Gains, drop_m: f32, record: bool) -> Run {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -314,14 +335,18 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     .insert_resource(SubstepCount(SUBSTEPS))
     .add_systems(FixedUpdate, (perturb, control).chain())
     .add_systems(FixedPostUpdate, measure.after(PhysicsSystems::Last));
+    app.add_systems(
+        SubstepSchedule,
+        sum_contacts.after(SubstepSolverSystems::Relax),
+    );
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
     }
     app.finish();
     app.cleanup();
 
-    let standing = spawn(app.world_mut(), scene.yaw);
-    let (bodies, joints, paws, ground) = standing.1;
+    let standing = spawn(app.world_mut(), scene.yaw, drop_m);
+    let (bodies, joints, paws, ground, in_contact) = standing.1;
     let telemetry = record.then(|| {
         (
             Telemetry {
@@ -337,7 +362,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     });
     app.insert_resource(Harness {
         scene: scene.clone(),
-        controller: Controller::new(gains, standing.0),
+        controller: Controller::new(gains, standing.0).spawned(in_contact),
         bodies,
         joints,
         paws,
@@ -345,6 +370,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         step: 0,
         load: [0.0; 4],
         grf: [Vec3::ZERO; 4],
+        impulses: [(0.0, Vec3::ZERO); 4],
         commands: Vec::new(),
         record: telemetry,
         trace: record.then(Vec::new),
@@ -375,17 +401,28 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         fell_at: h.fell_at,
         max_joint_gap: h.max_joint_gap,
         step_seconds,
+        spawned_in_contact: in_contact,
     }
 }
 
-/// Spawns the ground and the cat facing `yaw`, its lowest paw `DROP_M` above the ground. Returns the
+/// Spawns the ground and the cat facing `yaw`, its lowest paw `drop_m` above the ground. Returns the
 /// standing height of the centre of mass over the paws, and the segment, hinge, paw-collider and ground
-/// entities.
+/// entities, and which paws start on the ground.
 #[allow(clippy::type_complexity)]
 fn spawn(
     world: &mut World,
     yaw: f32,
-) -> (f32, (Vec<Entity>, Vec<Option<Entity>>, [Entity; 4], Entity)) {
+    drop_m: f32,
+) -> (
+    f32,
+    (
+        Vec<Entity>,
+        Vec<Option<Entity>>,
+        [Entity; 4],
+        Entity,
+        [bool; 4],
+    ),
+) {
     let body = &*BODY;
     let (length, centre) = (GROUND_X.1 - GROUND_X.0, (GROUND_X.0 + GROUND_X.1) / 2.0);
     let ground = world
@@ -418,7 +455,10 @@ fn spawn(
         .collect();
     let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     let mean_lowest = bottoms.iter().sum::<f32>() / bottoms.len() as f32;
-    let lift = Vec3::Y * (DROP_M - lowest);
+    let lift = Vec3::Y * (drop_m - lowest);
+    // A paw whose lowest point spawns within this of the ground starts on it, m.
+    const ON_GROUND_M: f32 = 1e-4;
+    let in_contact = std::array::from_fn(|leg| bottoms[leg] - lowest + drop_m <= ON_GROUND_M);
     let standing_height = body.com().y - mean_lowest;
 
     let cat = CollisionLayers::new(Layer::Cat, Layer::Ground);
@@ -482,7 +522,7 @@ fn spawn(
             joints[i] = Some(world.spawn(joint).id());
         }
     }
-    (standing_height, (bodies, joints, paws, ground))
+    (standing_height, (bodies, joints, paws, ground, in_contact))
 }
 
 /// Radius of the trunk halves' capsules, m [E]: inside the trunk's skin.
@@ -601,7 +641,10 @@ fn control(
             frequency,
             damping_ratio,
         })
-        .with_target_position(cmd.theta_eq)
+        // The solver's implicit spring adds k·h of damping on the hinge's own rate (`motor_setting`); the
+        // target moved on by θ̇_ref·h puts it on θ̇ − θ̇_ref, like the rest of the damper.
+        .with_target_position(cmd.theta_eq + cmd.theta_dot_ref * substep())
+        .with_target_velocity(cmd.theta_dot_ref)
         .with_max_torque(cap.max(1e-6));
     }
     if let Some(trace) = h.trace.as_mut() {
@@ -633,21 +676,52 @@ fn control(
                 .map(|i| control::hinge_angle(body, &segments, i).0)
                 .collect(),
             hinges,
+            stiffness: h.commands.iter().map(|c| c.map_or(0.0, |c| c.k)).collect(),
             grf: h.grf,
             qp: h.controller.forces,
+            contact: h.controller.contact,
+            drive_integral: h.controller.drive_integral,
+            gravity_limited: h.controller.gravity_limited,
+            held: h.controller.held.clone(),
         });
     }
 }
 
-/// The normal impulse of a contact pair over the last substep. avian's per-step total counts the solve
-/// and the relax passes both (it reads twice the weight on a resting body), so the last substep's
-/// accumulated impulse, over the substep, is the contact force.
-fn last_substep_impulse(pair: &ContactPair) -> f32 {
-    pair.manifolds
-        .iter()
-        .flat_map(|m| &m.points)
-        .map(|p| p.warm_start_normal_impulse)
-        .sum()
+/// After each substep's relax pass: each paw's contact impulse that substep, added to the step's sums.
+/// A contact's accumulated impulse after the relax pass is what the substep applied; avian's own per-step
+/// total adds it after the solve pass too (reading twice the weight on a resting body).
+fn sum_contacts(
+    mut harness: ResMut<Harness>,
+    graph: Res<ConstraintGraph>,
+    contacts: Res<ContactGraph>,
+) {
+    let h = &mut *harness;
+    for leg in 0..4 {
+        let Some(edge) = contacts.get_edge(h.paws[leg], h.ground) else {
+            continue;
+        };
+        let sign = if edge.collider2 == h.paws[leg] {
+            1.0
+        } else {
+            -1.0
+        };
+        for c in graph
+            .colors
+            .iter()
+            .flat_map(|color| &color.contact_constraints)
+            .filter(|c| c.contact_id == edge.id)
+        {
+            let [t1, t2] = c.tangent_directions();
+            for p in &c.points {
+                let tangent = p
+                    .tangent_part
+                    .as_ref()
+                    .map_or(Vec3::ZERO, |t| t1 * t.impulse.x + t2 * t.impulse.y);
+                h.impulses[leg].0 += p.normal_part.impulse;
+                h.impulses[leg].1 += (c.normal * p.normal_part.impulse + tangent) * sign;
+            }
+        }
+    }
 }
 
 /// n·I⁻¹·n for segment `i` in its current pose.
@@ -658,37 +732,17 @@ pub fn inverse_inertia(i: usize, s: &[SegmentState], n: Vec3) -> f32 {
 }
 
 /// After physics: paw loads for the next step, the run's measures, and the record.
-fn measure(
-    mut harness: ResMut<Harness>,
-    states: Query<BodyState>,
-    collisions: Collisions,
-    spatial: SpatialQuery,
-) {
+fn measure(mut harness: ResMut<Harness>, states: Query<BodyState>, spatial: SpatialQuery) {
     let h = &mut *harness;
     let body = &*BODY;
     let dt = 1.0 / PHYSICS_HZ as f32;
     let weight = body.total_mass * 9.81;
     let s = sensed(h, &states);
+    // The step's mean contact force: its substeps' impulses over the step.
     for leg in 0..4 {
-        let pair = collisions.get(h.paws[leg], h.ground);
-        h.load[leg] = pair.map_or(0.0, |pair| last_substep_impulse(pair) / substep() / weight);
-        h.grf[leg] = pair.map_or(Vec3::ZERO, |pair| {
-            let on_second: Vec3 = pair
-                .manifolds
-                .iter()
-                .flat_map(|m| {
-                    m.points
-                        .iter()
-                        .map(|p| m.normal * p.warm_start_normal_impulse + p.tangent_impulse)
-                })
-                .sum();
-            let sign = if pair.collider2 == h.paws[leg] {
-                1.0
-            } else {
-                -1.0
-            };
-            on_second * sign / substep()
-        });
+        let (normal, on_paw) = std::mem::take(&mut h.impulses[leg]);
+        h.load[leg] = normal / dt / weight;
+        h.grf[leg] = on_paw / dt;
     }
     h.step += 1;
     let t = h.step as f32 / PHYSICS_HZ as f32;

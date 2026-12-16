@@ -13,7 +13,6 @@
 //!
 //! **Score (§6.2).** A candidate's score is (V, J): V the constraint violation in max form, J the effort,
 //! ranked V first. Neither reads `Run::objective`. Terms whose signals do not exist yet are 0:
-//! - J's k/k_max (the trace has no commanded stiffness);
 //! - V's walking slip per metre (no rolling allowance is measured in p-stand yet);
 //! - the 1.25× margin: `platform_velocity` keeps its peak at any displacement, so at 1.25 × 5 cm its ramp
 //!   is negative; the margin rollouts use the gated magnitude in the three directions;
@@ -27,8 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use super::body::BODY;
 use super::cma::{Cma, Score};
-use super::control::Gains;
-use super::{GAINS_PATH, Perturbation, Run, Scene, gains, muscle, run, scene};
+use super::control::{Gains, MAX_STIFFNESS_PER_RAD};
+use super::{GAINS_PATH, Perturbation, Run, Scene, Trace, gains, muscle, run, scene};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
@@ -40,8 +39,10 @@ const GENERATIONS: usize = 100;
 /// Initial step, in log units: a factor of about 1.5 either way.
 const STEP: f64 = 0.4;
 const SEED: u64 = 1;
+/// The start's height and pitch loops' slowest decay, 1/s [E]: `TRUNK_DECAY_MIN` with a quarter's margin.
+const START_TRUNK_DECAY: f32 = 2.5;
 /// The number of gains searched.
-const DIMENSIONS: usize = 20;
+const DIMENSIONS: usize = 21;
 
 /// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
 /// perturbation; footfalls half of 4 per reference stride.
@@ -111,6 +112,7 @@ fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
         g.capture,
         g.heading,
         g.clearance_m,
+        g.posture,
     ]
 }
 
@@ -136,6 +138,7 @@ fn from_array(a: [f32; DIMENSIONS]) -> Gains {
         capture: a[17],
         heading: a[18],
         clearance_m: a[19],
+        posture: a[20],
     }
 }
 
@@ -254,12 +257,37 @@ fn score(scene: &Scene, run: &Run) -> Score {
     }
 
     // J: positive hinge work per weight and distance (standing: the standing hip height), plus the mean
-    // of Σ a_j², a_j = |τ_j|/τmax_j + k_j/k_max,j (k_j stubbed to 0).
+    // of Σ a_j².
     let body = &*BODY;
+    let (work, effort) = work_and_effort(&run.trace, dt);
+    let length = if onset.is_some() { d } else { standing };
+    let j = work / (body.total_mass * 9.81 * length.max(1e-3)) + effort / big_t;
+    Score {
+        violation: f64::from(v),
+        effort: f64::from(j),
+    }
+}
+
+/// A hinge's activation a_j = |τ_j|/τmax_j + k_j/k_max,j (design §9.1 item 6), with `applied` its torque
+/// after the cap and `k` its commanded stiffness; k_max,j = `MAX_STIFFNESS_PER_RAD` × its strength (the
+/// controller's: the mean of its two directions' τmax).
+fn activation(group: muscle::Group, applied: f32, k: f32) -> f32 {
+    let strength = muscle::strength(group);
+    let tau_max = if applied >= 0.0 {
+        strength.plus.tau_max
+    } else {
+        strength.minus.tau_max
+    };
+    let k_max = MAX_STIFFNESS_PER_RAD * 0.5 * (strength.plus.tau_max + strength.minus.tau_max);
+    applied.abs() / tau_max + k / k_max
+}
+
+/// Over `trace`: the positive hinge work, J, and ∫ Σ a_j² dt.
+fn work_and_effort(trace: &[Trace], dt: f32) -> (f32, f32) {
     let mut work = 0.0;
     let mut effort = 0.0;
-    for (s, next) in run.trace.iter().zip(run.trace.iter().skip(1)) {
-        for (i, seg) in body.segments.iter().enumerate() {
+    for (s, next) in trace.iter().zip(trace.iter().skip(1)) {
+        for (i, seg) in BODY.segments.iter().enumerate() {
             let Some(hinge) = seg.hinge else {
                 continue;
             };
@@ -267,23 +295,11 @@ fn score(scene: &Scene, run: &Run) -> Score {
             let applied = tau.signum() * tau.abs().min(cap);
             let rate = (next.angles[i] - s.angles[i]) / dt;
             work += (applied * rate).max(0.0) * dt;
-            let strength = muscle::strength(hinge.group);
-            let tau_max = if applied >= 0.0 {
-                strength.plus.tau_max
-            } else {
-                strength.minus.tau_max
-            };
-            let stiffness_share = 0.0;
-            let a = applied.abs() / tau_max + stiffness_share;
+            let a = activation(hinge.group, applied, s.stiffness[i]);
             effort += a * a * dt;
         }
     }
-    let length = if onset.is_some() { d } else { standing };
-    let j = work / (body.total_mass * 9.81 * length.max(1e-3)) + effort / big_t;
-    Score {
-        violation: f64::from(v),
-        effort: f64::from(j),
-    }
+    (work, effort)
 }
 
 /// A candidate's score: V summed over every rollout, J summed over scenes of the mean over each scene's
@@ -394,7 +410,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         _ => Saved {
             objective: args.name.clone(),
-            start: gains(),
+            // The trunk-loop bounds (design §7) at a margin, so the search starts inside them.
+            start: gains().with_trunk_decay(START_TRUNK_DECAY),
             cma: Cma::new(vec![0.0; DIMENSIONS], STEP, POPULATION, SEED),
         },
     };
@@ -477,6 +494,30 @@ fn write_gains(g: &Gains) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stiffness_counts_in_the_effort() {
+        let group = muscle::Group::Knee;
+        let st = muscle::strength(group);
+        let k_max = MAX_STIFFNESS_PER_RAD * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+        assert!((activation(group, 0.0, k_max) - 1.0).abs() < 1e-6);
+        let n = BODY.segments.len();
+        let trace = |k: f32| -> Vec<Trace> {
+            (0..3)
+                .map(|step| Trace {
+                    t: step as f32 / 240.0,
+                    angles: vec![0.01 * step as f32; n],
+                    hinges: vec![(0.2, 1.0); n],
+                    stiffness: vec![k; n],
+                    ..default()
+                })
+                .collect()
+        };
+        let (work_soft, soft) = work_and_effort(&trace(1.0), 1.0 / 240.0);
+        let (work_stiff, stiff) = work_and_effort(&trace(4.0), 1.0 / 240.0);
+        assert_eq!(work_soft, work_stiff);
+        assert!(stiff > soft, "{stiff} vs {soft}");
+    }
 
     #[test]
     fn gains_round_trip() {

@@ -10,7 +10,9 @@ use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
-use super::{Run, gains, muscle, run, scene};
+use super::{
+    PHYSICS_HZ, PLATFORM_S, Perturbation, Run, Scene, Trace, gains, muscle, run, run_from, scene,
+};
 use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
@@ -287,6 +289,281 @@ fn g1_stance_forces(run: &Run) {
         }
     }
     assert!(failed.is_empty(), "G1 stance clauses: {failed:#?}");
+}
+
+/// 30 s of quiet standing from contact: `p-stand` without its perturbations, every paw spawned on the
+/// ground.
+fn still() -> &'static Run {
+    static RUN: OnceLock<Run> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let _slot = Slot::take();
+        let stand = scene("p-stand");
+        let scene = Scene {
+            name: "p-stand-still",
+            seconds: 30.0,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: stand.yaw,
+        };
+        run_from(&scene, gains(), 0.0, true)
+    })
+}
+
+/// Design §9.1 item 2's scene gate, on `still`: no stance hinge within 5° of a joint limit and none
+/// drifting more than 5° from 1 s to 30 s [E].
+#[test]
+fn quiet_stand_holds_posture() {
+    const LIMIT_DEG: f32 = 5.0;
+    const DRIFT_DEG: f32 = 5.0;
+    let run = still();
+    assert_eq!(run.fell_at, None, "fell");
+    let rows: Vec<&Trace> = run.trace.iter().filter(|t| t.t >= 1.0).collect();
+    let mut failed = Vec::new();
+    for (leg, segs) in BODY.legs.iter().enumerate() {
+        let stance: Vec<&&Trace> = rows
+            .iter()
+            .filter(|t| t.phase[leg] >= std::f32::consts::PI)
+            .collect();
+        for &seg in segs {
+            let h = BODY.segments[seg].hinge.expect("leg hinge");
+            let angles = stance.iter().map(|t| t.angles[seg]);
+            let (lo, hi) = angles.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| {
+                (a.min(x), b.max(x))
+            });
+            let margin = (lo - h.lo).min(h.hi - hi).to_degrees();
+            let drift = (hi - lo).to_degrees();
+            eprintln!(
+                "{}: {:.1}° to {:.1}° (limits {:.1}° to {:.1}°), margin {margin:.1}°, drift {drift:.1}°",
+                BODY.segments[seg].name,
+                lo.to_degrees(),
+                hi.to_degrees(),
+                h.lo.to_degrees(),
+                h.hi.to_degrees()
+            );
+            if margin < LIMIT_DEG {
+                failed.push(format!(
+                    "{} {margin:.1}° from a limit",
+                    BODY.segments[seg].name
+                ));
+            }
+            if drift > DRIFT_DEG {
+                failed.push(format!("{} drifted {drift:.1}°", BODY.segments[seg].name));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Design §9.1 item 3's scene gate, on `p-stand`: no QP hinge's Jᵀ F + g over its cap, no change-cap hit
+/// and no gravity-limited step.
+#[test]
+fn stand_stays_within_caps() {
+    let run = stand();
+    let over = run
+        .trace
+        .iter()
+        .flat_map(|t| t.held.iter().map(move |(tau, cap)| (t.t, tau.abs() - cap)))
+        .filter(|(_, excess)| *excess > 1e-6)
+        .collect::<Vec<_>>();
+    let capped = run.trace.iter().filter(|t| t.qp.capped).count();
+    let limited = run.trace.iter().filter(|t| t.gravity_limited).count();
+    eprintln!(
+        "p-stand: {} hinge-steps over cap (first {:?}), {capped} QP cap hits, {limited} gravity-limited steps",
+        over.len(),
+        over.first()
+    );
+    assert!(over.is_empty(), "Jᵀ F + g over a cap");
+    assert_eq!(capped, 0, "QP cap hits");
+    assert_eq!(limited, 0, "gravity-limited steps");
+}
+
+/// Design §9.1 item 4: in `still` every paw spawned on the ground starts in contact Stance (the standing
+/// pose has the hind paws 4.6 mm above the fore, so those start in the air), the substep-mean loads sum to body
+/// weight (1.00 ± 0.01) and no contact state switches from 1 s on; in `p-stand`'s drop each paw enters
+/// contact Stance once, at its touchdown.
+#[test]
+fn contact_is_averaged_and_debounced() {
+    const SUM_BW: f32 = 0.01;
+    let quiet = still();
+    assert!(quiet.spawned_in_contact[0] && quiet.spawned_in_contact[1]);
+    assert_eq!(
+        quiet.trace[0].contact, quiet.spawned_in_contact,
+        "step 0 from the spawn"
+    );
+    let sums: Vec<(f32, f32)> = quiet
+        .trace
+        .iter()
+        .filter(|t| t.t >= 1.0)
+        .map(|t| (t.t, t.load.iter().sum::<f32>()))
+        .collect();
+    let worst = sums
+        .iter()
+        .copied()
+        .max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()))
+        .expect("rows");
+    let switches = |rows: &[&Trace], leg: usize| {
+        rows.windows(2)
+            .filter(|w| w[0].contact[leg] != w[1].contact[leg])
+            .count()
+    };
+    let quiet_rows: Vec<&Trace> = quiet.trace.iter().filter(|t| t.t >= 1.0).collect();
+    let quiet_switches: Vec<usize> = (0..4).map(|leg| switches(&quiet_rows, leg)).collect();
+    let drop: Vec<&Trace> = stand().trace.iter().filter(|t| t.t < STANDING_S).collect();
+    let entries: Vec<usize> = (0..4)
+        .map(|leg| {
+            drop.windows(2)
+                .filter(|w| !w[0].contact[leg] && w[1].contact[leg])
+                .count()
+        })
+        .collect();
+    eprintln!(
+        "still: worst load sum {:.4} BW at {:.3} s; switches from 1 s {quiet_switches:?}; p-stand drop:          entries {entries:?}, start {:?}",
+        worst.1,
+        worst.0,
+        stand().trace[0].contact
+    );
+    assert!(
+        (worst.1 - 1.0).abs() <= SUM_BW,
+        "load sum {} BW at {} s",
+        worst.1,
+        worst.0
+    );
+    assert_eq!(quiet_switches, [0; 4], "contact switches in quiet standing");
+    assert_eq!(
+        stand().trace[0].contact,
+        [false; 4],
+        "the drop starts in the air"
+    );
+    assert_eq!(
+        entries, [1; 4],
+        "contact Stance entries over the drop's one touchdown"
+    );
+}
+
+/// Design §9.1 item 5's scene gate: over `p-stand`'s drop the speed integral is still 0 at first
+/// touchdown: on every step before it, so going into the touchdown step (which integrates, a paw being
+/// down).
+#[test]
+fn drive_integral_waits_for_touchdown() {
+    let trace = &stand().trace;
+    let first = trace
+        .iter()
+        .position(|t| t.contact.iter().any(|c| *c))
+        .expect("a touchdown");
+    assert!(first > 0, "the drop starts in the air");
+    for t in &trace[..first] {
+        assert_eq!(t.drive_integral, 0.0, "at {} s", t.t);
+    }
+}
+
+/// Design §9.1 item 7 (wire's test): over 30 s of quiet standing from contact, the fore pair's share of
+/// the ground's vertical force, in 1 s means from 1 s on, within `SPLIT_BAND` of the standing share.
+#[test]
+fn standing_holds_the_load_split() {
+    const SPLIT_BAND: f32 = 0.05;
+    let loads = BODY.standing_loads();
+    let standing = loads[0] + loads[1];
+    let run = still();
+    assert_eq!(run.fell_at, None, "fell");
+    for (k, second) in run.trace.chunks(PHYSICS_HZ as usize).enumerate().skip(1) {
+        let (fore, all) = second.iter().fold((0.0, 0.0), |(f, a), tr| {
+            (
+                f + tr.grf[0].y + tr.grf[1].y,
+                a + tr.grf.iter().map(|g| g.y).sum::<f32>(),
+            )
+        });
+        let share = fore / all;
+        assert!(
+            (share - standing).abs() <= SPLIT_BAND,
+            "second {k}: fore share {share:.3}, standing {standing:.3}"
+        );
+    }
+}
+
+/// Design §9.1 item 8: in `p-stand`, over quiet stance and through each platform translation, in 100 ms
+/// windows, each stance paw's measured vertical force within 0.05 BW of the QP's, and the summed horizontal
+/// force within 0.05 BW [E]. Each translation must have a window commanding |ΣF_h| ≥ 0.05 BW, realised
+/// the same way. The measured force at a step is the step before's, so it is paired with that step's
+/// command.
+#[test]
+fn stance_wrench_is_realised() {
+    const MISS_BW: f32 = 0.05;
+    const WINDOW_S: f32 = 0.1;
+    let run = stand();
+    let weight = BODY.total_mass * 9.81;
+    let pairs: Vec<(&Trace, &Trace)> = run.trace.windows(2).map(|w| (&w[0], &w[1])).collect();
+    let window = |from: f32| -> Vec<(&Trace, &Trace)> {
+        pairs
+            .iter()
+            .copied()
+            .filter(|(asked, _)| (from..from + WINDOW_S).contains(&asked.t))
+            .collect()
+    };
+    let in_stance = |t: &Trace, leg: usize| t.phase[leg] >= std::f32::consts::PI;
+    let mut failed = Vec::new();
+    // Returns the window's commanded and realised summed horizontal force, N.
+    let check = |from: f32, failed: &mut Vec<String>| -> (Vec3, Vec3) {
+        let rows = window(from);
+        let n = rows.len() as f32;
+        for leg in 0..4 {
+            if !rows.iter().all(|(asked, _)| in_stance(asked, leg)) {
+                continue;
+            }
+            let asked = rows.iter().map(|(a, _)| a.qp.forces[leg].y).sum::<f32>() / n;
+            let got = rows.iter().map(|(_, m)| m.grf[leg].y).sum::<f32>() / n;
+            if (got - asked).abs() > MISS_BW * weight {
+                failed.push(format!(
+                    "{from:.1} s, leg {leg}: vertical {got:.2} N for {asked:.2} N asked"
+                ));
+            }
+        }
+        let flat = |v: Vec3| v.with_y(0.0);
+        let asked = rows
+            .iter()
+            .map(|(a, _)| flat(a.qp.forces.iter().sum::<Vec3>()))
+            .sum::<Vec3>()
+            / n;
+        let got = rows
+            .iter()
+            .map(|(_, m)| flat(m.grf.iter().sum::<Vec3>()))
+            .sum::<Vec3>()
+            / n;
+        if (got - asked).length() > MISS_BW * weight {
+            failed.push(format!(
+                "{from:.1} s: horizontal {got} N for {asked} N asked"
+            ));
+        }
+        (asked, got)
+    };
+    let mut from = QUIET_S.0;
+    while from + WINDOW_S <= QUIET_S.1 {
+        check(from, &mut failed);
+        from += WINDOW_S;
+    }
+    for (at, p) in &scene("p-stand").perturbations {
+        assert!(matches!(p, Perturbation::Platform(_)));
+        let mut live = false;
+        let mut from = *at;
+        while from < at + PLATFORM_S {
+            let (asked, got) = check(from, &mut failed);
+            eprintln!("{from:.1} s: horizontal asked {asked:.2} N, realised {got:.2} N");
+            if asked.length() >= MISS_BW * weight {
+                live = true;
+                if got.dot(asked) <= 0.0 {
+                    failed.push(format!(
+                        "{from:.1} s: horizontal {got} N against {asked} N asked"
+                    ));
+                }
+            }
+            from += WINDOW_S;
+        }
+        if !live {
+            failed.push(format!(
+                "the translation at {at} s never commands |ΣF_h| ≥ {MISS_BW} BW"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]

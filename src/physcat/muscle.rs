@@ -170,6 +170,8 @@ pub struct Command {
     pub c: f32,
     /// Equilibrium angle from rest, rad.
     pub theta_eq: f32,
+    /// The rate the damper works against, rad/s (design §6.3's θ̇_ref; 0 outside stance).
+    pub theta_dot_ref: f32,
 }
 
 /// avian `SpringDamper` frequency (Hz) and damping ratio that make the motor stiffness `k` and damping
@@ -188,9 +190,10 @@ pub fn motor_setting(k: f32, c: f32, w_sum: f32, h: f32) -> (f32, f32) {
     )
 }
 
-/// The torque `cmd` pulls with at `theta`, `theta_dot`, before the cap.
+/// The torque `cmd` pulls with at `theta`, `theta_dot`, before the cap: the damper resists only the rate
+/// away from `theta_dot_ref`.
 pub fn torque(cmd: Command, theta: f32, theta_dot: f32) -> f32 {
-    cmd.k * (cmd.theta_eq - theta) - cmd.c * theta_dot
+    cmd.k * (cmd.theta_eq - theta) - cmd.c * (theta_dot - cmd.theta_dot_ref)
 }
 
 /// The motor's torque cap for `group` pulling with `tau` at `theta`, `theta_dot`.
@@ -207,6 +210,21 @@ pub fn cap(group: Group, tau: f32, theta: f32, theta_dot: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_damper_works_against_the_reference_rate() {
+        let cmd = Command {
+            k: 4.0,
+            c: 0.3,
+            theta_eq: 0.2,
+            theta_dot_ref: 1.5,
+        };
+        let spring = torque(cmd, 0.2, 1.5);
+        assert_eq!(spring, 0.0, "moving at θ̇_ref: no damping torque");
+        let delta = 0.4;
+        let damped = torque(cmd, 0.2, 1.5 + delta);
+        assert!((damped - -cmd.c * delta).abs() < 1e-6, "{damped}");
+    }
 
     #[test]
     fn hill_and_katz_shapes() {

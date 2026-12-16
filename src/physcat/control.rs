@@ -23,6 +23,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 
+use bevy::math::{DMat3, DVec3};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -53,9 +54,12 @@ pub fn min_standing_load() -> f32 {
         .into_iter()
         .fold(f32::INFINITY, f32::min)
 }
-/// A swing leg stays in the effort QP while its paw carries more than this share of body weight, at the
-/// support floor (coupling amendment §3.2's interim cᵢ: 1 in stance, 0.05 in swing).
-const SWING_LOADED_BW: f32 = 0.02;
+/// A paw enters contact Stance once its load (the step's substep mean, per body weight) has been at least
+/// this for `CONTACT_STEPS` control steps running, and leaves it once below for as many (design §9.1
+/// item 4). A swing leg in contact Stance stays in the effort QP at the support floor (coupling amendment
+/// §3.2's interim cᵢ: 1 in stance, 0.05 in swing).
+const CONTACT_BW: f32 = 0.02;
+const CONTACT_STEPS: u8 = 2;
 const SWING_SUPPORT: f32 = 0.05;
 /// Spinal (load) and postural (trunk) delays, s (design §3).
 pub const SPINAL_DELAY_S: f32 = 0.020;
@@ -63,6 +67,9 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 /// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
 /// full strength over 0.1 rad. More is a rigid statue, not a muscle.
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
+/// The slowest decay rate the height and pitch loops may have, 1/s (design §7, [E]): a 0.5 s time constant,
+/// chosen, not derived.
+pub const TRUNK_DECAY_MIN: f32 = 2.0;
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
 /// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
@@ -112,6 +119,8 @@ pub struct Gains {
     pub heading: f32,
     /// Swing apex over the ground, m.
     pub clearance_m: f32,
+    /// Null-space posture gain k_ns, per rad of strength (design §6.3).
+    pub posture: f32,
 }
 
 impl Default for Gains {
@@ -138,6 +147,7 @@ impl Default for Gains {
             capture: 1.0,
             heading: 2.0,
             clearance_m: 0.03,
+            posture: 1.0,
         }
     }
 }
@@ -149,12 +159,38 @@ impl Gains {
         self.omega_min > 0.0 && self.omega_min < 0.5 * self.sigma * OMEGA0 * min_standing_load()
     }
 
-    /// The gains a cat could have: the stand condition, and co-activation stiffness within
-    /// `MAX_STIFFNESS_PER_RAD`.
+    /// The gains a cat could have: the stand condition, co-activation stiffness within
+    /// `MAX_STIFFNESS_PER_RAD`, and height and pitch loops no slower than `TRUNK_DECAY_MIN`.
     pub fn feasible(&self) -> bool {
         self.stand_condition_holds()
             && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
+            && slowest_decay(self.height_hz, self.height_zeta) >= TRUNK_DECAY_MIN
+            && slowest_decay(self.pitch_hz, self.pitch_zeta) >= TRUNK_DECAY_MIN
+    }
+
+    /// These gains with the height and pitch loops' frequencies raised (each ζ kept) until their slowest
+    /// decay is at least `decay`: a start the trunk-loop bounds admit.
+    pub fn with_trunk_decay(mut self, decay: f32) -> Self {
+        for (hz, zeta) in [
+            (&mut self.height_hz, self.height_zeta),
+            (&mut self.pitch_hz, self.pitch_zeta),
+        ] {
+            let per_hz = slowest_decay(1.0, zeta);
+            *hz = hz.max(decay / per_hz);
+        }
+        self
+    }
+}
+
+/// The slowest decay rate σ of a loop at natural frequency `hz` and damping ratio `zeta`, 1/s: ζω under
+/// critical damping, ω(ζ − √(ζ² − 1)) over it (design §7).
+pub fn slowest_decay(hz: f32, zeta: f32) -> f32 {
+    let omega = TAU * hz;
+    if zeta < 1.0 {
+        zeta * omega
+    } else {
+        omega * (zeta - (zeta * zeta - 1.0).sqrt())
     }
 }
 
@@ -211,7 +247,12 @@ pub struct Controller {
     lift: [Vec3; 4],
     loads: VecDeque<[f32; 4]>,
     trunks: VecDeque<Trunk>,
-    drive_integral: f32,
+    /// The speed error's integral, m: frozen while no paw is in contact Stance.
+    pub drive_integral: f32,
+    /// Each paw's debounced contact state (contact Stance), and how many steps running its load has
+    /// disagreed with it.
+    pub contact: [bool; 4],
+    disagree: [u8; 4],
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
     /// `Body::standing_angles` and `Body::standing_paws`, kept.
@@ -227,6 +268,11 @@ pub struct Controller {
     /// The effort QP's warm start and cap counter, and this step's solution.
     pub qp: qp::Solver,
     pub forces: qp::Solution,
+    /// A QP hinge's limb needed more than its cap this step (design §9.1 item 3).
+    pub gravity_limited: bool,
+    /// Per segment, this step: (Jᵀ F + g, the cap that way at the hinge's rate) for the QP's hinges, N·m;
+    /// zero elsewhere.
+    pub held: Vec<(f32, f32)>,
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -290,6 +336,36 @@ fn girdle_point(body: &Body, leg: usize) -> usize {
     }
 }
 
+/// (J Jᵀ)⁻¹ for a leg whose paw velocity per hinge rate is `columns` (J's columns), in f64.
+fn inverse_gram(columns: &[Vec3]) -> DMat3 {
+    let m = columns.iter().fold(DMat3::ZERO, |m, c| {
+        let c = c.as_dvec3();
+        m + DMat3::from_cols(c * c.x, c * c.y, c * c.z)
+    });
+    m.inverse()
+}
+
+/// θ̇_ref = J⁺·(−v_girdle): the hinge rates that keep the paw still while its girdle's point at the paw moves
+/// at `v_girdle` (design §6.3).
+pub fn reference_rates(columns: &[Vec3], v_girdle: Vec3) -> Vec<f32> {
+    let y = inverse_gram(columns) * -v_girdle.as_dvec3();
+    columns.iter().map(|c| c.as_dvec3().dot(y) as f32).collect()
+}
+
+/// N·τ with N = I − Jᵀ(J⁺)ᵀ: `torque` without any part that would change the paw force (design §6.3).
+pub fn null_space(columns: &[Vec3], torque: &[f32]) -> Vec<f32> {
+    let j_tau = columns
+        .iter()
+        .zip(torque)
+        .fold(DVec3::ZERO, |a, (c, t)| a + c.as_dvec3() * f64::from(*t));
+    let y = inverse_gram(columns) * j_tau;
+    columns
+        .iter()
+        .zip(torque)
+        .map(|(c, t)| (f64::from(*t) - c.as_dvec3().dot(y)) as f32)
+        .collect()
+}
+
 fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
 }
@@ -320,6 +396,32 @@ impl Controller {
             omega: gains.omega_min,
             qp: qp::Solver::default(),
             forces: qp::Solution::default(),
+            gravity_limited: false,
+            held: Vec::new(),
+            contact: [false; 4],
+            disagree: [0; 4],
+        }
+    }
+
+    /// The controller with each paw's contact state from the spawn: a paw spawned on the ground starts in
+    /// contact Stance.
+    pub fn spawned(mut self, in_contact: [bool; 4]) -> Self {
+        self.contact = in_contact;
+        self
+    }
+
+    /// Debounces this step's loads into the contact states.
+    fn update_contact(&mut self, load: [f32; 4]) {
+        for (leg, &load) in load.iter().enumerate() {
+            if (load >= CONTACT_BW) == self.contact[leg] {
+                self.disagree[leg] = 0;
+                continue;
+            }
+            self.disagree[leg] += 1;
+            if self.disagree[leg] >= CONTACT_STEPS {
+                self.contact[leg] = !self.contact[leg];
+                self.disagree[leg] = 0;
+            }
         }
     }
 
@@ -334,6 +436,7 @@ impl Controller {
         let dt = 1.0 / PHYSICS_HZ as f32;
         let s = &sensed.segments;
 
+        self.update_contact(sensed.load);
         // Delayed senses.
         self.loads.push_back(sensed.load);
         while self.loads.len() > steps(SPINAL_DELAY_S) + 1 {
@@ -369,7 +472,10 @@ impl Controller {
         let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
         let speed = trunk.com_vel.dot(heading);
         let error = intent.speed - speed;
-        self.drive_integral += error * dt;
+        // Anti-windup: nothing to push with while no paw is on the ground.
+        if self.contact.iter().any(|c| *c) {
+            self.drive_integral += error * dt;
+        }
         let drive = drive_ff(intent.speed) + g.drive_p * error + g.drive_i * self.drive_integral;
         let omega = g.omega_min + g.omega_drive * drive.abs();
         self.drive = drive;
@@ -400,6 +506,7 @@ impl Controller {
                 k,
                 c: k * damp_s,
                 theta_eq,
+                theta_dot_ref: 0.0,
             }
         };
         // Stance: the wanted wrench.
@@ -464,10 +571,24 @@ impl Controller {
             let parent = body.segments[seg].parent.expect("leg parent");
             -(s[parent].rot * h.axis).cross(contact - s[seg].pos)
         };
-        let paws = std::array::from_fn(|leg| {
+        // The torque a leg hinge needs to hold up the segments below it (the lever's sign).
+        let weight = |seg: usize| {
+            let a = s[body.segments[seg].parent.expect("leg parent")].rot
+                * body.segments[seg].hinge.expect("leg hinge").axis;
+            let mut moment = Vec3::ZERO;
+            for (i, part) in body.segments.iter().enumerate() {
+                if super::body::descends(body, i, seg) {
+                    moment += (world(body, s, i, part.com) - s[seg].pos)
+                        .cross(Vec3::NEG_Y * part.mass * G);
+                }
+            }
+            -a.dot(moment)
+        };
+        let mut gravity_limited = false;
+        let paws: [Option<qp::Paw>; 4] = std::array::from_fn(|leg| {
             let support = if self.in_stance(leg) {
                 1.0
-            } else if load[leg] > SWING_LOADED_BW {
+            } else if self.contact[leg] {
                 SWING_SUPPORT
             } else {
                 return None;
@@ -477,11 +598,18 @@ impl Controller {
                 .iter()
                 .map(|&seg| {
                     let group = body.segments[seg].hinge.expect("leg hinge").group;
-                    let theta = hinge_angle(body, s, seg).0;
+                    let (theta, rate) = hinge_angle(body, s, seg);
+                    let cap_plus = muscle::cap(group, 1.0, theta, rate);
+                    let cap_minus = muscle::cap(group, -1.0, theta, rate);
+                    let g_j = weight(seg);
+                    gravity_limited |= g_j > cap_plus || -g_j > cap_minus;
+                    let (bound_plus, bound_minus) = qp::bounds(cap_plus, cap_minus, g_j);
                     qp::Hinge {
                         lever: lever(seg, contact),
-                        cap_plus: muscle::cap(group, 1.0, theta, 0.0),
-                        cap_minus: muscle::cap(group, -1.0, theta, 0.0),
+                        cap_plus,
+                        cap_minus,
+                        bound_plus,
+                        bound_minus,
                     }
                 })
                 .collect();
@@ -501,8 +629,18 @@ impl Controller {
             friction: super::FRICTION,
             right,
             heading,
-            paws,
+            paws: paws.clone(),
         });
+        self.gravity_limited = gravity_limited;
+        // What the QP asked of each of its hinges with the limb's weight, against the cap that way.
+        self.held = vec![(0.0, 0.0); body.segments.len()];
+        for (leg, paw) in paws.iter().enumerate() {
+            let Some(paw) = paw else { continue };
+            for (&seg, h) in body.legs[leg].iter().zip(&paw.hinges) {
+                let tau = h.lever.dot(self.forces.forces[leg]) + weight(seg);
+                self.held[seg] = (tau, if tau >= 0.0 { h.cap_plus } else { h.cap_minus });
+            }
+        }
 
         // The stance paws' span across the heading: the base of support.
         let base = stance.iter().map(|l| contact_of(*l).dot(right)).fold(
@@ -526,11 +664,30 @@ impl Controller {
             let (_, r) = paw_centre(body, s, leg);
             let force = self.forces.forces[leg];
             if self.in_stance(leg) {
+                // Design §6.3: τ = Jᵀ F + g − c·(θ̇ − θ̇_ref) + N·k_ns·s·(θ_stand − θ), set about the leg's own
+                // angle so k cancels. The QP owns height, pitch and fore–aft; the damper resists only motion
+                // the body isn't making; the posture term can't change the paw force.
                 let contact = contact_of(leg);
-                for &seg in segs {
+                // The paw's velocity per hinge rate.
+                let columns: Vec<Vec3> = segs.iter().map(|&seg| -lever(seg, contact)).collect();
+                let girdle = body.segments[segs[0]].parent.expect("leg parent");
+                let girdle_com = world(body, s, girdle, body.segments[girdle].com);
+                let v_girdle = s[girdle].vel + s[girdle].ang.cross(contact - girdle_com);
+                let rates = reference_rates(&columns, v_girdle);
+                let pull: Vec<f32> = segs
+                    .iter()
+                    .map(|&seg| {
+                        g.posture
+                            * strength(seg)
+                            * (self.standing_angles[seg] - hinge_angle(body, s, seg).0)
+                    })
+                    .collect();
+                let posture = null_space(&columns, &pull);
+                for (j, &seg) in segs.iter().enumerate() {
                     let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                    cmd.theta_eq =
-                        self.standing_angles[seg] + lever(seg, contact).dot(force) / cmd.k;
+                    cmd.theta_eq = hinge_angle(body, s, seg).0
+                        + (lever(seg, contact).dot(force) + weight(seg) + posture[j]) / cmd.k;
+                    cmd.theta_dot_ref = rates[j];
                     out[seg] = Some(cmd);
                 }
             } else {
@@ -700,6 +857,98 @@ mod tests {
                 ..default()
             })
             .collect()
+    }
+
+    /// Each leg's J columns at rest: the paw contact's velocity per hinge rate.
+    fn rest_columns() -> Vec<Vec<Vec3>> {
+        let s = rest_state();
+        (0..4)
+            .map(|leg| {
+                let (c, r) = paw_centre(&BODY, &s, leg);
+                let contact = c - Vec3::Y * r;
+                BODY.legs[leg]
+                    .iter()
+                    .map(|&seg| {
+                        let axis = BODY.segments[seg].hinge.unwrap().axis;
+                        axis.cross(contact - s[seg].pos)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_posture_torque_leaves_the_paw_force_alone() {
+        for columns in rest_columns() {
+            let pull = [0.7, -1.3, 0.4, 2.1];
+            let tau = null_space(&columns, &pull);
+            // J⁺ᵀ τ = (J Jᵀ)⁻¹ J τ, zero when J τ is.
+            let j_tau = columns
+                .iter()
+                .zip(&tau)
+                .fold(DVec3::ZERO, |a, (c, t)| a + c.as_dvec3() * f64::from(*t));
+            let leaked = inverse_gram(&columns) * j_tau;
+            let scale = (inverse_gram(&columns)
+                * columns
+                    .iter()
+                    .zip(&pull)
+                    .fold(DVec3::ZERO, |a, (c, t)| a + c.as_dvec3() * f64::from(*t)))
+            .length();
+            assert!(leaked.length() <= 1e-6 * scale, "{leaked} vs {scale}");
+            assert!(
+                tau.iter().any(|t| t.abs() > 1e-3),
+                "a self-motion is left to hold: {tau:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_rates_keep_the_paw_still() {
+        let v = Vec3::new(0.1, -0.05, -0.8);
+        for columns in rest_columns() {
+            let rates = reference_rates(&columns, v);
+            let paw: Vec3 = columns.iter().zip(&rates).map(|(c, r)| *c * *r).sum();
+            assert!((paw + v).length() < 1e-5, "{}", paw + v);
+        }
+    }
+
+    #[test]
+    fn the_speed_integral_holds_with_no_paw_in_contact() {
+        let sensed = Sensed {
+            segments: rest_state(),
+            load: [0.0; 4],
+        };
+        let intent = Intent {
+            speed: 1.0,
+            heading: 0.0,
+        };
+        let mut air = Controller::new(Gains::default(), 0.2);
+        air.drive_integral = 0.3;
+        air.step(&sensed, intent);
+        assert_eq!(
+            air.drive_integral, 0.3,
+            "no change across a step with no stance paw"
+        );
+        let mut ground = Controller::new(Gains::default(), 0.2).spawned([true; 4]);
+        ground.drive_integral = 0.3;
+        ground.step(&sensed, intent);
+        assert!(ground.drive_integral > 0.3, "{}", ground.drive_integral);
+    }
+
+    #[test]
+    fn trunk_loops_have_a_decay_floor() {
+        assert!((slowest_decay(1.0, 0.5) - PI).abs() < 1e-5);
+        assert!((slowest_decay(1.0, 1.0) - TAU).abs() < 1e-4);
+        let g = Gains {
+            pitch_hz: 0.123,
+            pitch_zeta: 10.56,
+            ..Gains::default()
+        };
+        assert!(!g.feasible(), "wire's pitch loop, σ 0.037 s⁻¹");
+        let raised = g.with_trunk_decay(2.5);
+        assert!(slowest_decay(raised.pitch_hz, raised.pitch_zeta) >= 2.5 - 1e-4);
+        assert_eq!(raised.pitch_zeta, g.pitch_zeta);
+        assert!(raised.feasible());
     }
 
     #[test]
