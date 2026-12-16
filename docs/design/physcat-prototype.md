@@ -146,11 +146,30 @@ ROM = angle_limit from joint_rom, with limit_compliance
 That is ζ − ωh/2 without an ω/√(1 − ω²h²) frequency term, which would make the hinge statically too stiff by
 1/(1 − ω²h²). Measured: held 0.0999 rad against 0.1, damping 0.02451 against 0.0245.
 
+**Measured across the optimiser's range.** On the fore carrier and humerus at h = 1/7680 s, with k from 0.3 to
+10 × the shoulder's strength (the stiffness limit) and c/k from 0.0015 to 0.2 s (past P0's 0.066 s), the delivered
+damping is flat at c_delivered/c = 1.00 by three measurements that agree: the steady lag behind a target ramped at
+1 rad/s (0.99–1.00 wherever the hinge had settled), the free decay after releasing a 0.1 rad hold (1.000 ± 0.002
+at every point), and the step response at P0's gains against the continuous spring-damper solution (slow pole
+15.16 /s, as asked). The compensation needs no correction at high damping, and the motor has no range in which it
+cannot deliver the damping asked, other than the c ≥ k·h floor that `motor_setting` asserts. A free decay started
+by spinning one body (200 rad/s) reads up to 2.4× too much damping: the spin gives the pair a large net angular
+momentum, so it measures a spinning two-body system, not the hinge.
+
+**Pin coupling.** The pair's true inertia about the hinge, measured with the motor off, is 6.19·10⁻⁵ kg·m², 3.9×
+the 1/w_sum = 1.60·10⁻⁵ that avian's motor assumes, because the pin couples each body's rotation to its
+translation. It moves only the fast pole (c/I, beyond what the substep resolves); the static stiffness and the
+damping stay exact.
+
 **Joints are their own entities**: avian 0.8 does not drive a joint whose component sits on a body.
 
 **Test `motor_stiffness_is_physical`.** It runs on the **lightest real pair** from the built body, the fore carrier
-and the humerus, at the highest k the gains use. The restoring torque must be k·Δθ within 5%, and ζ within 10%. If
-the damping asked is under the solver's own k·h anywhere, the substep count goes up; there is no other fallback.
+and the humerus, at the highest k the gains use. The restoring torque must be k·Δθ within 5%, and the damping
+within 10%, fitted to the free decay after releasing a 0.1 rad hold (zero angular momentum throughout) at both the
+shipped and the default gains. So that it measures what it claims, the same check must fail on a damping set 20%
+high and on a setting that leaves the solver's k·h in (at c/k = 4 substeps; that error is h/τ, under the 10% band
+above 10 substeps). If the damping asked is under the solver's own k·h anywhere, the substep count goes up; there
+is no other fallback.
 
 ## 6. The harness app and its world
 

@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
-use super::control::{SegmentState, hinge_angle};
+use super::control::{Gains, SegmentState, hinge_angle};
 use super::{Run, gains, muscle, run, scene};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
@@ -151,18 +151,18 @@ fn g1_rerun_is_byte_identical() {
 }
 
 /// Two bodies on one hinge in zero gravity: the left shoulder (fore carrier and humerus), its motor set
-/// as the harness sets it. Returns the hinge angle at each sample.
+/// as the harness sets it, under a torque pair until step `release`. Returns the hinge angle at each sample.
 #[allow(clippy::too_many_arguments)]
 fn shoulder_pair(
     k: f32,
     c: f32,
     target: f32,
     torque: f32,
-    spin: f32,
+    release: usize,
     hz: f64,
     substeps: u32,
     steps: usize,
-    setting: fn(f32, f32, f32, f32) -> (f32, f32),
+    setting: Setting,
 ) -> Vec<f32> {
     let parent = BODY.index("fore_carrier_l");
     let child = BODY.index("humerus_l");
@@ -188,7 +188,7 @@ fn shoulder_pair(
     app.cleanup();
     let h = (1.0 / (hz * f64::from(substeps))) as f32;
     let axis = hinge.axis;
-    let spawn = |world: &mut World, i: usize, t: f32, w: f32| {
+    let spawn = |world: &mut World, i: usize, t: f32| {
         let seg = &BODY.segments[i];
         world
             .spawn((
@@ -202,7 +202,6 @@ fn shoulder_pair(
                 NoAutoCenterOfMass,
                 SleepingDisabled,
                 ConstantTorque(axis * t),
-                AngularVelocity(axis * w),
                 Transform::from_translation(seg.origin),
             ))
             .id()
@@ -219,8 +218,8 @@ fn shoulder_pair(
             .dot(axis);
     let (frequency, damping_ratio) = setting(k, c, w_sum, h);
     let world = app.world_mut();
-    let a = spawn(world, parent, -torque, 0.0);
-    let b = spawn(world, child, torque, spin);
+    let a = spawn(world, parent, -torque);
+    let b = spawn(world, child, torque);
     world.spawn(
         RevoluteJoint::new(a, b)
             .with_local_anchor1(BODY.segments[child].origin - BODY.segments[parent].origin)
@@ -236,7 +235,12 @@ fn shoulder_pair(
             ),
     );
     let mut out = Vec::new();
-    for _ in 0..steps {
+    for n in 0..steps {
+        if n == release {
+            for e in [a, b] {
+                app.world_mut().get_mut::<ConstantTorque>(e).unwrap().0 = Vec3::ZERO;
+            }
+        }
         app.update();
         let mut s: Vec<SegmentState> = BODY
             .segments
@@ -261,14 +265,18 @@ fn shoulder_pair(
 }
 
 /// Design §5: the compensated motor is a spring of stiffness k (statically, within 5%) and a damper whose
-/// ratio matches c (within 10%), at the gains' stiffest hinge setting on the substep the harness uses.
+/// ratio matches c (within 10%), at the gains' stiffest hinge setting on the substep the harness uses. The
+/// damping is checked at the shipped and the default gains, and the check must catch a damping set 20% high
+/// and a setting that leaves the solver's own k·h in.
 #[test]
 fn motor_stiffness_is_physical() {
-    let g = gains();
-    let st = muscle::strength(muscle::Group::Shoulder);
-    let stiff = g.stance_stiffness.max(g.swing_stiffness);
-    let k = stiff * 0.5 * (st.plus.tau_max + st.minus.tau_max);
-    let c = k * g.stance_damping_s.max(g.swing_damping_s);
+    let shoulder = |g: &Gains| {
+        let st = muscle::strength(muscle::Group::Shoulder);
+        let k =
+            g.stance_stiffness.max(g.swing_stiffness) * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+        (k, k * g.stance_damping_s.max(g.swing_damping_s))
+    };
+    let (k, c) = shoulder(&gains());
     let hz = super::PHYSICS_HZ;
 
     // Static: a torque pair T holds the hinge at T/k; a target alone moves it there, the same sign.
@@ -278,7 +286,7 @@ fn motor_stiffness_is_physical() {
         c,
         0.0,
         torque,
-        0.0,
+        usize::MAX,
         hz,
         super::SUBSTEPS,
         480,
@@ -296,7 +304,7 @@ fn motor_stiffness_is_physical() {
         c,
         0.1,
         0.0,
-        0.0,
+        usize::MAX,
         hz,
         super::SUBSTEPS,
         480,
@@ -306,17 +314,49 @@ fn motor_stiffness_is_physical() {
     .unwrap();
     assert!((moved - 0.1).abs() < 0.005, "target 0.1 reached {moved}");
 
-    // Dynamic: free decay from a spin, one substep per step at the same substep. A linear second-order
-    // fit gives ω² = k/I and c/I, so the damping is c_fit = (c/I)·k/ω².
-    let rate = hz * f64::from(super::SUBSTEPS);
-    let theta = shoulder_pair(k, c, 0.0, 0.0, 2.0, rate, 1, 300, muscle::motor_setting);
-    let (omega, c_over_i) = fit(&theta, rate);
-    let c_fit = c_over_i * f64::from(k) / (omega * omega);
-    eprintln!("motor: k {k:.3}, c {c:.5}, ω {omega:.1} rad/s, c fitted {c_fit:.5}, held {held:.4}");
+    // Dynamic: the damping of the free decay after releasing the hold.
+    let damps = |k: f32, c: f32, setting| {
+        let c_fit = released_damping(k, c, setting);
+        eprintln!("motor: k {k:.3}, c {c:.5}, c fitted {c_fit:.5}");
+        (c_fit / f64::from(c) - 1.0).abs() < 0.1
+    };
+    for (k, c) in [(k, c), shoulder(&Gains::default())] {
+        assert!(
+            damps(k, c, muscle::motor_setting),
+            "damping off at k {k}, c {c}"
+        );
+    }
+    let high: Setting = |k, c, w, h| muscle::motor_setting(k, 1.2 * c, w, h);
+    assert!(!damps(k, c, high), "a damping 20% high passes");
+    let uncompensated: Setting = |k, c, w, _| {
+        let omega = (k * w).sqrt();
+        (omega / std::f32::consts::TAU, c * (w / k).sqrt() / 2.0)
+    };
+    let h = (1.0 / (hz * f64::from(super::SUBSTEPS))) as f32;
     assert!(
-        (c_fit / f64::from(c) - 1.0).abs() < 0.1,
-        "damping {c_fit}, want {c}"
+        !damps(k, LOW_TAU_SUBSTEPS * h * k, uncompensated),
+        "the solver's k·h passes"
     );
+}
+
+/// A motor setting: frequency and damping ratio from k, c, w_sum and the substep.
+type Setting = fn(f32, f32, f32, f32) -> (f32, f32);
+
+/// The damping time constant c/k, in substeps, at which the uncompensated check runs. Leaving k·h in adds
+/// h/τ, so it must be under 10 substeps to show against the 10% band; `motor_setting` allows down to 1.
+const LOW_TAU_SUBSTEPS: f32 = 4.0;
+
+/// Holds the shoulder pair at 0.1 rad with a torque pair, releases it and fits the free decay, one substep
+/// per step at the harness's substep. The pair starts and stays at zero angular momentum, so the decay is
+/// the hinge's alone. A linear second-order fit gives ω² = k/I and c/I, so the damping is c_fit = (c/I)·k/ω².
+fn released_damping(k: f32, c: f32, setting: Setting) -> f64 {
+    let rate = super::PHYSICS_HZ * f64::from(super::SUBSTEPS);
+    let tau = f64::from(c / k);
+    let hold = ((10.0 * tau).max(0.05) * rate) as usize;
+    let decay = ((3.0 * tau).max(0.02) * rate) as usize;
+    let theta = shoulder_pair(k, c, 0.0, 0.1 * k, hold, rate, 1, hold + decay, setting);
+    let (omega, c_over_i) = fit(&theta[hold..], rate);
+    c_over_i * f64::from(k) / (omega * omega)
 }
 
 /// Fits θ[n+1] = a·θ[n] + b·θ[n−1] (exact for a sampled linear second-order system) and maps its poles
