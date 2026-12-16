@@ -269,6 +269,7 @@ fn add_camera_fog(mut commands: Commands, cameras: Query<Entity, Added<Camera3d>
 mod tests {
     use super::*;
     use crate::cat::Cat;
+    use crate::movement::CatBody;
 
     fn count(app: &mut App) -> usize {
         app.world_mut()
@@ -302,9 +303,9 @@ mod tests {
         let loaded = app.world().resource::<LoadedCourse>();
         assert_eq!(loaded.stem, "no-such-course");
         let start = loaded.file.start.at;
-        assert_eq!(
-            app.world().get::<Transform>(cat).unwrap().translation,
-            start
-        );
+        // The start is where the body's centre goes; the origin is the ground point under it.
+        let centre =
+            app.world().get::<Transform>(cat).unwrap().translation + CatBody::default().centre();
+        assert!(centre.abs_diff_eq(start, 1e-5), "{centre} vs {start}");
     }
 }

@@ -20,17 +20,17 @@
 
 use std::f32::consts::{PI, TAU};
 
-use avian3d::prelude::{AngularVelocity, Rotation};
+use avian3d::prelude::{AngularVelocity, Position, Rotation};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
 use crate::cat::skeleton::{BONES, rest_root_space};
-use crate::movement::{Landing, MoveSet, MoveState, Movement};
+use crate::movement::{CatBody, Landing, MoveSet, MoveState, Movement};
 use crate::tuning::register_tuning;
 
-use super::math::{smoothstep, step_toward};
+use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{Shift, SourcePose, rest_local};
 
 /// The bones between the hips and the shoulders: the waist the two halves twist about.
@@ -113,8 +113,6 @@ pub struct LandingPoseTuning {
     pub front_turn_legs: LegBend,
     /// Fore legs while the rear turns (extended) and hind legs (tucked).
     pub rear_turn_legs: LegBend,
-    /// Standing height of the back over the ground, m; compression is a share of it.
-    pub standing_height_m: f32,
     /// How far the body sinks at the gentlest land, as a share of standing height.
     pub compress_min: f32,
     /// How far it sinks at a full-strength land.
@@ -166,7 +164,6 @@ impl Default for LandingPoseTuning {
                 tibia_deg: -80.0,
                 tarsus_deg: 55.0,
             },
-            standing_height_m: 0.25,
             compress_min: 0.2,
             compress_max: 0.5,
             compress_stumble: 0.55,
@@ -208,14 +205,15 @@ impl LandingPoseTuning {
         (front + rear) / 2.0
     }
 
-    /// How far the fore and hind legs have sunk, m, `t` s into a touch-down of `duration_s` s.
-    fn sink(&self, landing: &Landing, t: f32, duration_s: f32) -> (f32, f32) {
+    /// How far the fore and hind legs have sunk, m, `t` s into a touch-down of `duration_s` s, as shares
+    /// of `standing_m`, the body's standing height (`CatBody::standing_m`).
+    fn sink(&self, landing: &Landing, t: f32, duration_s: f32, standing_m: f32) -> (f32, f32) {
         let share = if landing.stumble {
             self.compress_stumble
         } else {
             self.compress_min + (self.compress_max - self.compress_min) * landing.strength
         };
-        let depth = share * self.standing_height_m;
+        let depth = share * standing_m;
         let envelope = |delay: f32| {
             let deepest = delay + self.absorb_s;
             smoothstep(delay, deepest, t)
@@ -348,23 +346,25 @@ fn righting_axis(rotation: Quat) -> Vec3 {
     })
 }
 
-/// In the air, turns the body's roll and pitch towards upright on the righting timeline. The yaw is the
-/// run code's; on the ground nothing changes.
+/// What the righting turns: the cat's transform and its physics body.
+type RightedCat<'a> = (
+    &'a Movement,
+    &'a mut Transform,
+    &'a mut Position,
+    &'a mut Rotation,
+    &'a mut AngularVelocity,
+    &'a mut Righting,
+);
+
+/// In the air, turns the body's roll and pitch towards upright on the righting timeline, about the body's
+/// centre. The yaw is the run code's; on the ground nothing changes.
 fn right_body(
     time: Res<Time>,
     tuning: Res<LandingPoseTuning>,
-    mut cats: Query<
-        (
-            &Movement,
-            &mut Transform,
-            &mut Rotation,
-            &mut AngularVelocity,
-            &mut Righting,
-        ),
-        With<Cat>,
-    >,
+    body: Res<CatBody>,
+    mut cats: Query<RightedCat, With<Cat>>,
 ) {
-    for (movement, mut transform, mut rotation, mut spin, mut righting) in &mut cats {
+    for (movement, mut transform, mut position, mut rotation, mut spin, mut righting) in &mut cats {
         if movement.state != MoveState::Airborne || movement.grounded {
             righting.set_if_neq(Righting::default());
             continue;
@@ -390,8 +390,12 @@ fn right_body(
         spin.0 = Vec3::new(0.0, spin.y, 0.0);
         if tilt > target + 1e-4 {
             let turned = Quat::from_axis_angle(righting_axis(current), tilt - target) * current;
+            let centre = transform.translation + current * body.centre();
+            let origin = centre - turned * body.centre();
             transform.rotation = turned;
             rotation.0 = turned;
+            transform.translation = origin;
+            position.0 = origin;
         }
     }
 }
@@ -478,17 +482,18 @@ enum Act {
 }
 
 /// The touch-down's pose for `act`.
-fn touch_pose(act: Act, tuning: &LandingPoseTuning) -> SourcePose {
+fn touch_pose(act: Act, tuning: &LandingPoseTuning, body: &CatBody) -> SourcePose {
     let mut turns = Turns::default();
     let (shift, free) = match &act {
         Act::Land { landing, landing_t } => {
-            let (fore, hind) = tuning.sink(landing, *landing_t, landing.duration_s);
+            let (fore, hind) =
+                tuning.sink(landing, *landing_t, landing.duration_s, body.standing_m);
             (compress(&mut turns, fore, hind, tuning), 0.0)
         }
         Act::Roll { landing, roll_t } => {
             let duration = landing.duration_s.max(1e-3);
             let absorb_end = tuning.roll_absorb * duration;
-            let (fore, hind) = tuning.sink(landing, *roll_t, absorb_end);
+            let (fore, hind) = tuning.sink(landing, *roll_t, absorb_end, body.standing_m);
             let sunk = compress(&mut turns, fore, hind, tuning);
             let s = *roll_t / duration;
             let curl = Window::new(tuning.roll_absorb * 0.5, 1.0).bump(s);
@@ -523,21 +528,25 @@ fn touch_pose(act: Act, tuning: &LandingPoseTuning) -> SourcePose {
 pub(super) fn pose(
     state: &mut LandingPoseState,
     tuning: &LandingPoseTuning,
-    time: &Time,
+    body: &CatBody,
+    clock: Clock,
     movement: &Movement,
     landing: &Landing,
     righting: &Righting,
 ) -> [SourcePose; 2] {
-    let dt = time.delta_secs();
-    let right = (movement.state == MoveState::Airborne && righting.active).then_some(*righting);
+    let dt = clock.dt;
+    let right = (movement.state == MoveState::Airborne && righting.active).then_some(Righting {
+        time_s: clock.back(righting.time_s),
+        ..*righting
+    });
     let touch = match movement.state {
         MoveState::Land => Some(Act::Land {
             landing: landing.clone(),
-            landing_t: movement.time_in_state,
+            landing_t: clock.back(movement.time_in_state),
         }),
         MoveState::Roll => Some(Act::Roll {
             landing: landing.clone(),
-            roll_t: movement.time_in_state,
+            roll_t: clock.back(movement.time_in_state),
         }),
         _ => None,
     };
@@ -551,7 +560,7 @@ pub(super) fn pose(
         state
             .touch
             .step(touch, dt, tuning.release_s)
-            .map(|(act, w)| weighed(touch_pose(act, tuning), w))
+            .map(|(act, w)| weighed(touch_pose(act, tuning, body), w))
             .unwrap_or_default(),
     ]
 }
@@ -626,13 +635,14 @@ mod tests {
     fn landings_sink_fore_legs_first_and_harder_falls_deeper() {
         let tuning = LandingPoseTuning::default();
         let landing = |strength| landing(strength, 0.2);
-        let (fore, hind) = tuning.sink(&landing(0.5), 0.03, 0.2);
+        let standing = CatBody::default().standing_m;
+        let (fore, hind) = tuning.sink(&landing(0.5), 0.03, 0.2, standing);
         assert!(fore > 0.0 && hind == 0.0, "{fore} {hind}");
-        let deepest = |strength| tuning.sink(&landing(strength), 0.09, 0.2);
+        let deepest = |strength| tuning.sink(&landing(strength), 0.09, 0.2, standing);
         let (soft, hard) = (deepest(0.0), deepest(1.0));
         assert!(hard.0 > soft.0 && hard.1 > soft.1);
         assert!((soft.0 - 0.2 * 0.25).abs() < 0.01, "{soft:?}");
-        assert_eq!(tuning.sink(&landing(1.0), 0.2, 0.2), (0.0, 0.0));
+        assert_eq!(tuning.sink(&landing(1.0), 0.2, 0.2, standing), (0.0, 0.0));
     }
 
     #[test]
@@ -644,7 +654,7 @@ mod tests {
                 landing: landing.clone(),
                 roll_t: t,
             };
-            solved(&touch_pose(act, &tuning))["pelvis"]
+            solved(&touch_pose(act, &tuning, &CatBody::default()))["pelvis"]
         };
         let rest = solve(&standing(), &[])["pelvis"];
         // Upside down half way through, back on its feet at the end.

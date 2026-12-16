@@ -23,6 +23,7 @@ use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
 use crate::input::{CatInput, ViewYaw, stick_world};
+use crate::pose::math::{angle_diff, dir_of, yaw_of};
 use crate::tuning::register_tuning;
 
 /// Stick deflection below this counts as no input.
@@ -275,20 +276,6 @@ pub fn turn_toward(heading: f32, wanted: f32, max_step: f32) -> f32 {
     } else {
         heading + max_step.copysign(diff)
     }
-}
-
-/// `to - from`, wrapped into [-π, π].
-fn angle_diff(from: f32, to: f32) -> f32 {
-    (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
-}
-
-/// Yaw of a horizontal direction, with yaw 0 facing -Z (the cat's forward).
-fn yaw_of(dir: Vec3) -> f32 {
-    (-dir.x).atan2(-dir.z)
-}
-
-fn dir_of(yaw: f32) -> Vec3 {
-    Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
 }
 
 /// The direction the body runs in, rad of yaw. Turns at a limited rate; the body follows it.

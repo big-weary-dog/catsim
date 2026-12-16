@@ -34,7 +34,7 @@ use bevy_tnua::{TnuaMotor, TnuaPipelineSystems, TnuaUserControlsSystems, TnuaVel
 use serde::{Deserialize, Serialize};
 
 use super::MoveSet;
-use super::body::{BODY_RADIUS_M, CatControl};
+use super::body::CatControl;
 use super::run::RunTuning;
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
@@ -498,9 +498,8 @@ fn decide_jump(
             let horizontal = movement.velocity.xz();
             let aim = stick.normalize_or_zero();
             let velocity = tuning.launch_velocity(kind, horizontal, aim, g);
-            let feet = transform.translation - Vec3::Y * (BODY_RADIUS_M + run.step_height_m);
             let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-            let velocity = tuning.assist(feet, velocity, g, |from, to| {
+            let velocity = tuning.assist(transform.translation, velocity, g, |from, to| {
                 let (direction, length) = Dir3::new_and_length(to - from).ok()?;
                 let hit = spatial.cast_ray(from, direction, length, true, &filter)?;
                 Some((from + direction * hit.distance, hit.normal))
@@ -812,7 +811,7 @@ mod tests {
         use bevy::time::TimeUpdateStrategy;
 
         use super::*;
-        use crate::movement::body::BodyPlugin;
+        use crate::movement::body::{BodyPlugin, CatBody};
         use crate::movement::run::RunPlugin;
         use crate::movement::state::StatePlugin;
 
@@ -855,13 +854,14 @@ mod tests {
             }
         }
 
-        /// Spawns the cat at `at` facing +X and lets it settle.
+        /// Spawns the cat with its body's centre at `at`, facing +X, and lets it settle.
         fn spawn_cat(app: &mut App, at: Vec3) -> Entity {
+            let origin = at - app.world().resource::<CatBody>().centre();
             let cat = app
                 .world_mut()
                 .spawn((
                     Cat,
-                    Transform::from_translation(at)
+                    Transform::from_translation(origin)
                         .with_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
                 ))
                 .id();
@@ -913,8 +913,9 @@ mod tests {
             // Let go of jump, and of the stick once down, so it does not run on off the far edge.
             step(&mut app, 0.6, |input| input.jump = false);
             step(&mut app, 1.0, |input| *input = CatInput::default());
+            // The origin is on the ground: on the platform's top.
             let position = app.world().get::<Transform>(cat).unwrap().translation;
-            assert!(position.y > 0.75 && position.x > 2.0, "at {position}");
+            assert!(position.y > 0.55 && position.x > 2.0, "at {position}");
         }
 
         #[test]

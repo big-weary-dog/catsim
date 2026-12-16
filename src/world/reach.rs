@@ -23,9 +23,7 @@ use avian3d::prelude::Gravity;
 use bevy::prelude::*;
 
 use super::course::{BlockDef, CourseFile};
-use crate::movement::{
-    BODY_RADIUS_M, ClimbTuning, JumpKind, JumpTuning, LandingTuning, ROOM, RunTuning,
-};
+use crate::movement::{CatBody, ClimbTuning, JumpKind, JumpTuning, LandingTuning, ROOM, RunTuning};
 use crate::tuning::load_or_default;
 
 pub(crate) struct ReachPlugin;
@@ -57,7 +55,7 @@ const EPS: f32 = 1e-3;
 )]
 pub(crate) struct ReachLimits {
     /// Highest top above the cat's own the cat climbs onto, m. The best of four moves, from standing
-    /// with the body's centre `stand` = `BODY_RADIUS_M` + `step_height_m` (0.12 + 0.08 = 0.2 m) up:
+    /// with the body's centre `stand` = `CatBody::float_m` (the hips' height, 0.2 m) up:
     /// a mantle reaches `stand + ledge_reach_up_m` (0.2 + 0.55 = 0.75), a vault `vault_max_height_m`
     /// (0.45), a full jump then a ledge grab `stand + max_height_m + grab_high_m` (0.2 + 0.86 + 0.3 =
     /// 1.36) and a wall scramble then a grab `stand + scramble_max_height_m + grab_high_m` (0.2 + 1.6 +
@@ -78,8 +76,9 @@ pub(crate) struct ReachLimits {
     /// Narrowest top, either way across, the cat lands on, m: the crouched cat's width on a ledge
     /// (`ROOM.x`, 0.2) divided by the margin ≈ 0.24.
     pub min_top_m: f32,
-    /// Room the cat needs over a top to stand on it, m: the standing body's top, `2 × BODY_RADIUS_M +
-    /// step_height_m` (0.24 + 0.08 = 0.32), divided by the margin ≈ 0.38.
+    /// Room the cat needs over a top to stand on it, m: the standing body's top, `CatBody::float_m +
+    /// radius_m` (0.2 + 0.12 = 0.32, the radius leaving `step_height_m` under the capsule), divided by the
+    /// margin ≈ 0.38.
     pub headroom_m: f32,
     /// The jump tuning, for the arcs `max_gap` traces.
     jump: JumpTuning,
@@ -117,7 +116,8 @@ impl ReachLimits {
         landing: &LandingTuning,
         g: f32,
     ) -> Self {
-        let stand = BODY_RADIUS_M + run.step_height_m;
+        let body = CatBody::new(run.step_height_m);
+        let stand = body.float_m;
         let climb_m = [
             stand + climb.ledge_reach_up_m,
             climb.vault_max_height_m,
@@ -143,7 +143,7 @@ impl ReachLimits {
             running_gap_m: 0.0,
             safe_drop_m,
             min_top_m: ROOM.x / SAFETY_MARGIN,
-            headroom_m: (2.0 * BODY_RADIUS_M + run.step_height_m) / SAFETY_MARGIN,
+            headroom_m: (body.float_m + body.radius_m) / SAFETY_MARGIN,
             jump: jump.clone(),
             g,
             run_speed_mps: run.gallop_speed_mps * jump.run_carry,

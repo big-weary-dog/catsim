@@ -4,9 +4,9 @@
 use super::{ALL, checks};
 
 checks! {
-    #[ignore = "baseline 0.5374 m (worst, a-drop-05; 15 scenes fail), target 0-0.03 m"]
+    #[ignore = "0.053 walk/trot/turn-walk/camera-walls, 0.062 gallop, 0.090 prowl/turn-trot, 0.105 charge/jump-ledge, 0.123 jump-long, 0.145 drop-05, 0.147 drop-10, 0.076 righting, 0.143 strafe, 0.138 turn-gallop m (was 0.537): the gait drops and the crouch move the pelvis by design until skeleton-to-reference and gait-engine; target 0-0.03 m"]
     inv_pelvis_body_offset: "inv_pelvis_body_offset" in ALL, at Capture;
-    // Not yet in a-jump-long (0.053 m) or a-drop-10 (0.013 m): the touch-down.
+    // Not yet in a-jump-long (0.055 m) or a-drop-10 (0.014 m): the touch-down.
     inv_no_hover: "inv_no_hover" in &[
         "a-walk",
         "a-trot",
@@ -22,8 +22,7 @@ checks! {
         "a-turn-gallop",
         "a-camera-walls",
     ], at Capture;
-    #[ignore = "baseline 0.0662 m (worst, a-drop-10; 11 scenes fail), target at most 0.01 m"]
     inv_root_continuity: "inv_root_continuity" in ALL, at Split;
-    #[ignore = "baseline 0.1764 m (worst, a-drop-10; 12 scenes fail), target at most 0.01 m"]
+    #[ignore = "0.2506 m (worst, a-drop-05; 4 scenes fail, was 0.1764 m and 12): the worst are the first frames after a scene places the cat, the gait's smoothed ground height lagging the move; target at most 0.01 m"]
     inv_pelvis_continuity: "inv_pelvis_continuity" in ALL, at Split;
 }

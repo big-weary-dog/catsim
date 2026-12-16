@@ -9,11 +9,11 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
 
-use super::math::{smoothstep, step_toward};
+use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{SourcePose, rest_local};
 use crate::cat::skeleton::BONES;
 use crate::cat::{Cat, bone_def};
-use crate::movement::{BODY_LENGTH_M, Climb, ClimbShape, ClimbTuning, Keyed, WALL_GAP_M};
+use crate::movement::{CatBody, Climb, ClimbShape, ClimbTuning, Keyed, WALL_GAP_M};
 
 /// The bones the body bends through, pelvis to shoulders.
 const SPINE_BONES: [&str; 6] = [
@@ -22,8 +22,18 @@ const SPINE_BONES: [&str; 6] = [
 /// Where the shoulders sit from the point the fore paws hold (the edge, or the wall in front of the
 /// nose), in the root's space: a little below and back, m.
 const SHOULDER_FROM_HOLD: Vec3 = Vec3::new(0.0, -0.06, 0.05);
-/// What the fore paws hold while scrambling, in the root's space: the wall just above the nose, m.
-const SCRAMBLE_HOLD: Vec3 = Vec3::new(0.0, 0.14, -(BODY_LENGTH_M / 2.0 + WALL_GAP_M));
+/// How far above the body's centre the fore paws hold the wall while scrambling, m.
+const SCRAMBLE_HOLD_ABOVE_M: f32 = 0.14;
+
+/// What the fore paws hold while scrambling, in the root's space: the wall just above the nose.
+fn scramble_hold(body: &CatBody) -> Vec3 {
+    body.centre()
+        + Vec3::new(
+            0.0,
+            SCRAMBLE_HOLD_ABOVE_M,
+            -(body.length_m / 2.0 + WALL_GAP_M),
+        )
+}
 
 /// The pose a keyed move asks for, at full weight.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -60,7 +70,13 @@ fn add_climb_pose(add: On<Add<Cat>>, mut commands: Commands) {
 }
 
 /// The frame keyed move `keyed` asks for `time` s in, for a cat whose root is at `root`.
-fn climb_frame(keyed: &Keyed, time: f32, root: &Transform, t: &ClimbTuning) -> ClimbFrame {
+fn climb_frame(
+    keyed: &Keyed,
+    time: f32,
+    root: &Transform,
+    t: &ClimbTuning,
+    body: &CatBody,
+) -> ClimbFrame {
     let local = |p: Vec3| root.rotation.inverse() * (p - root.translation);
     let frame = ClimbFrame { time, ..default() };
     match keyed {
@@ -96,7 +112,7 @@ fn climb_frame(keyed: &Keyed, time: f32, root: &Transform, t: &ClimbTuning) -> C
         }
         Keyed::Scramble { .. } => ClimbFrame {
             shape: t.scramble,
-            shoulders: Some((SCRAMBLE_HOLD + SHOULDER_FROM_HOLD, 1.0)),
+            shoulders: Some((scramble_hold(body) + SHOULDER_FROM_HOLD, 1.0)),
             scrabble_fore: 1.0,
             scrabble_hind: 1.0,
             ..frame
@@ -158,18 +174,19 @@ fn bone_deg(name: &str, frame: &ClimbFrame, t: &ClimbTuning) -> Option<f32> {
 pub(super) fn pose(
     state: &mut ClimbPose,
     tuning: &ClimbTuning,
-    time: &Time,
+    body: &CatBody,
+    clock: Clock,
     climb: &Climb,
     root: &Transform,
 ) -> SourcePose {
     let (target, secs) = match &climb.keyed {
         Some(keyed) => {
-            state.frame = climb_frame(keyed, climb.time, root, tuning);
+            state.frame = climb_frame(keyed, clock.back(climb.time), root, tuning, body);
             (1.0, tuning.pose_in_s)
         }
         None => (0.0, tuning.pose_out_s),
     };
-    state.cover = step_toward(state.cover, target, time.delta_secs() / secs.max(1e-3));
+    state.cover = step_toward(state.cover, target, clock.dt / secs.max(1e-3));
     let weight = smoothstep(0.0, 1.0, state.cover);
     if weight <= 0.0 {
         return SourcePose::default();
@@ -215,12 +232,17 @@ mod tests {
     #[test]
     fn weight_eases_in_and_holds_the_frame_on_the_way_out() {
         let tuning = ClimbTuning::default();
-        let mut time = Time::<()>::default();
-        time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
         let mut state = ClimbPose::default();
         let mut climb = Climb::default();
         let root = Transform::default();
-        let first = pose(&mut state, &tuning, &time, &climb, &root);
+        let first = pose(
+            &mut state,
+            &tuning,
+            &CatBody::default(),
+            Clock::frame(1.0 / 60.0),
+            &climb,
+            &root,
+        );
         assert_eq!(first.weight, 0.0);
         climb.keyed = Some(Keyed::Scramble {
             normal: Vec3::Z,
@@ -229,13 +251,28 @@ mod tests {
         });
         let mut last = 0.0;
         for _ in 0..10 {
-            let w = pose(&mut state, &tuning, &time, &climb, &root).weight;
+            let w = pose(
+                &mut state,
+                &tuning,
+                &CatBody::default(),
+                Clock::frame(1.0 / 60.0),
+                &climb,
+                &root,
+            )
+            .weight;
             assert!(w >= last && w - last < 0.5, "{last} to {w}");
             last = w;
         }
         assert_eq!(last, 1.0);
         climb.keyed = None;
-        let out = pose(&mut state, &tuning, &time, &climb, &root);
+        let out = pose(
+            &mut state,
+            &tuning,
+            &CatBody::default(),
+            Clock::frame(1.0 / 60.0),
+            &climb,
+            &root,
+        );
         assert!(out.weight > 0.5 && out.weight < 1.0, "{}", out.weight);
         assert!(
             out.pelvis.is_some(),

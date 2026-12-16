@@ -14,7 +14,7 @@ use crate::cat::Cat;
 use crate::movement::Movement;
 use crate::tuning::register_tuning;
 
-use super::math::{angle_diff, ease, smoothstep};
+use super::math::{angle_diff, ease, smoothstep, yaw_of};
 use super::solve::SourcePose;
 
 const TAIL_BONES: [&str; 8] = [
@@ -151,7 +151,7 @@ pub(super) fn pose(
         let forward = root.rotation * Vec3::NEG_Z;
         let now = Signals {
             velocity: root.rotation.inverse() * movement.velocity,
-            yaw: (-forward.x).atan2(-forward.z),
+            yaw: yaw_of(forward),
             lean: (root.rotation.inverse() * Vec3::Y).x,
         };
         let drive = match &mut state.smooth {

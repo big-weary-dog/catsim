@@ -12,7 +12,7 @@ mod air;
 mod climb;
 mod gait;
 mod landing;
-mod math;
+pub(crate) mod math;
 mod solve;
 mod tail;
 

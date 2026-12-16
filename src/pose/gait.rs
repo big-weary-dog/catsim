@@ -27,7 +27,7 @@ use super::math::{angle_diff, ease, smoothstep, step_toward};
 use super::solve::{Body, LEGS, Locomotion, Paw, SourcePose, pelvis, rest_local, root_of};
 use crate::capture::{AddCaptureScene, CAPTURE_HZ, CaptureScene, ScriptedInput};
 use crate::cat::skeleton::{CatBones, rest_root_space};
-use crate::movement::{MoveState, Movement};
+use crate::movement::{CatBody, MoveState, Movement};
 use crate::tuning::register_tuning;
 
 const GRAVITY: f32 = 9.81;
@@ -41,8 +41,6 @@ const PROBE_RANGE_M: f32 = 0.3;
 #[reflect(Resource)]
 #[serde(default)]
 pub struct GaitTuning {
-    /// Leg length `h` in the stride formula (hip and shoulder height), m.
-    pub leg_height_m: f32,
     /// `c` in the stride length `λ = c·h·Fr^0.3`.
     pub stride_coeff: f32,
     /// Stride length multiplier in the prowl: fewer, longer, careful steps.
@@ -103,8 +101,6 @@ pub struct GaitTuning {
     pub prowl_neck_deg: f32,
     /// How far the shoulder blades rise above the back in the prowl, m.
     pub prowl_scapula_rise_m: f32,
-    /// Height of the body root over the ground when standing (the controller's float), m.
-    pub ride_height_m: f32,
     /// Smoothing of the ground height under the body.
     pub ground_smooth_s: f32,
     /// Furthest a planted paw may stay from under its hip or shoulder before it slides, m.
@@ -114,7 +110,6 @@ pub struct GaitTuning {
 impl Default for GaitTuning {
     fn default() -> Self {
         Self {
-            leg_height_m: 0.25,
             stride_coeff: 2.3,
             prowl_stride_scale: 1.3,
             swing_time_s: 0.18,
@@ -151,7 +146,6 @@ impl Default for GaitTuning {
             prowl_height_ratio: 0.56,
             prowl_neck_deg: -25.0,
             prowl_scapula_rise_m: 0.02,
-            ride_height_m: 0.2,
             ground_smooth_s: 0.05,
             max_plant_reach_m: 0.25,
         }
@@ -179,17 +173,18 @@ const SPINE: [&str; 6] = [
 ];
 
 impl GaitTuning {
-    /// Stride length at `speed`, m; `prowl` (0–1) blends in the prowl's longer stride.
-    pub fn stride_length(&self, speed: f32, prowl: f32) -> f32 {
-        let h = self.leg_height_m;
+    /// Stride length at `speed`, m; `prowl` (0–1) blends in the prowl's longer stride. The leg height `h`
+    /// in the formula is the body's standing height.
+    pub fn stride_length(&self, body: &CatBody, speed: f32, prowl: f32) -> f32 {
+        let h = body.standing_m;
         let froude = speed * speed / (GRAVITY * h);
         let scale = 1.0.lerp(self.prowl_stride_scale, prowl);
         scale * self.stride_coeff * h * froude.powf(0.3)
     }
 
     /// Strides per second at `speed`.
-    pub fn stride_frequency(&self, speed: f32, prowl: f32) -> f32 {
-        let stride = self.stride_length(speed, prowl);
+    pub fn stride_frequency(&self, body: &CatBody, speed: f32, prowl: f32) -> f32 {
+        let stride = self.stride_length(body, speed, prowl);
         if stride > 1e-4 { speed / stride } else { 0.0 }
     }
 
@@ -276,18 +271,20 @@ impl Default for GaitState {
 /// What the gait reads from the body this frame.
 pub(super) struct Frame {
     dt: f32,
-    /// The `Cat` root's world transform (yaw only).
+    /// The `Cat` root's world transform (yaw only): the ground point under the cat.
     root: Transform,
+    body: CatBody,
     velocity: Vec3,
     state: MoveState,
     crouch: f32,
 }
 
 impl Frame {
-    pub(super) fn new(time: &Time, root: &Transform, movement: &Movement) -> Self {
+    pub(super) fn new(time: &Time, root: &Transform, body: &CatBody, movement: &Movement) -> Self {
         Self {
             dt: time.delta_secs(),
             root: *root,
+            body: *body,
             velocity: movement.velocity,
             state: movement.state,
             crouch: movement.crouch,
@@ -300,11 +297,10 @@ pub(super) fn ground_probe(
     spatial: &SpatialQuery,
     cat: Entity,
     root: &Transform,
-    tuning: &GaitTuning,
 ) -> impl Fn(Vec2) -> Option<f32> {
     let filter = SpatialQueryFilter::from_excluded_entities([cat]);
     let top = root.translation.y + PROBE_ABOVE_M;
-    let reach = PROBE_ABOVE_M + tuning.ride_height_m + PROBE_RANGE_M;
+    let reach = PROBE_ABOVE_M + PROBE_RANGE_M;
     move |xz: Vec2| {
         spatial
             .cast_ray(
@@ -360,8 +356,8 @@ impl GaitState {
         );
         let moving = self.moving;
 
-        let stride = t.stride_length(speed, w[PROWL]);
-        let frequency = t.stride_frequency(speed, w[PROWL]);
+        let stride = t.stride_length(&frame.body, speed, w[PROWL]);
+        let frequency = t.stride_frequency(&frame.body, speed, w[PROWL]);
         self.phase = (self.phase + frequency * dt).rem_euclid(1.0);
         let phase = self.phase;
         let duty = t.duty(frequency, w[PROWL]);
@@ -376,10 +372,11 @@ impl GaitState {
             ],
         );
 
-        // Ground under the body; in the air the legs hang at standing length.
-        let floating = root.translation.y - t.ride_height_m;
+        // Ground under the body (the root, on the ground when standing); in the air the legs hang at
+        // standing length.
+        let floating = root.translation.y;
         let under = ground(root.translation.xz())
-            .filter(|y| grounded && root.translation.y - y < t.ride_height_m + PROBE_RANGE_M)
+            .filter(|y| grounded && root.translation.y - y < PROBE_RANGE_M)
             .unwrap_or(floating);
         // Smoothed over steps on the ground. In the air it follows the body, or a fall leaves it behind,
         // and it jumps with a body moved further than a step.
@@ -591,7 +588,7 @@ fn gait_scenes() -> [GaitScene; 4] {
 /// Nine snaps across one stride once the gait has settled (the last repeats the first's pose).
 fn stride_snaps(tuning: &GaitTuning, scene: &GaitScene) -> Vec<f32> {
     let prowl = if scene.input.prowl { 1.0 } else { 0.0 };
-    let period = 1.0 / tuning.stride_frequency(scene.speed_mps, prowl);
+    let period = 1.0 / tuning.stride_frequency(&CatBody::default(), scene.speed_mps, prowl);
     let hz = CAPTURE_HZ as f32;
     let mut frames: Vec<u32> = (0..=8)
         .map(|k| ((scene.settle_s + period * k as f32 / 8.0) * hz).round() as u32)
@@ -667,21 +664,25 @@ mod tests {
     #[test]
     fn stride_matches_the_motion_study() {
         let t = GaitTuning::default();
+        let b = CatBody::default();
         // § 1: 0.32 m at 0.6 m/s, 0.56 m at 1.5, 0.93 m at 3.5.
         for (speed, stride, hz) in [(0.6, 0.32, 1.9), (1.5, 0.56, 2.7), (3.5, 0.93, 3.8)] {
             assert!(
-                (t.stride_length(speed, 0.0) - stride).abs() < 0.015,
+                (t.stride_length(&b, speed, 0.0) - stride).abs() < 0.015,
                 "{speed}"
             );
-            assert!((t.stride_frequency(speed, 0.0) - hz).abs() < 0.1, "{speed}");
+            assert!(
+                (t.stride_frequency(&b, speed, 0.0) - hz).abs() < 0.1,
+                "{speed}"
+            );
         }
         // Duty factors: walk ≈ 0.65, trot ≈ 0.5, gallop ≈ 0.35, prowl 0.8.
-        let duty = |speed: f32, prowl: f32| t.duty(t.stride_frequency(speed, prowl), prowl);
+        let duty = |speed: f32, prowl: f32| t.duty(t.stride_frequency(&b, speed, prowl), prowl);
         assert!((duty(0.6, 0.0) - 0.65).abs() < 0.03);
         assert!((duty(1.5, 0.0) - 0.5).abs() < 0.03);
         assert!((duty(3.5, 0.0) - 0.33).abs() < 0.03);
         assert!(duty(0.25, 1.0) >= 0.8);
-        assert_eq!(t.stride_frequency(0.0, 0.0), 0.0);
+        assert_eq!(t.stride_frequency(&b, 0.0, 0.0), 0.0);
     }
 
     /// Runs a cat across flat ground along -Z at `speed` for `secs`, calling `check` with the stride
@@ -707,10 +708,11 @@ mod tests {
         let mut gait = GaitState::default();
         let frames = (secs / DT) as usize;
         for n in 0..frames {
-            let root = Transform::from_xyz(0.0, t.ride_height_m, -speed * DT * n as f32);
+            let root = Transform::from_xyz(0.0, 0.0, -speed * DT * n as f32);
             let frame = Frame {
                 dt: DT,
                 root,
+                body: CatBody::default(),
                 velocity: Vec3::NEG_Z * speed,
                 state,
                 crouch,
@@ -817,7 +819,8 @@ mod tests {
             let yaw = 2.0 * DT * n as f32;
             let frame = Frame {
                 dt: DT,
-                root: Transform::from_xyz(0.0, 0.2, 0.0).with_rotation(Quat::from_rotation_y(yaw)),
+                root: Transform::from_rotation(Quat::from_rotation_y(yaw)),
+                body: CatBody::default(),
                 velocity: Quat::from_rotation_y(yaw) * Vec3::NEG_Z * 2.0,
                 state: MoveState::Trot,
                 crouch: 0.0,
@@ -836,7 +839,8 @@ mod tests {
         let mut gait = GaitState::default();
         let frame = |state| Frame {
             dt: DT,
-            root: Transform::from_xyz(0.0, 0.2, 0.0),
+            root: Transform::IDENTITY,
+            body: CatBody::default(),
             velocity: Vec3::NEG_Z * 1.0,
             state,
             crouch: 0.0,
@@ -869,8 +873,8 @@ mod tests {
         for scene in gait_scenes() {
             let snaps = stride_snaps(&t, &scene);
             assert!(snaps.len() >= 8, "{}: {snaps:?}", scene.name);
-            let period = 1.0
-                / t.stride_frequency(scene.speed_mps, if scene.input.prowl { 1.0 } else { 0.0 });
+            let prowl = if scene.input.prowl { 1.0 } else { 0.0 };
+            let period = 1.0 / t.stride_frequency(&CatBody::default(), scene.speed_mps, prowl);
             let span = snaps.last().unwrap() - snaps[0];
             assert!(
                 (span - period).abs() < 1.0 / CAPTURE_HZ as f32,

@@ -9,7 +9,10 @@ pub use skeleton::{CatBones, bone_def};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 
-/// Where the cat starts, in world space.
+use crate::movement::CatBody;
+
+/// Where the cat's body centre starts, in world space; its origin (the ground point under it) starts
+/// `CatBody::centre` lower.
 pub const CAT_SPAWN: Vec3 = Vec3::new(0.0, 0.5, 0.0);
 
 /// Marks the cat's root entity.
@@ -34,12 +37,13 @@ fn spawn_cat(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    body: Res<CatBody>,
 ) {
     let cat = commands
         .spawn((
             Name::new("Cat"),
             Cat,
-            Transform::from_translation(CAT_SPAWN),
+            Transform::from_translation(CAT_SPAWN - body.centre()),
             Visibility::default(),
         ))
         .id();

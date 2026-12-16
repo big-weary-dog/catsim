@@ -113,6 +113,7 @@ mod tests {
     use super::super::{CourseEntity, HOME_COURSE, spawn_world, sync_course};
     use super::*;
     use crate::cat::Cat;
+    use crate::movement::CatBody;
 
     fn entities(app: &mut App) -> Vec<Entity> {
         app.world_mut()
@@ -167,10 +168,10 @@ mod tests {
             .translation = Vec3::splat(9.0);
         restart(app.world_mut());
         let start = app.world().resource::<LoadedCourse>().file.start.at;
-        assert_eq!(
-            app.world().get::<Transform>(cat).unwrap().translation,
-            start
-        );
+        // The start is where the body's centre goes; the origin is the ground point under it.
+        let centre =
+            app.world().get::<Transform>(cat).unwrap().translation + CatBody::default().centre();
+        assert!(centre.abs_diff_eq(start, 1e-5), "{centre} vs {start}");
     }
 
     #[test]

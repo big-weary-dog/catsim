@@ -21,7 +21,8 @@
 //!   grabs a ledge that comes in reach, and otherwise (or on another press) kicks off the wall at
 //!   `wall_kick_speed_mps` and `wall_kick_up_mps`. Once per touch of the ground.
 //!
-//! These states move the body along keyed paths: the Tnua motor is switched to `SenseOnly` and the
+//! Heights and paths here are of the capsule's centre (`CatBody::centre`, the cat's origin being the
+//! ground under it). These states move the body along keyed paths: the Tnua motor is switched to `SenseOnly` and the
 //! body's velocity steers it onto the path each step. The decision runs in `MoveSet::Act`, after the
 //! jump has decided, and takes the press over from it (clearing its charge and flight).
 //!
@@ -37,13 +38,14 @@ use bevy_tnua::TnuaToggle;
 use serde::{Deserialize, Serialize};
 
 use super::MoveSet;
-use super::body::{BODY_LENGTH_M, BODY_RADIUS_M};
+use super::body::CatBody;
 use super::jump::{Jump, JumpTuning};
 use super::run::{Heading, RunTuning};
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
 use crate::cat::Cat;
 use crate::input::{CatInput, ViewYaw, stick_world};
+use crate::pose::math::{angle_diff, dir_of, smoothstep, yaw_of};
 use crate::tuning::register_tuning;
 /// Up-component of a hit normal below which (either way) the surface counts as a wall.
 const WALL_NORMAL_Y: f32 = 0.3;
@@ -301,9 +303,9 @@ pub struct Ledge {
 }
 
 impl Ledge {
-    /// Where the body's centre sits with its nose `gap` off the wall and `below` under the top.
-    fn against(&self, below: f32) -> Vec3 {
-        self.edge + self.normal * (BODY_LENGTH_M / 2.0 + WALL_GAP_M) - Vec3::Y * below
+    /// Where the body's centre sits with its nose `WALL_GAP_M` off the wall and `below` under the top.
+    fn against(&self, body: &CatBody, below: f32) -> Vec3 {
+        self.edge + self.normal * (body.length_m / 2.0 + WALL_GAP_M) - Vec3::Y * below
     }
 }
 
@@ -497,21 +499,6 @@ fn add_climb(add: On<Add<Cat>>, mut commands: Commands) {
         .insert((Climb::default(), TnuaToggle::Enabled));
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Yaw of a horizontal direction, with yaw 0 facing -Z (the cat's forward).
-fn yaw_of(dir: Vec3) -> f32 {
-    (-dir.x).atan2(-dir.z)
-}
-
-/// `to - from`, wrapped into [-π, π].
-fn angle_diff(from: f32, to: f32) -> f32 {
-    (to - from + PI).rem_euclid(std::f32::consts::TAU) - PI
-}
-
 /// Whether the stick is let go or points within `cone_deg` of `dir`.
 fn stick_allows(stick: Vec3, dir: Vec3, cone_deg: f32) -> bool {
     stick == Vec3::ZERO || stick.normalize().dot(dir) >= cone_deg.to_radians().cos()
@@ -628,6 +615,8 @@ type ClimbingCat = (
 struct Context<'a> {
     dt: f32,
     gravity: Vec3,
+    body: &'a CatBody,
+    /// Height of the body's centre over the ground when standing.
     stand: f32,
     step: f32,
     stick: Vec3,
@@ -641,6 +630,7 @@ fn climb(
     time: Res<Time>,
     input: Res<CatInput>,
     tuning: Res<ClimbTuning>,
+    body: Res<CatBody>,
     jump_tuning: Res<JumpTuning>,
     run: Res<RunTuning>,
     gravity: Res<Gravity>,
@@ -666,13 +656,14 @@ fn climb(
         climb.regrab_in = (climb.regrab_in - dt).max(0.0);
         if movement.grounded && movement.state.is_grounded_gait() {
             climb.scrambled = false;
-            climb.ground_y = position.y - BODY_RADIUS_M - run.step_height_m;
+            climb.ground_y = position.y;
         }
 
         let cx = Context {
             dt,
             gravity: gravity.0,
-            stand: BODY_RADIUS_M + run.step_height_m,
+            body: &body,
+            stand: body.float_m,
             step: run.step_height_m,
             stick: {
                 let stick = stick_world(&input, *view);
@@ -683,9 +674,9 @@ fn climb(
             tuning: &tuning,
         };
         let filter = SpatialQueryFilter::from_excluded_entities([entity]);
-        let at = position.0;
+        let at = position.0 + body.centre();
         let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
-        let facing = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+        let facing = dir_of(yaw);
 
         if climb.keyed.is_none() {
             // A press the jump has been charging since an earlier step is the jump's.
@@ -768,7 +759,7 @@ fn begin(
     facing: Vec3,
 ) -> Option<Keyed> {
     let t = cx.tuning;
-    let nose = BODY_LENGTH_M / 2.0;
+    let nose = cx.body.length_m / 2.0;
     let state = movement.state;
     let speed = movement.ground_speed;
     let moving = movement.velocity.with_y(0.0).normalize_or_zero();
@@ -883,7 +874,7 @@ fn grab(
         t,
         at,
         facing,
-        BODY_LENGTH_M / 2.0 + t.magnet_forward_m,
+        cx.body.length_m / 2.0 + t.magnet_forward_m,
         at.y - t.grab_low_m,
         at.y + t.grab_high_m,
     )?;
@@ -903,7 +894,7 @@ fn vault(
     speed: f32,
 ) -> Keyed {
     let t = cx.tuning;
-    let nose = BODY_LENGTH_M / 2.0;
+    let nose = cx.body.length_m / 2.0;
     // Straight across the obstacle, then along the run to the landing.
     let across = -ledge.normal;
     let to_edge = (ledge.edge - at).with_y(0.0).dot(across);
@@ -921,7 +912,7 @@ fn vault(
     )
     .unwrap_or(at.y - cx.stand);
     let to = land_xz.with_y(land_y + cx.stand);
-    let over = ledge.edge.y + BODY_RADIUS_M + t.vault_clearance_m;
+    let over = ledge.edge.y + cx.body.radius_m + t.vault_clearance_m;
     // The nose reaches the obstacle half a body before the centre does, and the tail leaves it after.
     let arc = VaultArc::new(
         at,
@@ -966,7 +957,7 @@ fn follow(
     let towards =
         |dir: Vec3, cos: f32| cx.stick != Vec3::ZERO && cx.stick.normalize().dot(dir) > cos;
     let pull_to = |ledge: &Ledge| {
-        ledge.edge - ledge.normal * (BODY_LENGTH_M / 2.0 + 0.05) + Vec3::Y * (cx.stand - 0.01)
+        ledge.edge - ledge.normal * (cx.body.length_m / 2.0 + 0.05) + Vec3::Y * (cx.stand - 0.01)
     };
     match keyed {
         Keyed::Hang { ledge, from } => {
@@ -986,7 +977,7 @@ fn follow(
                     to,
                 });
             }
-            let hang = ledge.against(t.hang_below_m);
+            let hang = ledge.against(cx.body, t.hang_below_m);
             let s = smoothstep(0.0, t.magnet_time_s, time + cx.dt);
             *velocity = track(from.lerp(hang, s));
             Step::Go(keyed)
@@ -1028,7 +1019,7 @@ fn follow(
                 t,
                 at,
                 -normal,
-                BODY_LENGTH_M / 2.0 + t.magnet_forward_m,
+                cx.body.length_m / 2.0 + t.magnet_forward_m,
                 at.y - t.grab_low_m,
                 at.y + t.grab_high_m,
             );
@@ -1162,13 +1153,14 @@ mod tests {
             )
         }
 
-        /// Spawns the cat at `at` facing +X and lets it settle.
+        /// Spawns the cat with its body's centre at `at`, facing +X, and lets it settle.
         fn spawn_cat(app: &mut App, at: Vec3) -> Entity {
+            let origin = at - app.world().resource::<CatBody>().centre();
             let cat = app
                 .world_mut()
                 .spawn((
                     Cat,
-                    Transform::from_translation(at)
+                    Transform::from_translation(origin)
                         .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
                 ))
                 .id();
@@ -1193,11 +1185,13 @@ mod tests {
             }
         }
 
+        /// The cat's move state and the body's centre.
         fn at(app: &App, cat: Entity) -> (Movement, Vec3) {
             let world = app.world();
             (
                 world.get::<Movement>(cat).unwrap().clone(),
-                world.get::<Transform>(cat).unwrap().translation,
+                world.get::<Transform>(cat).unwrap().translation
+                    + world.resource::<CatBody>().centre(),
             )
         }
 
@@ -1255,7 +1249,10 @@ mod tests {
                 "hangs at {position}"
             );
             assert!(
-                (position.x - (0.6 - 0.245)).abs() < 0.03,
+                (position.x
+                    - (0.6 - app.world().resource::<CatBody>().length_m / 2.0 - WALL_GAP_M))
+                    .abs()
+                    < 0.03,
                 "hangs at {position}"
             );
             cat
