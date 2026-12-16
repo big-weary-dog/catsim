@@ -1,0 +1,247 @@
+# catsim: the physcat prototype
+
+16 Dec 2026. Design only. This report owns every prototype decision. [catsim-motion-model.md](catsim-motion-model.md)
+("MM") is background research only.
+
+**Round 4.** This round fixes round 3's critique (`catsim-physcat-prototype-critique-r3.md`):
+- MM now carries a banner saying it is superseded.
+- A heading gain is added to foot placement.
+- Removed: the ForceBased fallback, the "Physcat" state, `score_stand`, the 58/42 report and the pad report.
+- Each minor is fixed where it lives.
+
+**Goal.** The owner wants "the correct underlying models", not reverse-fitting. The riskiest claim is tested first: a
+physical cat driven only by load-fed oscillators, foot placement and muscle-like hinges walks, trots and gallops as
+**one drive** rises, with no per-gait input.
+
+**Scope.** These stay untouched: `movement/`, `cat/`, `pose/`, climbing, `reach.rs`, the courses, `ALL` and the game's
+plugins. Shared owners gain parameters only where §7 says. The `a-*` **metrics** stay identical. The sheets' COM plot
+moves once, in `mass-table`.
+
+---
+
+## 1. Concept map
+
+| Question | Its one owner |
+|---|---|
+| Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, pushes. Stick → speed stays `RunTuning::target_speed`'s until in-game |
+| Where the body goes | **avian**, in the harness app. No velocity writes |
+| Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
+| Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
+| Gait | **Drive D**, one scalar; never chosen |
+| When paws lift and land | **Per-leg oscillator** (§3), the only phase rule |
+| Where paws land, and heading | **Foot placement** (§4) |
+| Joint torque | **Hinge actuator** (§5) |
+| Rate, substeps, solver | **`physcat::PHYSICS_HZ`** and the harness app's own `SubstepCount` / `SolverConfig` |
+| A record of a moment | **`Record::from_bones`** (§7), shared with the Recorder |
+| Stance, for measurement | **`metrics::footfalls`** (and `slips`) |
+| Which gait it was | **`metrics::label_gaits`** over `footfalls` |
+| Metric bands | **`cat-reference.json`**, via `cat-reference-gen.py` |
+| Fall | **`metrics::UPRIGHT_DEG`** |
+
+---
+
+## 2. The reduced body: 18 bodies, 17 actuated hinges
+
+This is a sub-tree of the full body (MM §2.2), made by fusing joints.
+
+| Part | Bodies | Hinges (one axis, one motor) |
+|---|---|---|
+| Trunk | rear half (with the tail), front half (with the neck and head) | lumbar **pitch**, at the `thoracolumbar` bone |
+| Fore ×2 | scapula, carrier, humerus, forearm (with the paw) | thorax–scapula pitch; scapula–carrier **ab/ad**; carrier–humerus flexion; elbow |
+| Hind ×2 | carrier, femur, tibia, tarsometatarsus (with the paw) | pelvis–carrier **ab/ad**; carrier–femur flexion; knee; ankle |
+
+- **Masses.** Each body's mass is its `MASSES` fraction × 4.0 kg, with fused parts summed. Inertia comes from the new
+  `radius_of_gyration` column.
+  - Rear half: 24.0% + 2% = **1.04 kg**. Front half: 30.8% + 4.9% + 7.9% = **1.74 kg**.
+  - A carrier takes 25% [E] of its bone.
+  - The scapula (2.15%) and humerus (2.75%) split Hoy & Zernicke's one "arm and scapula" row by the masses Rahmati
+    et al. 2025 compute with the same regressions.
+- **Worst mass ratio.** The fore carrier is about 28 g against the 1.74 kg front half, roughly 1:63. This is the case
+  the motor test (§5) uses.
+- **Collisions.** All cat bodies are on a `Cat` layer that never collides with itself. The ground collides with the
+  `Cat` layer, and so does nothing else.
+- **Paws.** A sphere (fore 1.2 cm, hind 1.0 cm) is fused to the distal segment at the toe-tip bone's rest offset,
+  with `Friction` μ 1.0. The harness ground is μ 1.0 too.
+  - The record's contact point (`fore_contact` / `hind_contact`) is the sphere's **lowest point**, centre − r·ŷ, so
+    `height_m` reads about 0 in contact.
+  - **Rolling, not hidden:** a fused sphere rolls r·Δθ ≈ 13 mm per walking stance, so walking `foot_slip_stance` is
+    reported, not gated (the full body's carpus/MTP hinges remove it). Standing barely rolls, so G1's slip is real.
+
+## 3. Oscillators with load feedback
+
+Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)**.
+
+```
+φ̇ᵢ = ω(D) − σ̂·ω₀·n̂ᵢ(t − 20 ms)·cos φᵢ        (Owaki & Ishiguro 2017; n̂ = normal force / m·g)
+```
+
+- A loaded leg is held in (3π/2, 2π), and unloading releases it. Late in swing, load speeds the phase into stance.
+  There are no other phase rules.
+- σ̂ starts from Owaki's σ (rad/(N·s), on a 2 kg robot), rescaled per body weight.
+- **Standing:** ω(0) = ω_min > 0, with **ω_min < ½·σ̂·ω₀·n̂_min**, where n̂_min ≈ 0.21. A push that unloads a leg
+  lets ω_min carry it into swing, which is the capture step. `stand_condition_holds` asserts this on the shipped
+  gains, and the optimiser treats it as a constraint.
+- There is no coupling between legs. Fallback F1 adds one weak anti-phase gain per girdle.
+
+**Drive.** `D = D_ff(v*) + K_p·(v* − v) + K_i·∫(v* − v)` is the only place speed error enters.
+- D sets ω(D), the push force `D·F̂_push` (limited by the friction cone), and swing flexion.
+- D_ff starts at 0 and is refitted after each sweep optimisation, at most 3 times.
+
+**Stance.** Height, pitch and propulsion virtual forces are shared over the stance legs by `τ = Jᵀ F`. There is no
+roll set-point.
+
+**Delays.** Spinal 20 ms and postural 50 ms. Preactivation before contact: hip about 20 ms, ankle 60–80 ms [D].
+
+## 4. Foot placement and heading
+
+```
+r_i = p_hip,i + (T_st/2)·v + k·(v − v*) + ½·√(h/g)·(v × ω*)        (Kim et al. 2019, eqs. 12–15)
+ω*  = K_ψ·(ψ* − ψ)                                                  (heading: one gain; ψ* from the scene)
+```
+
+- `T_st` is the leg's current stance time.
+- Under a push, the capture point `ξ = x + ẋ/√(g/h)` replaces the k term (Hof, Gazendam & Sinke 2005).
+- Swing uses closed-form IK at low stiffness.
+- **Heading.** ω* steers by placement alone; without it, gallop asymmetry drifts the cat off the 20 m ground (1.3°
+  over 437 m). Heading error is reported; leaving the ground is a fall.
+
+## 5. Muscle-like hinge actuation
+
+Every hinge has one avian `RevoluteJoint` motor. Each step:
+
+```
+w_sum = n·(I_a⁻¹ + I_b⁻¹)·n;   ω = √(k·w_sum);   h = substep dt (1/960 s)
+avian's implicit step divides by 1 + 2ζωh + ω²h², giving stiffness k/(1+ω²h²) and adding about ωh/2 to ζ, so:
+ω_set = ω/√(1 − ω²h²),  ζ_set = ζ − ω·h/2,  f = ω_set/2π     (assert ωh ≤ 0.5)
+τ_cmd = k·(θ_eq − θ) − c·θ̇              (its sign picks the muscle group)
+max_torque = τmax_ext or τmax_flex · f_L(θ) · f_V(θ̇)   (avian clamps symmetrically, so this is set each step)
+τmax = Σ σ·PCSA·r per group (Sacks & Roy PCSA; Burkholder & Nichols moment arms; Rahmati 2025 fore; σ 22.5 N/cm² [E])
+f_V = Hill 1938 (G ≈ 4) when shortening, a 1.5× plateau when lengthening (Katz 1939)
+ROM = angle_limit from joint_rom, with limit_compliance
+```
+
+**Test `motor_stiffness_is_physical`.** It runs on the **lightest real pair** from the built body, the fore carrier
+and the humerus, at the highest k the gains use. The restoring torque must be k·Δθ within 5%, and ζ within 10%. If
+ωh > 0.5 anywhere, the substep count goes up; there is no other fallback.
+
+## 6. The harness app and its world
+
+`physcat::run(scene, gains, record: bool) -> Run` builds its own app:
+- plugins: `MinimalPlugins`, `TransformPlugin`, `AssetPlugin`, `bevy::mesh::MeshPlugin` and avian `PhysicsPlugins`;
+- `TimeUpdateStrategy::ManualDuration(1/PHYSICS_HZ)`, with plugin readiness driven by hand as `analysis/run.rs` does;
+- `Time::<Fixed>::from_hz(PHYSICS_HZ = 240.0)` and `SubstepCount(4)`;
+- the cat and its ground.
+
+It has no `Cat`, Tnua, pose solve, camera or renderer.
+
+**Its own ground**: the lab slab is 120 m, the sweep about 437 m, and translating the cat or the course would break
+continuity or a game asset. The ground is one flat cuboid,
+500 m × 20 m (x from −20 to 480), with μ 1.0. f32 at 480 m resolves about 3·10⁻⁵ m.
+
+**Scenes.** Each starts with the cat **2 cm above the ground**, so its drop is the first touchdown and `footfalls`
+sees every stance begin.
+
+| Scene | Script (v*, ψ* = 0, pushes) |
+|---|---|
+| `p-stand` | 10 s standing, then Δv 0.5 m/s impulses on the trunk halves: lateral at 10 s, rear at 14 s; 18 s in all |
+| `p-walk` | 0.6 m/s for 40 s |
+| `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
+
+The ramp moves about 0.015–0.035 m/s per stride, so each transition is located to within a stride.
+
+**Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
+a bug to find, not a feature flag.
+
+## 7. Scored by the existing analysis
+
+The harness writes `Telemetry { records }` using the same `Record` type and the same bone names. Three shared owners
+change, and their current callers pass today's values:
+
+1. **`Record::from_bones(bones, root, body, ground: &impl GroundProbe, …)`**, split out of the Recorder.
+   - The Recorder's ray excludes the root, as today.
+   - The harness probe masks out the `Cat` layer.
+   - Harness bones sit at their rest offsets in their segment's frame. Spine bones up to `thoracolumbar` ride the rear
+     half, and the rest ride the front half.
+   - **`root`** is the ground point under the rear half's origin, with the rear half's yaw.
+   - **`body`** is the rear half's `Position`, `Rotation` and `LinearVelocity`.
+   - `state` is left as the Recorder writes it with no `Movement`.
+2. **`score_gait(gait, window)`**. The gait metrics take their window as a parameter. `score(scene, t)` passes
+   `gait_window` as today, and the harness passes `label_gaits` windows (walk, trot, pace, half-bound, gallop).
+3. **`metrics::transitions(records, labels) -> [Metric; 2]`**. It scores `walk_trot_transition` and
+   `trot_gallop_transition` as the speed where the label changes between those gaits, **in either direction**. For
+   the trot–gallop switch, "gallop" means the first asymmetrical gait, half-bound or gallop [E]. G3 calls it once on
+   each half of the sweep. Both ids stay in `NOT_SCORED` for the `a-*` scenes.
+
+**Harness-only measures** are constants in `physcat`, not cat data:
+- joint gap from segment poses, under 1 mm;
+- after each push, the pelvis **height** is back within 1 cm of standing height within 2 s.
+
+**Optimiser.** `catsim --physcat-optimise <p0|p1|p2>`, a flag on the existing binary.
+- It uses `cmaes` with `default-features = false`.
+- It runs `physcat::run(…, record: false)`.
+- Parallel runs are limited by `analysis::run::Slot` (made `pub(crate)`), which owns `MAX_PARALLEL_RUNS` = 4.
+- It writes `assets/tuning/physcat_gains.ron`, which only the optimiser writes.
+
+**Objectives.** None contains a reference metric. Every objective includes `p-stand`, with the stand condition as a
+constraint, so a later re-tune cannot break G1.
+- **P0:** `p-stand` only.
+- **P1:** plus `p-walk`. The terms are velocity and heading tracking, falls, mechanical cost of transport, head
+  angular speed and slip.
+- **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
+
+**Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). Each P2 rollout is about 50 k steps, or
+about 7.5 s at an assumed 0.15 ms per step. With 4 in parallel that is about 2.3 h per P2 run, and up to 3 runs:
+overnight. `physcat-body` measures the real per-step cost and restates this.
+
+---
+
+## 8. Gates (pass/fail `cargo test`s)
+
+| Gate | Scene | Pass |
+|---|---|---|
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each push; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun |
+| **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
+| **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
+| **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |
+
+- G3 and G4 share one cached `p-sweep` run (as `run::cached` does). The expected test time is about 15 s, and the
+  `physcat-body` measurement restates it.
+- **Reported, not gated:** hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
+  would be flaky); heading error; walking `foot_slip_stance`.
+- A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
+  on F1 or F2 (MM §3).
+
+## 9. Clips
+
+`scripts/clips.sh <p-scene>` draws from harness telemetry with `plotters`, with no renderer:
+- a side-view stick figure over a footfall strip, the sim solid over the reference hatched;
+- one GIF per gait label, assembled with ImageMagick `convert`.
+
+The sweep sheet adds:
+- the Hildebrand diagram;
+- duty and frequency against speed;
+- the transitions and Fr, up and down;
+- COM bob, cost of transport, heading error and cost per frame.
+
+---
+
+## 10. Tasks (the gate passes at every merge)
+
+| Task | Contents | Gates | After |
+|---|---|---|---|
+| **mass-table** | Correct `MASSES` (Hoy & Zernicke); add `radius_of_gyration`; the scapula/humerus split; the COM plot moves on the `a-*` sheets, and the metrics stay the same | existing | `skeleton-to-reference` |
+| **record-and-windows** | `Record::from_bones`, `score_gait(gait, window)`, `label_gaits`, `transitions`; a stored baseline proves the `a-*` metrics are identical | existing + baseline | `mass-table` |
+| **physcat-body** | The harness app, ground, the 18-body cat, actuators with compensation, the standing controller, `p-stand`, `--physcat-optimise p0`, the per-step cost | **G1** | `record-and-windows` |
+| **clips** | `scripts/clips.sh` and the sheet page | `clips_render` smoke test | `physcat-body` |
+| **physcat-walk** | Drive, the full oscillators, placement with heading, swing, delays, P1, `p-walk` | **G1, G2** | `clips` |
+| **physcat-sweep** | P2, the D_ff bootstrap, `p-sweep`, the sweep sheet and GIFs | **G1–G4** | `physcat-walk` |
+
+---
+
+## Later, after the prototype passes
+
+Each is designed with its results in hand:
+- **physcat-full**: the 31-body cat.
+- **physcat-in-game**: the capsule and Tnua replaced, and the stick → v*.
+- **turns-head-tail**, **jumps-real**, **landings-real**, **climb-physical**.
+- **Rounds 1–5**: physical parameters and objective weights only.
