@@ -67,12 +67,10 @@ fn pelvis_y(r: &Record) -> f32 {
     r.bones["pelvis"].at.y
 }
 
-/// Fails as of PR #49, with the patched engine at 32 substeps. Quiet standing holds and the paws no
-/// longer creep, but the settling hops after the first steps slip 4.0 mm with the default gains (3.0 mm
-/// with P0's 40-generation gains, against the 3 mm band), and the cat falls about 0.35 s after the first
-/// side push. The lateral recovery is an open finding, not a gate to weaken.
+/// G1 on p-stand: 10 s standing, then the two measured platform translations (design §6). It passes on
+/// the gains P0 wrote; with the defaults the settling slip is 3.6 mm against the 3 mm band (design §3,
+/// Settling).
 #[test]
-#[ignore = "fails: falls after the side push, slip at or over the band (see the doc comment)"]
 fn g1_stands_and_recovers() {
     let run = stand();
     let records = fixed(run);
@@ -706,9 +704,10 @@ fn paw_bench_measures() {
     }
 }
 
-/// The side push measured (an open G1 finding): every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to
-/// `$PHYSCAT_TRACE_TO`) of `p-stand` as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and the centre of mass against the stance paws' span,
-/// each leg's phase and load, and each ab/adduction and hip hinge's commanded torque against its cap.
+/// A perturbation measured: every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to `$PHYSCAT_TRACE_TO`)
+/// of `$PHYSCAT_SCENE` (default `p-stand`) as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and
+/// the centre of mass against the stance paws' span, each leg's phase and load, and each ab/adduction and
+/// hip hinge's commanded torque against its cap.
 #[test]
 #[ignore = "a measurement, not a gate"]
 fn push_trace() {
@@ -767,10 +766,13 @@ fn push_trace() {
     eprintln!("fell {:?}; wrote {path}", run.fell_at);
 }
 
-/// `push_trace` drawn: the centre of mass and ξ against the stance paws' span across the heading, each
+/// `push_trace`'s run drawn: the centre of mass and ξ against the stance paws' span across the heading, each
 /// leg's stance (phase) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
 /// as a share of its cap, from `$PHYSCAT_TRACE_FROM` (9.9 s) to `$PHYSCAT_TRACE_TO` (10.6 s). Writes
 /// `$PHYSCAT_PLOT` (default `.scratch/push.png`).
+/// A labelled line of `push_plot`: (label, colour, points).
+type Line = (String, plotters::style::RGBColor, Vec<(f64, f64)>);
+
 #[test]
 #[ignore = "a measurement, not a gate"]
 fn push_plot() {
@@ -817,7 +819,7 @@ fn push_plot() {
         let line = |p: &DrawingArea<BitMapBackend, _>,
                     caption: &str,
                     y: std::ops::Range<f64>,
-                    series: Vec<(String, RGBColor, Vec<(f64, f64)>)>| {
+                    series: Vec<Line>| {
             let mut c = ChartBuilder::on(p)
                 .caption(caption, ("sans-serif", 22))
                 .margin(12)

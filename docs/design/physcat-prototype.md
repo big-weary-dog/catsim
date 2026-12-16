@@ -108,6 +108,13 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
 
 **Delays.** Spinal 20 ms and postural 50 ms. Preactivation before contact: hip about 20 ms, ankle 60–80 ms [D].
 
+**Settling.** The scene's first touchdown, the 2 cm drop, is where G1's slip comes from. With the default gains
+the fore paws' scored point moves 3.6–3.9 mm by 0.11 s, then returns to 0.3 mm by 0.23 s. Quiet standing after
+that stays under 0.5 mm. The legs spawn in stance at full co-activation, so preactivation has nothing to add at
+this touchdown. The physically right fix is the stance legs' damping at touchdown: muscle is viscous, and a cat
+does not slide its paws landing from 2 cm. Starting the window after settling would be wrong, because the drop is
+deliberately the first stance `footfalls` sees. Damping is a gain, so P0 tunes it (§7); no value is set by hand.
+
 ## 4. Foot placement and heading
 
 ```
@@ -243,6 +250,10 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 - G3 and G4 share one cached `p-sweep` run (as `run::cached` does). The expected test time is about 15 s, and the
   `physcat-body` measurement restates it.
+- **Known limit of `foot_slip_stance`:** it tracks a point fixed on the paw segment (the `fore_contact` and
+  `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
+  paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
+  segment rotating. The metric is unchanged.
 - **Reported, not gated:** `p-push-strong` (fall time); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
