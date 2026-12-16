@@ -744,3 +744,195 @@ fn push_trace() {
     std::fs::write(&path, out).unwrap();
     eprintln!("fell {:?}; wrote {path}", run.fell_at);
 }
+
+/// `push_trace` drawn: the centre of mass and ξ against the stance paws' span across the heading, each
+/// leg's stance (phase) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
+/// as a share of its cap, from `$PHYSCAT_TRACE_FROM` (9.9 s) to `$PHYSCAT_TRACE_TO` (10.6 s). Writes
+/// `$PHYSCAT_PLOT` (default `.scratch/push.png`).
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn push_plot() {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use plotters::prelude::*;
+    use plotters::style::register_font;
+
+    use crate::telemetry::joints::LEGS;
+
+    let _ = register_font(
+        "sans-serif",
+        FontStyle::Normal,
+        include_bytes!("../../assets/fonts/NotoSans-Regular.ttf"),
+    );
+    let run = stand();
+    let from: f32 = std::env::var("PHYSCAT_TRACE_FROM").map_or(9.9, |v| v.parse().unwrap());
+    let to: f32 = std::env::var("PHYSCAT_TRACE_TO").map_or(10.6, |v| v.parse().unwrap());
+    let rows: Vec<&super::Trace> = run
+        .trace
+        .iter()
+        .filter(|tr| (from..to).contains(&tr.t))
+        .collect();
+    let colors = [
+        RGBColor(31, 100, 200),
+        RGBColor(220, 90, 40),
+        RGBColor(120, 60, 160),
+        RGBColor(40, 150, 70),
+    ];
+    let (w, h) = (1400u32, 1500u32);
+    let mut rgb = vec![255u8; (w * h * 3) as usize];
+    {
+        let root = BitMapBackend::with_buffer(&mut rgb, (w, h)).into_drawing_area();
+        let title = format!(
+            "p-stand side push: fell at {}",
+            run.fell_at.map_or("never".into(), |t| format!("{t:.3} s"))
+        );
+        let (head, body) = root.split_vertically(50);
+        head.draw(&Text::new(title, (20, 12), ("sans-serif", 28)))
+            .unwrap();
+        let panels = body.split_evenly((4, 1));
+        let x = f64::from(from)..f64::from(to);
+        let line = |p: &DrawingArea<BitMapBackend, _>,
+                    caption: &str,
+                    y: std::ops::Range<f64>,
+                    series: Vec<(String, RGBColor, Vec<(f64, f64)>)>| {
+            let mut c = ChartBuilder::on(p)
+                .caption(caption, ("sans-serif", 22))
+                .margin(12)
+                .x_label_area_size(36)
+                .y_label_area_size(70)
+                .build_cartesian_2d(x.clone(), y)
+                .unwrap();
+            c.configure_mesh()
+                .x_desc("t (s)")
+                .label_style(("sans-serif", 16))
+                .draw()
+                .unwrap();
+            for (label, color, pts) in series {
+                c.draw_series(LineSeries::new(pts, color.stroke_width(2)))
+                    .unwrap()
+                    .label(label)
+                    .legend(move |(x, y)| PathElement::new([(x, y), (x + 20, y)], color));
+            }
+            c.configure_series_labels()
+                .border_style(BLACK)
+                .background_style(WHITE.mix(0.8))
+                .label_font(("sans-serif", 16))
+                .draw()
+                .unwrap();
+        };
+        let t = |tr: &super::Trace| f64::from(tr.t);
+        let pick = |f: &dyn Fn(&super::Trace) -> f32| -> Vec<(f64, f64)> {
+            rows.iter().map(|tr| (t(tr), f64::from(f(tr)))).collect()
+        };
+        line(
+            &panels[0],
+            "across the heading (m): ξ and the centre of mass against the stance paws' span",
+            -0.08..0.2,
+            vec![
+                ("ξ".into(), colors[1], pick(&|tr| tr.balance.xi)),
+                (
+                    "centre of mass".into(),
+                    colors[0],
+                    pick(&|tr| tr.balance.com),
+                ),
+                (
+                    "span, right edge".into(),
+                    BLACK,
+                    pick(&|tr| tr.balance.base.map_or(f32::NAN, |b| b.1)),
+                ),
+                (
+                    "span, left edge".into(),
+                    RGBColor(130, 130, 130),
+                    pick(&|tr| tr.balance.base.map_or(f32::NAN, |b| b.0)),
+                ),
+                (
+                    "trunk roll (rad / 5)".into(),
+                    colors[2],
+                    pick(&|tr| tr.up[0].x.atan2(tr.up[0].y) / 5.0),
+                ),
+            ],
+        );
+        line(
+            &panels[1],
+            "paw load (body weights); stance phase shown as a line at 1.1–1.4",
+            0.0..1.5,
+            (0..4)
+                .flat_map(|leg| {
+                    let name = LEGS[leg].0;
+                    [
+                        (
+                            format!("{name} load"),
+                            colors[leg],
+                            pick(&|tr| tr.load[leg]),
+                        ),
+                        (
+                            format!("{name} in stance"),
+                            colors[leg],
+                            pick(&|tr| {
+                                if tr.phase[leg] >= std::f32::consts::PI {
+                                    1.1 + 0.1 * leg as f32
+                                } else {
+                                    f32::NAN
+                                }
+                            }),
+                        ),
+                    ]
+                })
+                .collect(),
+        );
+        let hinge = |names: [&str; 2]| {
+            (0..4)
+                .map(|leg| {
+                    let side = if leg % 2 == 0 { "l" } else { "r" };
+                    let name = names[leg / 2];
+                    let i = BODY.index(&format!("{name}_{side}"));
+                    (
+                        format!("{} {name}", LEGS[leg].0),
+                        colors[leg],
+                        pick(&|tr| {
+                            let (tau, cap) = tr.hinges[i];
+                            tau / cap.max(1e-6)
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        line(
+            &panels[2],
+            "ab/adduction: commanded torque / strength cap (±1 is the cap; + abducts)",
+            -6.0..6.0,
+            hinge(["fore_carrier", "hind_carrier"]),
+        );
+        line(
+            &panels[3],
+            "shoulder and hip: commanded torque / strength cap (+ protracts)",
+            -3.0..3.0,
+            hinge(["humerus", "femur"]),
+        );
+        root.present().unwrap();
+    }
+    let rgba: Vec<u8> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|[r, g, b]| [*r, *g, *b, 255])
+        .collect();
+    let path = std::env::var("PHYSCAT_PLOT").unwrap_or_else(|_| ".scratch/push.png".into());
+    Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+    .try_into_dynamic()
+    .unwrap()
+    .to_rgb8()
+    .save(&path)
+    .unwrap();
+    eprintln!("wrote {path}");
+}

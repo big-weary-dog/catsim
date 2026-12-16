@@ -29,6 +29,18 @@ use crate::telemetry::joints::{LEGS, Limb};
 const G: f32 = 9.81;
 /// The oscillator's fixed reference rate ω₀, rad/s [E]: σ̂ is the optimiser's.
 pub const OMEGA0: f32 = TAU;
+/// Swing duration, fore and hind, s: Halbertsma 1983 (Table 3, cat SN, T_sw = 0.052·T_c + 0.177 fore and
+/// 0.128·T_c + 0.160 hind) at a 1 s stride, a slow walk [D]. Swing shrinks far less with speed than stance
+/// does (his Fig. 5): over 0.5–2 s strides it spans 0.20–0.28 s fore and 0.22–0.42 s hind.
+pub const SWING_S: [f32; 2] = [0.229, 0.288];
+
+/// The swing rate of `leg`, rad/s: half a cycle in its `SWING_S`.
+pub fn swing_rate(leg: usize) -> f32 {
+    PI / match LEGS[leg].1 {
+        Limb::Fore => SWING_S[0],
+        Limb::Hind => SWING_S[1],
+    }
+}
 /// The load the stand condition must hold at: the least-loaded leg's standing share of body weight.
 pub fn min_standing_load() -> f32 {
     BODY.standing_loads()
@@ -49,7 +61,7 @@ const TOUCHDOWN_SINK_M: f32 = 0.005;
 pub struct Gains {
     /// Oscillator load gain σ̂ (per body weight, × `OMEGA0`).
     pub sigma: f32,
-    /// Intrinsic rate at zero drive, rad/s.
+    /// Intrinsic stance rate at zero drive, rad/s (swing runs at `swing_rate`).
     pub omega_min: f32,
     /// Rise of the intrinsic rate per unit drive, rad/s.
     pub omega_drive: f32,
@@ -112,7 +124,8 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held and only an unloaded one steps.
+    /// Design §3: ω_min < ½·σ̂·ω₀·n̂_min, so a loaded standing leg is held in stance and only an unloaded one
+    /// is carried into swing (which then runs at `swing_rate`, whatever the gains).
     pub fn stand_condition_holds(&self) -> bool {
         self.omega_min > 0.0 && self.omega_min < 0.5 * self.sigma * OMEGA0 * min_standing_load()
     }
@@ -331,7 +344,9 @@ impl Controller {
         // Oscillators.
         for leg in 0..4 {
             let before = self.phase[leg];
-            let rate = omega - g.sigma * OMEGA0 * load[leg] * before.cos();
+            // Swing at the leg's own rate (design §3), stance at the drive's.
+            let free = if before < PI { swing_rate(leg) } else { omega };
+            let rate = free - g.sigma * OMEGA0 * load[leg] * before.cos();
             let after = (before + rate * dt).rem_euclid(TAU);
             if before >= PI && after < PI {
                 self.lift[leg] = paw_centre(body, s, leg).0;
@@ -425,8 +440,8 @@ impl Controller {
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
         let wr = TAU * g.roll_hz;
-        let m_roll = self.roll_inertia
-            * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
+        let m_roll =
+            self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
         // Each girdle's vertical force split between its stance legs by moments about the centre of mass:
         // its share of the roll moment, less the roll its share of the lateral force puts on the trunk
         // (at the paws, `height` below the centre of mass).
@@ -551,7 +566,7 @@ impl Controller {
         let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
         let wanted = heading * intent.speed;
         let turn = g.heading * wrap(intent.heading - trunk.yaw);
-        // Stance time at the current rate: half a cycle.
+        // Stance time at the standing rate: half a cycle.
         let t_stance = PI / g.omega_min.max(0.1);
         let target = under
             + v * (t_stance / 2.0).min(0.2)
