@@ -5,8 +5,10 @@
 //! lies along the part's bone chain, blending into the neighbouring bone near each joint so bends
 //! deform smoothly. Faces are flat shaded; colour is per vertex, under one material.
 //!
-//! Positions are in the `Cat` root's space at the rest pose (see `skeleton.rs`), so each joint's
-//! inverse bind pose is the inverse of its rest transform in that space.
+//! Each ring is pinned to the tube's bones (a fraction along a bone plus an offset in its frame), and the
+//! positions are resolved from the rest skeleton in the `Cat` root's space (see `skeleton.rs`), so the skin
+//! follows whatever bone lengths it is given. Each joint's inverse bind pose is the inverse of its rest
+//! transform in that space.
 //!
 //! F4 toggles a debug bend (tail curl, lifted paw, head tilt) on top of the pose layers, to show the
 //! skinning; the `cat-bent` shot scene turns it on.
@@ -42,18 +44,43 @@ const TAIL_RING: usize = 6;
 
 const BEND_KEY: KeyCode = KeyCode::F4;
 
-/// One ring of a tube: its centre, half-width along the ring's side axis, and half-heights above
-/// (`up`) and below (`down`) the centre along its up axis.
+/// A point pinned to a tube's bone chain: `t` of the way along the segment from chain bone `link` to the
+/// next one (the last bone has no segment, so `t` is ignored there), plus `off` in that bone's frame.
+/// The point follows the bones, so changing a bone's length or direction carries it along.
+#[derive(Debug, Clone, Copy)]
+struct Anchor {
+    link: usize,
+    t: f32,
+    off: Vec3,
+}
+
+const fn at(link: usize, t: f32, off: Vec3) -> Anchor {
+    Anchor { link, t, off }
+}
+
+impl Anchor {
+    fn resolve(&self, rest: &HashMap<&'static str, Transform>, chain: &[&'static str]) -> Vec3 {
+        let bone = &rest[chain[self.link]];
+        let base = match chain.get(self.link + 1) {
+            Some(next) => bone.translation.lerp(rest[next].translation, self.t),
+            None => bone.translation,
+        };
+        base + bone.rotation * self.off
+    }
+}
+
+/// One ring of a tube: its anchor, half-width along the ring's side axis, and half-heights above
+/// (`up`) and below (`down`) the centre along its up axis. Radii are in metres.
 #[derive(Debug, Clone, Copy)]
 struct Section {
-    at: Vec3,
+    at: Anchor,
     rx: f32,
     up: f32,
     down: f32,
     color: Color,
 }
 
-const fn sec(at: Vec3, rx: f32, up: f32, down: f32, color: Color) -> Section {
+const fn sec(at: Anchor, rx: f32, up: f32, down: f32, color: Color) -> Section {
     Section {
         at,
         rx,
@@ -66,13 +93,14 @@ const fn sec(at: Vec3, rx: f32, up: f32, down: f32, color: Color) -> Section {
 /// A closed tube: `start` point, rings through `sections`, `end` point.
 #[derive(Clone)]
 struct Tube {
-    /// Bones the tube follows, root to tip; each drives the stretch from its joint to the next.
+    /// Bones the tube follows, root to tip; each drives the stretch from its joint to the next. Every
+    /// anchor names one of these by index.
     chain: Vec<&'static str>,
-    start: Vec3,
+    start: Anchor,
     sections: Vec<Section>,
-    end: Vec3,
+    end: Anchor,
     ring: usize,
-    /// The ring's up axis leans towards this direction at the first section.
+    /// The ring's up axis leans towards this direction (in root space) at the first section.
     reference: Vec3,
     /// Colour of the lower part of each ring (belly, chin), if it differs.
     belly: Option<Color>,
@@ -181,13 +209,22 @@ fn linear(color: Color) -> [f32; 4] {
 impl Tube {
     fn build(&self, rest: &HashMap<&'static str, Transform>, out: &mut CatMeshData) {
         let n = self.sections.len();
+        let centres: Vec<Vec3> = self
+            .sections
+            .iter()
+            .map(|s| s.at.resolve(rest, &self.chain))
+            .collect();
+        let (start_at, end_at) = (
+            self.start.resolve(rest, &self.chain),
+            self.end.resolve(rest, &self.chain),
+        );
         let point = |k: isize| -> Vec3 {
             if k < 0 {
-                self.start
+                start_at
             } else if k as usize >= n {
-                self.end
+                end_at
             } else {
-                self.sections[k as usize].at
+                centres[k as usize]
             }
         };
         // Ring frames carried along the tube so they don't twist: side, then up = side × tangent.
@@ -202,7 +239,7 @@ impl Tube {
             }
             .normalize();
             let up = side.cross(tangent);
-            let (joints, weights) = chain_weights(rest, &self.chain, s.at);
+            let (joints, weights) = chain_weights(rest, &self.chain, centres[k]);
             let ring = (0..self.ring)
                 .map(|j| {
                     let angle = std::f32::consts::TAU * j as f32 / self.ring as f32;
@@ -213,7 +250,7 @@ impl Tube {
                         _ => s.color,
                     };
                     Vertex {
-                        at: s.at + side * s.rx * cos + up * height * sin,
+                        at: centres[k] + side * s.rx * cos + up * height * sin,
                         color: linear(color),
                         joints,
                         weights,
@@ -231,8 +268,8 @@ impl Tube {
                 weights,
             }
         };
-        let start = cap(self.start, self.sections[0].color);
-        let end = cap(self.end, self.tip.unwrap_or(self.sections[n - 1].color));
+        let start = cap(start_at, self.sections[0].color);
+        let end = cap(end_at, self.tip.unwrap_or(self.sections[n - 1].color));
         let m = self.ring;
         for j in 0..m {
             let j2 = (j + 1) % m;
@@ -258,19 +295,31 @@ fn torso() -> Tube {
             "pelvis", "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest", "neck_1",
             "neck_2", "head",
         ],
-        start: v(0.0, 0.212, 0.228),
+        start: at(0, 0.0, v(0.0, -0.008, 0.078)),
         sections: vec![
-            sec(v(0.0, 0.208, 0.205), 0.032, 0.026, 0.034, g),
-            sec(v(0.0, 0.200, 0.170), 0.050, 0.042, 0.052, g),
-            sec(v(0.0, 0.196, 0.110), 0.050, 0.052, 0.056, g),
-            sec(v(0.0, 0.190, 0.040), 0.045, 0.058, 0.052, g),
-            sec(v(0.0, 0.188, -0.030), 0.050, 0.062, 0.064, g),
-            sec(v(0.0, 0.186, -0.090), 0.054, 0.062, 0.070, g),
-            sec(v(0.0, 0.200, -0.130), 0.048, 0.056, 0.064, g),
-            sec(v(0.0, 0.238, -0.158), 0.040, 0.046, 0.048, g),
-            sec(v(0.0, 0.282, -0.176), 0.035, 0.036, 0.036, g),
+            sec(at(0, 0.0, v(0.0, -0.012, 0.055)), 0.032, 0.026, 0.034, g),
+            sec(at(0, 0.0, v(0.0, -0.02, 0.02)), 0.050, 0.042, 0.052, g),
+            sec(
+                at(0, 0.747, v(0.0, -0.0352, -0.0176)),
+                0.050,
+                0.052,
+                0.056,
+                g,
+            ),
+            sec(
+                at(2, 0.485, v(0.0, -0.0574, -0.0058)),
+                0.045,
+                0.058,
+                0.052,
+                g,
+            ),
+            sec(at(4, 0.191, v(0.0, -0.061, 0.0076)), 0.050, 0.062, 0.064, g),
+            sec(at(5, 0.674, v(0.0, -0.0556, 0.007)), 0.054, 0.062, 0.070, g),
+            sec(at(5, 1.0, v(0.0, -0.04, -0.02)), 0.048, 0.056, 0.064, g),
+            sec(at(6, 1.0, v(0.0, -0.022, -0.018)), 0.040, 0.046, 0.048, g),
+            sec(at(7, 1.0, v(0.0, -0.008, -0.011)), 0.035, 0.036, 0.036, g),
         ],
-        end: v(0.0, 0.312, -0.192),
+        end: at(8, 0.923, v(0.0, -0.0057, -0.0085)),
         ring: TORSO_RING,
         reference: Vec3::Y,
         belly: Some(CREAM),
@@ -282,15 +331,33 @@ fn head() -> Tube {
     let g = GINGER;
     Tube {
         chain: vec!["head", "nose"],
-        start: v(0.0, 0.335, -0.153),
+        start: at(0, 0.0, v(0.0, 0.015, 0.032)),
         sections: vec![
-            sec(v(0.0, 0.335, -0.165), 0.034, 0.030, 0.032, g),
-            sec(v(0.0, 0.332, -0.185), 0.047, 0.040, 0.037, g),
-            sec(v(0.0, 0.326, -0.207), 0.045, 0.034, 0.037, g),
-            sec(v(0.0, 0.314, -0.226), 0.027, 0.018, 0.023, g),
-            sec(v(0.0, 0.309, -0.238), 0.018, 0.012, 0.015, CREAM),
+            sec(at(0, 0.0, v(0.0, 0.015, 0.02)), 0.034, 0.030, 0.032, g),
+            sec(at(0, 0.0, v(0.0, 0.012, 0.0)), 0.047, 0.040, 0.037, g),
+            sec(
+                at(0, 0.268, v(0.0, 0.0114, -0.0032)),
+                0.045,
+                0.034,
+                0.037,
+                g,
+            ),
+            sec(
+                at(0, 0.564, v(0.0, 0.0053, -0.0015)),
+                0.027,
+                0.018,
+                0.023,
+                g,
+            ),
+            sec(
+                at(0, 0.742, v(0.0, 0.0038, -0.0011)),
+                0.018,
+                0.012,
+                0.015,
+                CREAM,
+            ),
         ],
-        end: v(0.0, 0.309, -0.245),
+        end: at(0, 0.834, v(0.0, 0.0057, -0.0016)),
         ring: TORSO_RING,
         reference: Vec3::Y,
         belly: Some(CREAM),
@@ -309,18 +376,42 @@ fn foreleg() -> Tube {
             "front_paw_l",
             "front_toes_l",
         ],
-        start: v(-0.032, 0.240, -0.100),
+        start: at(0, 0.111, v(-0.0009, -0.0011, 0.0033)),
         sections: vec![
-            sec(v(-0.036, 0.210, -0.115), 0.024, 0.036, 0.036, g),
-            sec(v(-0.040, 0.170, -0.128), 0.021, 0.030, 0.030, g),
-            sec(v(-0.041, 0.135, -0.110), 0.016, 0.022, 0.022, g),
-            sec(v(-0.040, 0.100, -0.090), 0.014, 0.017, 0.016, g),
-            sec(v(-0.038, 0.065, -0.094), 0.012, 0.013, 0.013, g),
-            sec(v(-0.035, 0.032, -0.099), 0.011, 0.011, 0.011, CREAM),
-            sec(v(-0.035, 0.014, -0.112), 0.015, 0.014, 0.014, CREAM),
-            sec(v(-0.035, 0.012, -0.130), 0.015, 0.011, 0.011, CREAM),
+            sec(at(0, 0.501, v(-0.001, 0.0001, 0.0)), 0.024, 0.036, 0.036, g),
+            sec(at(1, 0.012, v(0.0, 0.0008, 0.0015)), 0.021, 0.030, 0.030, g),
+            sec(at(1, 0.5, v(-0.001, 0.0, 0.0)), 0.016, 0.022, 0.022, g),
+            sec(at(1, 1.0, Vec3::ZERO), 0.014, 0.017, 0.016, g),
+            sec(
+                at(2, 0.498, v(-0.0005, -0.0001, 0.001)),
+                0.012,
+                0.013,
+                0.013,
+                g,
+            ),
+            sec(
+                at(2, 0.97, v(0.0001, -0.0001, 0.0007)),
+                0.011,
+                0.011,
+                0.011,
+                CREAM,
+            ),
+            sec(
+                at(3, 0.588, v(0.0, -0.0031, 0.0027)),
+                0.015,
+                0.014,
+                0.014,
+                CREAM,
+            ),
+            sec(
+                at(4, 0.0, v(0.0, 0.004, -0.005)),
+                0.015,
+                0.011,
+                0.011,
+                CREAM,
+            ),
         ],
-        end: v(-0.035, 0.010, -0.143),
+        end: at(4, 0.0, v(0.0, 0.002, -0.018)),
         ring: LIMB_RING,
         reference: Vec3::Z,
         belly: None,
@@ -339,18 +430,54 @@ fn hind_leg() -> Tube {
             "hind_paw_l",
             "hind_toes_l",
         ],
-        start: v(-0.034, 0.238, 0.150),
+        start: at(0, 0.0, v(0.006, 0.038, -0.01)),
         sections: vec![
-            sec(v(-0.040, 0.205, 0.150), 0.030, 0.046, 0.046, g),
-            sec(v(-0.044, 0.165, 0.130), 0.026, 0.038, 0.038, g),
-            sec(v(-0.046, 0.130, 0.112), 0.018, 0.022, 0.022, g),
-            sec(v(-0.046, 0.100, 0.150), 0.014, 0.017, 0.017, g),
-            sec(v(-0.045, 0.070, 0.190), 0.011, 0.012, 0.012, g),
-            sec(v(-0.043, 0.040, 0.181), 0.010, 0.010, 0.010, CREAM),
-            sec(v(-0.040, 0.014, 0.168), 0.013, 0.014, 0.014, CREAM),
-            sec(v(-0.040, 0.011, 0.148), 0.014, 0.010, 0.010, CREAM),
+            sec(
+                at(0, 0.02, v(0.0001, 0.0064, -0.009)),
+                0.030,
+                0.046,
+                0.046,
+                g,
+            ),
+            sec(
+                at(0, 0.535, v(-0.0013, 0.0025, -0.0033)),
+                0.026,
+                0.038,
+                0.038,
+                g,
+            ),
+            sec(
+                at(1, 0.016, v(-0.001, 0.001, 0.0007)),
+                0.018,
+                0.022,
+                0.022,
+                g,
+            ),
+            sec(at(1, 0.5, v(-0.001, 0.0, 0.0)), 0.014, 0.017, 0.017, g),
+            sec(at(1, 1.0, Vec3::ZERO), 0.011, 0.012, 0.012, g),
+            sec(
+                at(2, 0.509, v(-0.0005, -0.0005, 0.0012)),
+                0.010,
+                0.010,
+                0.010,
+                CREAM,
+            ),
+            sec(
+                at(3, 0.066, v(0.0, 0.0023, -0.0004)),
+                0.013,
+                0.014,
+                0.014,
+                CREAM,
+            ),
+            sec(
+                at(3, 0.864, v(0.0, 0.0025, -0.0004)),
+                0.014,
+                0.010,
+                0.010,
+                CREAM,
+            ),
         ],
-        end: v(-0.040, 0.010, 0.137),
+        end: at(4, 0.0, v(0.0, 0.002, -0.008)),
         ring: LIMB_RING,
         reference: Vec3::Z,
         belly: None,
@@ -358,15 +485,13 @@ fn hind_leg() -> Tube {
     }
 }
 
-fn tail(rest: &HashMap<&'static str, Transform>) -> Tube {
+fn tail() -> Tube {
     let chain = vec![
         "tail_1", "tail_2", "tail_3", "tail_4", "tail_5", "tail_6", "tail_7", "tail_8", "tail_tip",
     ];
     let last = chain.len() - 1;
-    let sections = chain
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
+    let sections = (0..chain.len())
+        .map(|i| {
             let r = 0.017 - 0.009 * i as f32 / last as f32;
             // Rings alternate between ginger and stripe, and the tip is dark.
             let color = if i % 2 == 1 || i == last {
@@ -374,13 +499,12 @@ fn tail(rest: &HashMap<&'static str, Transform>) -> Tube {
             } else {
                 GINGER
             };
-            sec(rest[name].translation, r, r, r, color)
+            sec(at(i, 0.0, Vec3::ZERO), r, r, r, color)
         })
         .collect();
-    let tip = &rest["tail_tip"];
     Tube {
-        start: rest["tail_1"].transform_point(v(0.0, 0.0, -0.025)),
-        end: tip.transform_point(v(0.0, 0.0, 0.012)),
+        start: at(0, 0.0, v(0.0, 0.0, -0.025)),
+        end: at(last, 0.0, v(0.0, 0.0, 0.012)),
         chain,
         sections,
         ring: TAIL_RING,
@@ -391,29 +515,28 @@ fn tail(rest: &HashMap<&'static str, Transform>) -> Tube {
 }
 
 /// The left ear: a four-sided pyramid in the ear bone's space.
-fn ear(rest: &HashMap<&'static str, Transform>) -> Tube {
-    let at = rest["ear_l"];
-    let p = |x, y, z| at.transform_point(v(x, y, z));
+fn ear() -> Tube {
     Tube {
         chain: vec!["ear_l"],
-        start: p(0.0, -0.012, 0.0),
-        sections: vec![sec(p(0.0, 0.0, 0.0), 0.021, 0.009, 0.009, GINGER)],
-        end: p(0.0, 0.044, 0.004),
+        start: at(0, 0.0, v(0.0, -0.012, 0.0)),
+        sections: vec![sec(at(0, 0.0, Vec3::ZERO), 0.021, 0.009, 0.009, GINGER)],
+        end: at(0, 0.0, v(0.0, 0.044, 0.004)),
         ring: 4,
-        reference: at.rotation * Vec3::Z,
+        // The ear bone's own Z in root space; set from the rest pose in `parts`.
+        reference: Vec3::Z,
         belly: None,
         tip: None,
     }
 }
 
-/// A small double cone from `at` out along `facing`: an eye or the nose.
-fn button(bone: &'static str, at: Vec3, facing: Vec3, rx: f32, ry: f32, color: Color) -> Tube {
+/// A small double cone on `bone` at `off` (in its frame), out along `facing`: an eye or the nose.
+fn button(bone: &'static str, off: Vec3, facing: Vec3, rx: f32, ry: f32, color: Color) -> Tube {
     let n = facing.normalize();
     Tube {
         chain: vec![bone],
-        start: at - n * 0.006,
-        sections: vec![sec(at, rx, ry, ry, color)],
-        end: at + n * 0.005,
+        start: at(0, 0.0, off - n * 0.006),
+        sections: vec![sec(at(0, 0.0, off), rx, ry, ry, color)],
+        end: at(0, 0.0, off + n * 0.005),
         ring: 6,
         reference: Vec3::Y,
         belly: None,
@@ -421,6 +544,7 @@ fn button(bone: &'static str, at: Vec3, facing: Vec3, rx: f32, ry: f32, color: C
     }
 }
 
+/// The right-hand twin of a left-hand part: bones swapped, offsets and reference flipped across x.
 fn mirror(mut tube: Tube) -> Tube {
     let flip = |p: Vec3| v(-p.x, p.y, p.z);
     for name in &mut tube.chain {
@@ -432,20 +556,19 @@ fn mirror(mut tube: Tube) -> Tube {
                 .unwrap_or_else(|| panic!("{name} has no right twin"));
         }
     }
-    tube.start = flip(tube.start);
-    tube.end = flip(tube.end);
+    tube.start.off = flip(tube.start.off);
+    tube.end.off = flip(tube.end.off);
     tube.reference = flip(tube.reference);
     for s in &mut tube.sections {
-        s.at = flip(s.at);
+        s.at.off = flip(s.at.off);
     }
     tube
 }
 
-fn parts() -> Vec<Tube> {
-    let rest = rest_root_space();
+fn parts(rest: &HashMap<&'static str, Transform>) -> Vec<Tube> {
     let eye = button(
         "head",
-        v(-0.037, 0.337, -0.213),
+        v(-0.037, 0.017, -0.028),
         v(-0.75, 0.15, -0.65),
         0.013,
         0.011,
@@ -453,14 +576,16 @@ fn parts() -> Vec<Tube> {
     );
     let nose = button(
         "head",
-        v(0.0, 0.317, -0.242),
+        v(0.0, -0.003, -0.057),
         v(0.0, 0.5, -1.0),
         0.007,
         0.004,
         NOSE,
     );
-    let mut parts = vec![torso(), head(), tail(&rest), nose];
-    for side in [foreleg(), hind_leg(), ear(&rest), eye] {
+    let mut ear = ear();
+    ear.reference = rest["ear_l"].rotation * Vec3::Z;
+    let mut parts = vec![torso(), head(), tail(), nose];
+    for side in [foreleg(), hind_leg(), ear, eye] {
         parts.push(mirror(side.clone()));
         parts.push(side);
     }
@@ -471,7 +596,7 @@ fn parts() -> Vec<Tube> {
 pub fn build() -> CatMeshData {
     let rest = rest_root_space();
     let mut out = CatMeshData::default();
-    for part in parts() {
+    for part in parts(&rest) {
         part.build(&rest, &mut out);
     }
     out
@@ -647,7 +772,7 @@ mod tests {
     #[test]
     fn parts_are_closed_and_face_outward() {
         let rest = rest_root_space();
-        for part in parts() {
+        for part in parts(&rest) {
             let mut one = CatMeshData::default();
             part.build(&rest, &mut one);
             // Every edge is shared by exactly two triangles, in opposite directions.
@@ -700,5 +825,37 @@ mod tests {
         assert!((-0.003..=0.006).contains(&lowest), "lowest point {lowest}");
         let width: f32 = mesh.positions.iter().map(|p| p[0]).sum();
         assert!(width.abs() < 1e-3, "left and right differ: {width}");
+    }
+
+    #[test]
+    fn lengthening_a_bone_moves_its_limbs_sections() {
+        let rest = rest_root_space();
+        let mut longer = rest.clone();
+        // Lengthen the left humerus by pushing its child (the elbow) and everything below it down.
+        let shift = v(0.0, -0.05, 0.0);
+        for name in ["radius_l", "front_paw_l", "front_toes_l"] {
+            longer.get_mut(name).unwrap().translation += shift;
+        }
+        let leg = foreleg();
+        let at =
+            |rest: &HashMap<_, _>, chain: &[&'static str], s: &Section| s.at.resolve(rest, chain);
+        for (k, s) in leg.sections.iter().enumerate() {
+            let moved = at(&longer, &leg.chain, s) - at(&rest, &leg.chain, s);
+            match s.at.link {
+                // On the humerus: carried by the fraction along it.
+                1 => assert!(
+                    (moved - shift * s.at.t).length() < 1e-5,
+                    "section {k} moved {moved}"
+                ),
+                // Below the elbow: moved whole.
+                2.. => assert!((moved - shift).length() < 1e-5, "section {k} moved {moved}"),
+                _ => assert!(moved.length() < 1e-5, "section {k} moved {moved}"),
+            }
+        }
+        // The other leg stays put.
+        let hind = hind_leg();
+        for s in &hind.sections {
+            assert_eq!(at(&longer, &hind.chain, s), at(&rest, &hind.chain, s));
+        }
     }
 }
