@@ -418,11 +418,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
     }
 }
 
-/// Whether the command line asks for a capture run.
-pub fn requested() -> bool {
-    std::env::args().skip(1).any(|a| a == "--scene")
-}
-
 /// Whether this run is the scene `name` alone, for scenes that need something switched on from the start
 /// (a debug view, an open panel). An `all` run does not count, so it shows the game as it is.
 pub fn running(name: &str) -> bool {
