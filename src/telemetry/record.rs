@@ -192,7 +192,7 @@ pub struct Recorder {
     /// Game time (`Time<Virtual>`) when recording started, s.
     started_at: f64,
     /// Last paw contacts per kind, with their record time.
-    last_paws: [Option<(f32, [Vec3; 4])>; 2],
+    last_paws: [LastPaws; 2],
     trunk: Option<TrunkSkin>,
     /// The last run stopped, for whoever runs after `TelemetrySet::Write`.
     pub finished: Option<Telemetry>,
@@ -271,8 +271,7 @@ pub fn record(In(kind): In<RecordKind>, src: Sources, mut recorder: ResMut<Recor
     // World transforms of every bone under the cat, parents first, from the local transforms: valid in
     // the fixed schedule too, before this frame's transform propagation.
     let mut world_of: BTreeMap<Entity, Transform> = BTreeMap::from([(cat, *root)]);
-    let mut by_name: BTreeMap<String, Transform> = BTreeMap::new();
-    let mut locals: Vec<(&'static str, Quat)> = Vec::new();
+    let mut bones = Bones::default();
     for entity in src.children.iter_descendants(cat) {
         let Ok((bone, local, child_of)) = src.bones.get(entity) else {
             continue;
@@ -282,96 +281,54 @@ pub fn record(In(kind): In<RecordKind>, src: Sources, mut recorder: ResMut<Recor
         };
         let world = parent.mul_transform(*local);
         world_of.insert(entity, world);
-        by_name.insert(bone.0.into(), world);
-        locals.push((bone.0, local.rotation));
+        bones.world.insert(bone.0.into(), world);
+        bones.local.push((bone.0, local.rotation));
     }
-    let skeleton = Skeleton(&by_name);
 
-    let filter = SpatialQueryFilter::from_excluded_entities([cat]);
-    let ground_height = |at: Vec3| {
-        src.spatial
-            .cast_ray(
-                at + Vec3::Y * RAY_LIFT_M,
-                Dir3::NEG_Y,
-                RAY_REACH_M,
-                true,
-                &filter,
-            )
-            .map(|hit| hit.distance - RAY_LIFT_M)
+    let ground = RayGround {
+        spatial: &src.spatial,
+        filter: SpatialQueryFilter::from_excluded_entities([cat]),
     };
-
-    let mut legs = BTreeMap::new();
-    let mut paws = BTreeMap::new();
-    let mut contacts = [Vec3::ZERO; 4];
-    let slot = kind as usize;
-    for (i, (name, limb, side)) in LEGS.iter().enumerate() {
-        let (joints, segments) = skeleton.leg(*limb, *side);
-        legs.insert((*name).into(), LegRecord { joints, segments });
-        let contact_joint = match limb {
-            super::joints::Limb::Fore => "fore_contact",
-            super::joints::Limb::Hind => "hind_contact",
-        };
-        let Some(contact) = skeleton.point(contact_joint, *side) else {
-            continue;
-        };
-        contacts[i] = contact;
-        let velocity = match recorder.last_paws[slot] {
-            Some((then, last)) if t > then => {
-                let d = (contact - last[i]) / (t - then);
-                Vec2::new(d.x, d.z)
-            }
-            _ => Vec2::ZERO,
-        };
-        paws.insert(
-            (*name).into(),
-            PawRecord {
-                contact,
-                height_m: ground_height(contact),
-                velocity,
-            },
-        );
+    let body = match (position, rotation, velocity) {
+        (Some(p), Some(r), Some(v)) => Some(BodyRecord {
+            position: p.0,
+            rotation: r.0,
+            velocity: v.0,
+        }),
+        _ => None,
+    };
+    let mut record = Record::from_bones(
+        kind,
+        t,
+        &bones,
+        *root,
+        body,
+        &ground,
+        &mut recorder.last_paws[kind as usize],
+    );
+    if let Some(movement) = movement {
+        record.state = format!("{:?}", movement.state);
     }
-    recorder.last_paws[slot] = Some((t, contacts));
-
-    let spine = SPINE
-        .iter()
-        .filter_map(|joint| {
-            let (bone, _) = bone_of(joint, Side::Left)?;
-            let (_, local) = locals.iter().find(|(name, _)| *name == bone)?;
-            let rest = bone_def(bone).map_or(Quat::IDENTITY, |def| def.rest_rotation());
-            let pyr = pitch_yaw_roll_deg(*local, rest);
-            Some(SpineRecord {
-                joint: (*joint).into(),
-                pitch: pyr.x,
-                yaw: pyr.y,
-                roll: pyr.z,
-            })
-        })
-        .collect();
-
-    let head = skeleton
-        .bone("head", Side::Left)
-        .map_or(HeadRecord::default(), |head| HeadRecord {
-            pitch_deg: (head.rotation * Vec3::NEG_Z)
-                .y
-                .clamp(-1.0, 1.0)
-                .asin()
-                .to_degrees(),
-            height_m: ground_height(head.translation),
-        });
+    record.input = InputRecord {
+        move_dir: src.input.move_dir,
+        look: src.input.look,
+        prowl: src.input.prowl,
+        sprint: src.input.sprint,
+        jump: src.input.jump,
+    };
 
     if recorder.trunk.is_none() {
         recorder.trunk = trunk_skin(&src, cat);
     }
-    let trunk = recorder.trunk.as_ref().and_then(|skin| {
+    record.trunk = recorder.trunk.as_ref().and_then(|skin| {
         let lowest = lowest_point(skin, &world_of)?;
         Some(TrunkRecord {
             lowest,
-            height_m: ground_height(lowest),
+            height_m: ground.height_above(lowest),
         })
     });
 
-    let camera = src.cameras.iter().next().map(|(camera, projection)| {
+    record.camera = src.cameras.iter().next().map(|(camera, projection)| {
         let eye = camera.translation();
         CameraRecord {
             eye,
@@ -384,38 +341,141 @@ pub fn record(In(kind): In<RecordKind>, src: Sources, mut recorder: ResMut<Recor
         }
     });
 
-    telemetry.records.push(Record {
-        kind,
-        t,
-        state: movement.map_or("None".into(), |m| format!("{:?}", m.state)),
-        input: InputRecord {
-            move_dir: src.input.move_dir,
-            look: src.input.look,
-            prowl: src.input.prowl,
-            sprint: src.input.sprint,
-            jump: src.input.jump,
-        },
-        root: (*root).into(),
-        body: match (position, rotation, velocity) {
-            (Some(p), Some(r), Some(v)) => Some(BodyRecord {
-                position: p.0,
-                rotation: r.0,
-                velocity: v.0,
-            }),
-            _ => None,
-        },
-        bones: by_name
+    telemetry.records.push(record);
+}
+
+/// A cat's bones at one moment: each bone's world transform by name, and its rotation in its parent's
+/// frame (the spine angles are read from these).
+#[derive(Debug, Clone, Default)]
+pub struct Bones {
+    pub world: BTreeMap<String, Transform>,
+    pub local: Vec<(&'static str, Quat)>,
+}
+
+/// Where the ground is under a point.
+pub trait GroundProbe {
+    /// Height of `at` above the ground under it, m; negative below it; `None` over nothing.
+    fn height_above(&self, at: Vec3) -> Option<f32>;
+}
+
+/// The ground found by a ray cast straight down through `at`, skipping what `filter` excludes.
+pub struct RayGround<'a, 'w, 's> {
+    pub spatial: &'a SpatialQuery<'w, 's>,
+    pub filter: SpatialQueryFilter,
+}
+
+impl GroundProbe for RayGround<'_, '_, '_> {
+    fn height_above(&self, at: Vec3) -> Option<f32> {
+        self.spatial
+            .cast_ray(
+                at + Vec3::Y * RAY_LIFT_M,
+                Dir3::NEG_Y,
+                RAY_REACH_M,
+                true,
+                &self.filter,
+            )
+            .map(|hit| hit.distance - RAY_LIFT_M)
+    }
+}
+
+/// The last paw contacts of one record kind (LF, RF, LH, RH), with their record time, from which the next
+/// record's paw velocities are taken.
+pub type LastPaws = Option<(f32, [Vec3; 4])>;
+
+impl Record {
+    /// A record of the cat from its bones: legs, spine, head, paws and centre of mass, with `root` and
+    /// `body` as given. Paw velocities are taken against `last` (then set to this record's contacts).
+    /// `state` is "None", and input, trunk and camera are empty, for the caller to fill.
+    pub fn from_bones(
+        kind: RecordKind,
+        t: f32,
+        bones: &Bones,
+        root: Transform,
+        body: Option<BodyRecord>,
+        ground: &impl GroundProbe,
+        last: &mut LastPaws,
+    ) -> Self {
+        let skeleton = Skeleton(&bones.world);
+        let mut legs = BTreeMap::new();
+        let mut paws = BTreeMap::new();
+        let mut contacts = [Vec3::ZERO; 4];
+        for (i, (name, limb, side)) in LEGS.iter().enumerate() {
+            let (joints, segments) = skeleton.leg(*limb, *side);
+            legs.insert((*name).into(), LegRecord { joints, segments });
+            let contact_joint = match limb {
+                super::joints::Limb::Fore => "fore_contact",
+                super::joints::Limb::Hind => "hind_contact",
+            };
+            let Some(contact) = skeleton.point(contact_joint, *side) else {
+                continue;
+            };
+            contacts[i] = contact;
+            let velocity = match *last {
+                Some((then, last)) if t > then => {
+                    let d = (contact - last[i]) / (t - then);
+                    Vec2::new(d.x, d.z)
+                }
+                _ => Vec2::ZERO,
+            };
+            paws.insert(
+                (*name).into(),
+                PawRecord {
+                    contact,
+                    height_m: ground.height_above(contact),
+                    velocity,
+                },
+            );
+        }
+        *last = Some((t, contacts));
+
+        let spine = SPINE
             .iter()
-            .map(|(k, v)| (k.clone(), (*v).into()))
-            .collect(),
-        legs,
-        spine,
-        head,
-        paws,
-        trunk,
-        centre_of_mass: skeleton.centre_of_mass(),
-        camera,
-    });
+            .filter_map(|joint| {
+                let (bone, _) = bone_of(joint, Side::Left)?;
+                let (_, local) = bones.local.iter().find(|(name, _)| *name == bone)?;
+                let rest = bone_def(bone).map_or(Quat::IDENTITY, |def| def.rest_rotation());
+                let pyr = pitch_yaw_roll_deg(*local, rest);
+                Some(SpineRecord {
+                    joint: (*joint).into(),
+                    pitch: pyr.x,
+                    yaw: pyr.y,
+                    roll: pyr.z,
+                })
+            })
+            .collect();
+
+        let head = skeleton
+            .bone("head", Side::Left)
+            .map_or(HeadRecord::default(), |head| HeadRecord {
+                pitch_deg: (head.rotation * Vec3::NEG_Z)
+                    .y
+                    .clamp(-1.0, 1.0)
+                    .asin()
+                    .to_degrees(),
+                height_m: ground.height_above(head.translation),
+            });
+
+        Record {
+            kind,
+            t,
+            state: "None".into(),
+            input: InputRecord::default(),
+            root: root.into(),
+            body,
+            bones: bones
+                .world
+                .iter()
+                .map(|(k, v)| (k.clone(), (*v).into()))
+                .collect(),
+            legs,
+            spine,
+            head,
+            paws,
+            trunk: None,
+            centre_of_mass: skeleton.centre_of_mass(),
+            camera: None,
+        }
+    }
 }
 
 /// Reads the trunk's vertices from the cat's skinned mesh: those bound mostly to a `joints::TRUNK` bone.
@@ -693,6 +753,75 @@ mod tests {
             "{lowest} vs {want}"
         );
         assert!(want > 0.05, "the trunk sits above the paws at rest: {want}");
+    }
+
+    /// Flat ground at `y = 0`.
+    struct Floor;
+
+    impl GroundProbe for Floor {
+        fn height_above(&self, at: Vec3) -> Option<f32> {
+            Some(at.y)
+        }
+    }
+
+    #[test]
+    fn from_bones_reads_a_rest_skeleton_over_a_probe() {
+        use crate::cat::skeleton::{BONES, rest_root_space};
+
+        let rest = rest_root_space();
+        let at = |root: Transform| Bones {
+            world: BONES
+                .iter()
+                .map(|b| (b.name.into(), root.mul_transform(rest[b.name])))
+                .collect(),
+            local: BONES.iter().map(|b| (b.name, b.rest_rotation())).collect(),
+        };
+        let root = Transform::from_xyz(0.0, 0.01, 0.0);
+        let mut last = None;
+        let first = Record::from_bones(
+            RecordKind::Fixed,
+            0.0,
+            &at(root),
+            root,
+            None,
+            &Floor,
+            &mut last,
+        );
+        assert_eq!(
+            (first.state.as_str(), first.root.at),
+            ("None", root.translation)
+        );
+        assert_eq!(first.bones.len(), BONES.len());
+        assert!(
+            first
+                .spine
+                .iter()
+                .all(|s| s.pitch.abs() < 1e-3 && s.yaw.abs() < 1e-3)
+        );
+        for paw in first.paws.values() {
+            assert_eq!(paw.height_m, Some(paw.contact.y));
+            assert_eq!(paw.velocity, Vec2::ZERO);
+        }
+
+        // A tenth of a second later, 5 cm further along x: every paw moved at 0.5 m/s.
+        let moved = root.with_translation(root.translation + Vec3::X * 0.05);
+        let next = Record::from_bones(
+            RecordKind::Fixed,
+            0.1,
+            &at(moved),
+            moved,
+            None,
+            &Floor,
+            &mut last,
+        );
+        for paw in next.paws.values() {
+            assert!(
+                paw.velocity.abs_diff_eq(Vec2::new(0.5, 0.0), 1e-4),
+                "{}",
+                paw.velocity
+            );
+        }
+        assert!(next.trunk.is_none() && next.camera.is_none() && next.centre_of_mass.is_some());
     }
 
     #[test]

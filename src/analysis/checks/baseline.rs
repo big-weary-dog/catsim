@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{ALL, Rate, scored};
 
-const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/analysis/checks/baseline.json");
+const FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/src/analysis/checks/baseline.json"
+);
 
 /// One scored metric of one scene. Numbers are stored as Rust prints them (shortest round-trip, `NaN`,
 /// `inf`), so equal text is equal bits and NaN matches NaN.
@@ -50,7 +53,11 @@ fn a_metrics_match_the_baseline() {
         .filter(|(a, b)| a != b)
         .map(|(a, b)| format!("{} {}: {a:?} -> {b:?}", a.scene, a.id))
         .collect();
-    assert!(changed.is_empty(), "metrics changed:\n{}", changed.join("\n"));
+    assert!(
+        changed.is_empty(),
+        "metrics changed:\n{}",
+        changed.join("\n")
+    );
 }
 
 #[test]
