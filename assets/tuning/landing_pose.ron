@@ -25,7 +25,6 @@
     compress_stumble: 0.55,
     absorb_s: 0.05,
     hind_delay_s: 0.04,
-    hip_fold_deg_per_m: 250.0,
     head_level: 0.7,
     roll_absorb: 0.3,
     roll_end: 0.85,
@@ -40,4 +39,5 @@
     roll_spine_deg: -10.0,
     roll_neck_deg: -20.0,
     roll_radius_m: 0.12,
+    release_s: 0.1,
 )

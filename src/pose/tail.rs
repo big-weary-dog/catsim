@@ -189,8 +189,8 @@ pub(super) fn pose(
                 (*name, rotation)
             })
             .collect(),
-        translations: Default::default(),
         weight: 1.0,
+        ..default()
     }
 }
 

@@ -25,15 +25,14 @@
 //! body's velocity steers it onto the path each step. The decision runs in `MoveSet::Act`, after the
 //! jump has decided, and takes the press over from it (clearing its charge and flight).
 //!
-//! The pose for these states is keyed here too, after `PoseSet::Air`: the pelvis, spine, neck and legs,
-//! eased in and out over whatever the layers below wrote. Knobs are in `ClimbTuning`
-//! (`assets/tuning/climb.ron`, see `docs/design/parkour-controls.md` § 5–7).
+//! The pose for these states is a source of the pose solve (`pose::climb`), reading `Climb` and the
+//! shapes and pose timings in `ClimbTuning`. Knobs are in `ClimbTuning` (`assets/tuning/climb.ron`, see
+//! `docs/design/parkour-controls.md` § 5–7).
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::PI;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use bevy::transform::TransformSystems;
 use bevy_tnua::TnuaToggle;
 use serde::{Deserialize, Serialize};
 
@@ -43,9 +42,8 @@ use super::jump::{Jump, JumpTuning};
 use super::run::{Heading, RunTuning};
 use super::state::{MoveState, Movement};
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
-use crate::cat::{Cat, CatBones, bone_def};
+use crate::cat::Cat;
 use crate::input::{CatInput, ViewYaw, stick_world};
-use crate::pose::PoseSet;
 use crate::tuning::register_tuning;
 /// Up-component of a hit normal below which (either way) the surface counts as a wall.
 const WALL_NORMAL_Y: f32 = 0.3;
@@ -54,7 +52,7 @@ const TOP_INSET_M: f32 = 0.03;
 /// Room on a top for the crouched cat: width, height and depth, m.
 pub(crate) const ROOM: Vec3 = Vec3::new(0.2, 0.18, 0.4);
 /// Gap kept between the body's nose and a wall it hangs or scrambles on, m.
-const WALL_GAP_M: f32 = 0.02;
+pub(crate) const WALL_GAP_M: f32 = 0.02;
 /// Obstacles are only vaulted if they stand this much above a step the controller walks up, m.
 const VAULT_ABOVE_STEP_M: f32 = 0.03;
 /// Step along a vaulted top when looking for its far side, m.
@@ -93,7 +91,7 @@ pub struct ClimbShape {
 }
 
 impl ClimbShape {
-    fn lerp(&self, other: &ClimbShape, t: f32) -> Self {
+    pub(crate) fn lerp(&self, other: &ClimbShape, t: f32) -> Self {
         let l = |a: f32, b: f32| a.lerp(b, t);
         Self {
             body_pitch_deg: l(self.body_pitch_deg, other.body_pitch_deg),
@@ -423,12 +421,6 @@ impl Plugin for ClimbPlugin {
                 FixedUpdate,
                 // After the jump decides (before `MoveSet::Act`), so a move here takes its press over.
                 climb.in_set(MoveSet::Act),
-            )
-            .add_systems(
-                PostUpdate,
-                pose_climb
-                    .after(PoseSet::Air)
-                    .before(TransformSystems::Propagate),
             );
         add_scenes(app);
     }
@@ -500,11 +492,9 @@ fn add_scenes(app: &mut App) {
 }
 
 fn add_climb(add: On<Add<Cat>>, mut commands: Commands) {
-    commands.entity(add.entity).insert((
-        Climb::default(),
-        ClimbPose::default(),
-        TnuaToggle::Enabled,
-    ));
+    commands
+        .entity(add.entity)
+        .insert((Climb::default(), TnuaToggle::Enabled));
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -1064,271 +1054,6 @@ fn follow(
     }
 }
 
-/// The bones the climb pose writes.
-const POSED_BONES: [&str; 21] = [
-    "pelvis",
-    "spine_1",
-    "spine_2",
-    "spine_3",
-    "spine_4",
-    "spine_5",
-    "chest",
-    "neck_1",
-    "neck_2",
-    "humerus_l",
-    "humerus_r",
-    "radius_l",
-    "radius_r",
-    "front_paw_l",
-    "front_paw_r",
-    "femur_l",
-    "femur_r",
-    "tibia_l",
-    "tibia_r",
-    "tarsus_l",
-    "tarsus_r",
-];
-/// The bones the body bends through, pelvis to shoulders.
-const SPINE_BONES: [&str; 6] = [
-    "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
-];
-/// Where the body pitches about, from the pelvis joint: about the middle of the trunk.
-const BODY_PIVOT: Vec3 = Vec3::new(0.0, 0.0, -0.18);
-/// Where the shoulders sit from the point the fore paws hold (the edge, or the wall in front of the
-/// nose), in the root's space: a little below and back, m.
-const SHOULDER_FROM_HOLD: Vec3 = Vec3::new(0.0, -0.06, 0.05);
-/// What the fore paws hold while scrambling, in the root's space: the wall just above the nose, m.
-const SCRAMBLE_HOLD: Vec3 = Vec3::new(0.0, 0.14, -(BODY_LENGTH_M / 2.0 + WALL_GAP_M));
-
-/// The pose a keyed move asks for, as the layer would cover it fully.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct ClimbFrame {
-    shape: ClimbShape,
-    /// Where the shoulders go, in the root's space, and how far that overrides the pitched body.
-    shoulders: Option<(Vec3, f32)>,
-    /// Swing of the scrabbling fore and hind legs, 0 to 1 of `scrabble_deg`.
-    scrabble_fore: f32,
-    scrabble_hind: f32,
-    /// Seconds into the move, for the scrabble's phase.
-    time: f32,
-}
-
-/// The layer's state, on the cat root.
-#[derive(Component, Debug, Clone, Default)]
-struct ClimbPose {
-    /// How far the layer covers the ones below, 0 to 1 (before easing).
-    cover: f32,
-    /// The last frame of a keyed move, held while handing back.
-    frame: ClimbFrame,
-    bones: Vec<PosedBone>,
-}
-
-#[derive(Debug, Clone)]
-struct PosedBone {
-    entity: Entity,
-    name: &'static str,
-    rest: Transform,
-    /// The pose below this layer, as last seen.
-    base: Transform,
-    /// What this layer last wrote, while it covers the bone.
-    written: Option<Transform>,
-}
-
-/// The frame keyed move `keyed` asks for `time` s in, for a cat whose root is at `root`.
-fn climb_frame(keyed: &Keyed, time: f32, root: &Transform, t: &ClimbTuning) -> ClimbFrame {
-    let local = |p: Vec3| root.rotation.inverse() * (p - root.translation);
-    let frame = ClimbFrame { time, ..default() };
-    match keyed {
-        Keyed::Hang { ledge, .. } => ClimbFrame {
-            shape: t.hang,
-            shoulders: Some((local(ledge.edge) + SHOULDER_FROM_HOLD, 1.0)),
-            scrabble_hind: 0.2,
-            ..frame
-        },
-        Keyed::Pull { ledge, .. } => {
-            let s = time / t.pull_up_time_s.max(1e-3);
-            let shape = t
-                .hang
-                .lerp(&t.pull, smoothstep(0.0, 0.35, s))
-                .lerp(&ClimbShape::default(), smoothstep(0.65, 1.0, s));
-            ClimbFrame {
-                shape,
-                shoulders: Some((
-                    local(ledge.edge) + SHOULDER_FROM_HOLD,
-                    // The paws hold the edge while the body rises to it, then it carries them over.
-                    1.0 - smoothstep(0.1, 0.5, s),
-                )),
-                scrabble_hind: (PI * s.min(1.0)).sin(),
-                ..frame
-            }
-        }
-        Keyed::Vault { arc, .. } => {
-            let s = time / arc.duration.max(1e-3);
-            ClimbFrame {
-                shape: t.vault_rise.lerp(&t.vault_fall, smoothstep(0.3, 0.7, s)),
-                ..frame
-            }
-        }
-        Keyed::Scramble { .. } => ClimbFrame {
-            shape: t.scramble,
-            shoulders: Some((SCRAMBLE_HOLD + SHOULDER_FROM_HOLD, 1.0)),
-            scrabble_fore: 1.0,
-            scrabble_hind: 1.0,
-            ..frame
-        },
-    }
-}
-
-fn pitch(deg: f32) -> Quat {
-    Quat::from_rotation_x(deg.to_radians())
-}
-
-/// Where the chest joint sits from the pelvis joint, in the pelvis's space, with each spine bone bent
-/// by `spine_deg`.
-fn chest_from_pelvis(spine_deg: f32) -> Vec3 {
-    let mut at = Vec3::ZERO;
-    let mut turn = Quat::IDENTITY;
-    for name in SPINE_BONES {
-        let rest = bone_def(name).map_or(Transform::IDENTITY, |def| def.rest_transform());
-        at += turn * rest.translation;
-        turn = turn * rest.rotation * pitch(spine_deg);
-    }
-    at
-}
-
-/// Bone `name`'s transform in `frame`, over `base` (the pose below) for the pelvis and from its rest
-/// transform for the others.
-fn keyed_bone(
-    name: &str,
-    rest: Transform,
-    base: Transform,
-    frame: &ClimbFrame,
-    t: &ClimbTuning,
-) -> Transform {
-    let shape = &frame.shape;
-    let side = if name.ends_with("_r") { PI } else { 0.0 };
-    let stroke = (std::f32::consts::TAU * t.scrabble_hz * frame.time + side).sin() * t.scrabble_deg;
-    let deg = match name.trim_end_matches("_l").trim_end_matches("_r") {
-        "pelvis" => {
-            let turn = pitch(shape.body_pitch_deg);
-            let pivot = base.translation + base.rotation * BODY_PIVOT;
-            let pitched = Transform {
-                translation: pivot + turn * (base.translation - pivot),
-                rotation: turn * base.rotation,
-                scale: base.scale,
-            };
-            let Some((shoulders, w)) = frame.shoulders else {
-                return pitched;
-            };
-            let rotation = turn * rest.rotation;
-            let held = Transform {
-                translation: shoulders - rotation * chest_from_pelvis(shape.spine_deg),
-                rotation,
-                scale: rest.scale,
-            };
-            return blend(pitched, held, w);
-        }
-        "humerus" => shape.humerus_deg + stroke * frame.scrabble_fore,
-        "radius" => shape.radius_deg - stroke * frame.scrabble_fore * 0.6,
-        "front_paw" => shape.front_paw_deg,
-        // The hind legs stroke a quarter turn behind the fore legs.
-        "femur" => {
-            let hind =
-                (std::f32::consts::TAU * t.scrabble_hz * frame.time + side + FRAC_PI_2).sin();
-            shape.femur_deg + hind * t.scrabble_deg * frame.scrabble_hind
-        }
-        "tibia" => {
-            let hind =
-                (std::f32::consts::TAU * t.scrabble_hz * frame.time + side + FRAC_PI_2).sin();
-            shape.tibia_deg - hind * t.scrabble_deg * frame.scrabble_hind
-        }
-        "tarsus" => shape.tarsus_deg,
-        "neck_1" | "neck_2" => shape.neck_deg,
-        _ if SPINE_BONES.contains(&name) => shape.spine_deg,
-        _ => 0.0,
-    };
-    rest.with_rotation(rest.rotation * pitch(deg))
-}
-
-fn blend(base: Transform, target: Transform, w: f32) -> Transform {
-    Transform {
-        translation: base.translation.lerp(target.translation, w),
-        rotation: base.rotation.slerp(target.rotation, w),
-        scale: base.scale,
-    }
-}
-
-fn pose_climb(
-    time: Res<Time>,
-    tuning: Res<ClimbTuning>,
-    mut cats: Query<(&Climb, &Transform, &CatBones, &mut ClimbPose), With<Cat>>,
-    mut bones: Query<&mut Transform, Without<Cat>>,
-) {
-    let dt = time.delta_secs();
-    for (climb, root, cat_bones, mut pose) in &mut cats {
-        let pose = &mut *pose;
-        if pose.bones.is_empty() {
-            pose.bones = find_bones(cat_bones, &bones);
-        }
-        let (target, secs) = match &climb.keyed {
-            Some(keyed) => {
-                pose.frame = climb_frame(keyed, climb.time, root, &tuning);
-                (1.0, tuning.pose_in_s)
-            }
-            None => (0.0, tuning.pose_out_s),
-        };
-        let step = dt / secs.max(1e-3);
-        pose.cover = if target > pose.cover {
-            (pose.cover + step).min(target)
-        } else {
-            (pose.cover - step).max(target)
-        };
-        let cover = smoothstep(0.0, 1.0, pose.cover);
-        let frame = pose.frame;
-        for bone in &mut pose.bones {
-            let Ok(mut transform) = bones.get_mut(bone.entity) else {
-                continue;
-            };
-            // A layer below that rewrites the bone each frame gives the base; if none did, the base
-            // is what this layer saw before it first wrote.
-            if bone.written != Some(*transform) {
-                bone.base = *transform;
-            }
-            if cover <= 0.0 {
-                if bone.written.take().is_some() {
-                    *transform = bone.base;
-                }
-                continue;
-            }
-            let keyed = keyed_bone(bone.name, bone.rest, bone.base, &frame, &tuning);
-            let out = blend(bone.base, keyed, cover);
-            transform.set_if_neq(out);
-            bone.written = Some(out);
-        }
-    }
-}
-
-fn find_bones(
-    cat_bones: &CatBones,
-    transforms: &Query<&mut Transform, Without<Cat>>,
-) -> Vec<PosedBone> {
-    POSED_BONES
-        .iter()
-        .filter_map(|name| {
-            let entity = cat_bones.get(name)?;
-            let rest = bone_def(name)?.rest_transform();
-            let base = transforms.get(entity).map_or(rest, |t| *t);
-            Some(PosedBone {
-                entity,
-                name,
-                rest,
-                base,
-                written: None,
-            })
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1362,23 +1087,6 @@ mod tests {
         let half = pull_up_path(from, to, 0.5);
         assert_eq!(half.z, 0.0);
         assert!(half.y > 1.4, "{half}");
-    }
-
-    #[test]
-    fn hold_puts_the_shoulders_on_the_wall() {
-        // The anchored pelvis puts the chest joint where it is asked to go.
-        let shape = ClimbTuning::default().hang;
-        let frame = ClimbFrame {
-            shape,
-            shoulders: Some((Vec3::new(0.0, 0.05, -0.2), 1.0)),
-            ..default()
-        };
-        let rest = bone_def("pelvis").unwrap().rest_transform();
-        let pelvis = keyed_bone("pelvis", rest, rest, &frame, &ClimbTuning::default());
-        let chest = pelvis.translation + pelvis.rotation * chest_from_pelvis(shape.spine_deg);
-        assert!(chest.distance(Vec3::new(0.0, 0.05, -0.2)) < 1e-5, "{chest}");
-        // The nose is up.
-        assert!((pelvis.rotation * Vec3::NEG_Z).y > 0.5);
     }
 
     #[test]
@@ -1461,7 +1169,7 @@ mod tests {
                 .spawn((
                     Cat,
                     Transform::from_translation(at)
-                        .with_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+                        .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
                 ))
                 .id();
             step(app, 0.5, |_| {}, |_| {});

@@ -1,22 +1,25 @@
-//! The pose solve, in `PoseSet::Gait`: the one system that builds the cat's whole pose each frame and
-//! writes every bone once. In order:
+//! The pose solve, in `PoseSet`: the one system that builds the cat's whole pose each frame and writes
+//! every bone once. In order:
 //!
 //! 1. the locomotion base pose from the gait (`gait.rs`);
-//! 2. masked, weighted overlays from the pose sources (the tail, `tail.rs`);
-//! 3. the pelvis's height and pitch over the ground;
+//! 2. masked, weighted overlays from the pose sources, in order: the tail (`tail.rs`), the air shapes
+//!    (`air.rs`), righting and touch-down (`landing.rs`) and the climb (`climb.rs`);
+//! 3. the pelvis: the gait's height and pitch over the ground, moved by each source's `Shift` and held
+//!    where a source pins it;
 //! 4. the paws placed by two-bone IK (thigh and shin, or upper arm and forearm) to put the hock or wrist
 //!    above each paw, and the last segment turned to reach it, with the hock or wrist tilted where that
-//!    keeps the leg's joints in range without moving the paw;
+//!    keeps the leg's joints in range without moving the paw. A source that poses the legs itself (in
+//!    the air, curled in a roll, on a wall) frees them from the paws by its weight, but a freed paw that
+//!    would go through the ground is put on it;
 //! 5. each joint of a leg whose paw is off the ground clamped to its range of motion (`joint_rom` in
 //!    `crate::reference`). A planted leg was kept in range in step 4 as far as its paw allows: clamping
 //!    it further would push the paw through the floor.
 //!
 //! A source returns its pose instead of writing bones: per-bone local rotations, whose bones are its
-//! mask, and a weight. The IK is written here: no IK crate supports Bevy 0.20 yet
-//! (`bevy_mod_inverse_kinematics` and `bevy_skeleton_modifiers` are on 0.19, `bevy_fabrik` on 0.15), and a
-//! cat leg needs only the closed-form two-bone solve.
-//!
-//! `air.rs`, `landing.rs` and the climb pose still run after this, as layers over what it wrote.
+//! mask, turns added to what is below, and a weight. A source eases its own weight in and out, so a
+//! hand-over between states is a blend of weights over time. The IK is written here: no IK crate supports
+//! Bevy 0.20 yet (`bevy_mod_inverse_kinematics` and `bevy_skeleton_modifiers` are on 0.19, `bevy_fabrik`
+//! on 0.15), and a cat leg needs only the closed-form two-bone solve.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -24,12 +27,17 @@ use std::sync::OnceLock;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
+use super::air::{self, AirPoseState, AirPoseTuning};
+use super::climb::{self, ClimbPose};
 use super::gait::{self, GaitState, GaitTuning};
+use super::landing::{self, LandingPoseState, LandingPoseTuning, Righting};
+use super::math::{BODY_PIVOT, blend};
 use super::tail::{self, TailState, TailTuning};
 use crate::analysis::metrics::rom_limits;
 use crate::cat::Cat;
 use crate::cat::skeleton::{BONES, Bone, CatBones, bone_def, rest_root_space};
-use crate::movement::Movement;
+use crate::input::CatInput;
+use crate::movement::{Climb, ClimbTuning, Landing, Movement};
 use crate::reference::CatReference;
 use crate::telemetry::joints::{
     AngleDef, FORE_ANGLES, HIND_ANGLES, Limb, Side, Skeleton, bone_of, included_deg,
@@ -93,7 +101,65 @@ pub(super) const LEGS: [Leg; 4] = [
 pub(super) struct SourcePose {
     pub rotations: HashMap<&'static str, Quat>,
     pub translations: HashMap<&'static str, Vec3>,
+    /// Bone-local turns added after the bone's rotation below.
+    pub turns: HashMap<&'static str, Quat>,
+    /// How the source moves the pelvis off the gait's body.
+    pub shift: Shift,
+    /// Where the source pins the pelvis (local transform), and how much of its weight that takes.
+    pub pelvis: Option<(Transform, f32)>,
+    /// How much the source frees the legs from the paws, 0 to 1: at 1 its leg rotations stand and the IK
+    /// is let go.
+    pub free: f32,
     pub weight: f32,
+}
+
+/// How a source moves the pelvis, in the cat root's space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Shift {
+    /// How far the hips sink, m.
+    pub drop: f32,
+    /// How far the hips move back, m.
+    pub back: f32,
+    /// Pitch of the whole body about the middle of the trunk; positive lifts the nose.
+    pub pitch: f32,
+    /// Turn of the pelvis about its joint.
+    pub twist: Quat,
+}
+
+impl Default for Shift {
+    fn default() -> Self {
+        Self {
+            drop: 0.0,
+            back: 0.0,
+            pitch: 0.0,
+            twist: Quat::IDENTITY,
+        }
+    }
+}
+
+impl Shift {
+    /// `self` with `w` of `other` added.
+    fn add(self, other: &Shift, w: f32) -> Self {
+        Self {
+            drop: self.drop + other.drop * w,
+            back: self.back + other.back * w,
+            pitch: self.pitch + other.pitch * w,
+            twist: Quat::IDENTITY.slerp(other.twist, w) * self.twist,
+        }
+    }
+
+    /// `pelvis` moved by the shift.
+    fn apply(&self, pelvis: Transform) -> Transform {
+        let turn = Quat::from_rotation_x(self.pitch);
+        let pivot = pelvis.translation + pelvis.rotation * BODY_PIVOT;
+        Transform {
+            translation: pivot
+                + turn * (pelvis.translation - pivot)
+                + Vec3::new(0.0, -self.drop, self.back),
+            rotation: self.twist * turn * pelvis.rotation,
+            scale: pelvis.scale,
+        }
+    }
 }
 
 /// Where the pelvis sits, in the cat root's space.
@@ -119,6 +185,8 @@ pub(super) struct Paw {
     pub curl: f32,
     /// Whether the paw is down on the ground.
     pub planted: bool,
+    /// Height of the ground under the paw, root space, if there is ground in reach: no paw goes below.
+    pub floor: Option<f32>,
 }
 
 /// What the gait gives the solve: its base pose, the body over the ground and the paws.
@@ -142,7 +210,7 @@ pub(super) fn pelvis(body: &Body) -> Transform {
     }
 }
 
-/// Every bone's local transform for `locomotion` with `overlays` over it.
+/// Every bone's local transform for `locomotion` with `overlays` over it, in order.
 pub(super) fn solve(
     locomotion: &Locomotion,
     overlays: &[&SourcePose],
@@ -156,15 +224,44 @@ pub(super) fn solve(
         put(&mut locals, overlay);
     }
     // 3. Pelvis.
-    locals.insert("pelvis", pelvis(&locomotion.body));
-    // 4. Paws.
+    let shift = overlays.iter().fold(Shift::default(), |shift, o| {
+        shift.add(&o.shift, o.weight.clamp(0.0, 1.0))
+    });
+    let mut at = shift.apply(pelvis(&locomotion.body));
+    for overlay in overlays {
+        if let Some((pinned, share)) = overlay.pelvis {
+            at = blend(at, pinned, (overlay.weight * share).clamp(0.0, 1.0));
+        }
+    }
+    locals.insert("pelvis", at);
+    // 4. Paws, as far as no source frees the legs from them.
+    let held = overlays.iter().fold(1.0, |held, o| {
+        held * (1.0 - (o.weight * o.free).clamp(0.0, 1.0))
+    });
+    let free = 1.0 - held;
+    let posed = locals.clone();
     let reference = CatReference::get();
     for (leg, paw) in LEGS.iter().zip(locomotion.paws) {
         place_paw_in_range(&mut locals, leg, paw, reference);
+        if free > 0.0 {
+            for bone in [leg.upper, leg.lower, leg.ankle, leg.paw] {
+                let local = locals.get_mut(bone).unwrap();
+                local.rotation = local.rotation.slerp(posed[bone].rotation, free);
+            }
+            // A freed paw that would go through the ground stands on it instead.
+            let at = root_of(&locals, leg.paw).translation;
+            if let Some(floor) = paw.floor.filter(|floor| at.y < *floor) {
+                let on = Paw {
+                    at: at.with_y(floor),
+                    ..paw
+                };
+                place_paw_in_range(&mut locals, leg, on, reference);
+            }
+        }
     }
     // 5. Range of motion.
     for (leg, paw) in LEGS.iter().zip(locomotion.paws) {
-        if !paw.planted {
+        if !paw.planted || free > 0.0 {
             clamp_rom(&mut locals, leg, paw.at.y, reference);
         }
     }
@@ -174,6 +271,9 @@ pub(super) fn solve(
 /// Lays `source` over `locals` by its weight.
 fn put(locals: &mut HashMap<&'static str, Transform>, source: &SourcePose) {
     let w = source.weight.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return;
+    }
     for (name, rotation) in &source.rotations {
         if let Some(local) = locals.get_mut(name) {
             local.rotation = local.rotation.slerp(*rotation, w);
@@ -182,6 +282,11 @@ fn put(locals: &mut HashMap<&'static str, Transform>, source: &SourcePose) {
     for (name, translation) in &source.translations {
         if let Some(local) = locals.get_mut(name) {
             local.translation = local.translation.lerp(*translation, w);
+        }
+    }
+    for (name, turn) in &source.turns {
+        if let Some(local) = locals.get_mut(name) {
+            local.rotation *= Quat::IDENTITY.slerp(*turn, w);
         }
     }
 }
@@ -509,33 +614,92 @@ type SolvedCat = (
     Entity,
     &'static Transform,
     &'static Movement,
+    &'static Landing,
+    &'static Righting,
+    &'static Climb,
     &'static CatBones,
     &'static mut GaitState,
     &'static mut TailState,
+    &'static mut AirPoseState,
+    &'static mut LandingPoseState,
+    &'static mut ClimbPose,
 );
+
+/// Every source's tuning.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Tunings<'w> {
+    gait: Res<'w, GaitTuning>,
+    tail: Res<'w, TailTuning>,
+    air: Res<'w, AirPoseTuning>,
+    landing: Res<'w, LandingPoseTuning>,
+    climb: Res<'w, ClimbTuning>,
+}
 
 /// Builds and writes each cat's pose.
 pub(super) fn solve_pose(
     time: Res<Time>,
-    gait_tuning: Res<GaitTuning>,
-    tail_tuning: Res<TailTuning>,
+    input: Res<CatInput>,
+    tunings: Tunings,
     spatial: SpatialQuery,
     mut cats: Query<SolvedCat, With<Cat>>,
     mut bones: Query<&mut Transform, (With<Bone>, Without<Cat>)>,
 ) {
-    for (cat, root, movement, cat_bones, mut gait, mut tail) in &mut cats {
-        let ground = gait::ground_probe(&spatial, cat, root, &gait_tuning);
+    for (
+        cat,
+        root,
+        movement,
+        landing,
+        righting,
+        climb,
+        cat_bones,
+        mut gait,
+        mut tail,
+        mut air,
+        mut touch,
+        mut climb_pose,
+    ) in &mut cats
+    {
+        let ground = gait::ground_probe(&spatial, cat, root, &tunings.gait);
         let locomotion = gait.advance(
-            &gait_tuning,
+            &tunings.gait,
             &gait::Frame::new(&time, root, movement),
             ground,
         );
-        let tail = tail::pose(&mut tail, &tail_tuning, &time, root, movement);
-        for (name, local) in solve(&locomotion, &[&tail]) {
+        let tail = tail::pose(&mut tail, &tunings.tail, &time, root, movement);
+        let air = air::pose(&mut air, &tunings.air, &time, &input, movement);
+        let [righted, touched] = landing::pose(
+            &mut touch,
+            &tunings.landing,
+            &time,
+            movement,
+            landing,
+            righting,
+        );
+        let climbed = climb::pose(&mut climb_pose, &tunings.climb, &time, climb, root);
+        let sources = [&tail, &air, &righted, &touched, &climbed];
+        for (name, local) in solve(&locomotion, &sources) {
             if let Some(mut bone) = cat_bones.get(name).and_then(|e| bones.get_mut(e).ok()) {
                 *bone = local;
             }
         }
+    }
+}
+
+/// The cat standing on flat ground, every paw down under its hip or shoulder.
+#[cfg(test)]
+pub(in crate::pose) fn standing() -> Locomotion {
+    let rest = rest_root_space();
+    Locomotion {
+        body: Body {
+            height: rest_local("pelvis").translation.y,
+            ..default()
+        },
+        paws: LEGS.map(|leg| Paw {
+            at: rest[leg.paw].translation,
+            planted: true,
+            ..default()
+        }),
+        ..default()
     }
 }
 

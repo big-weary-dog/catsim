@@ -1,61 +1,32 @@
-//! In-air pose, in `PoseSet::Air`: the coil while a jump charges, the stretch at take-off, the tuck over
-//! the top of the arc and the reach for the ground on the way down.
+//! In-air pose, a source the solve lays over the gait (`solve.rs`): the coil while a jump charges, the
+//! stretch at take-off, the tuck over the top of the arc and the reach for the ground on the way down.
 //!
-//! Each of those is a `BodyShape`: angles from the rest pose for the hips, spine, neck and legs. The
-//! layer mixes the shapes by how far the jump has charged, the vertical speed and the time in the air,
-//! then blends the mix over whatever the gait layer wrote, with a weight that eases in and out so the
-//! cat flows from its gait into the air pose and back. Knobs are in `AirPoseTuning`
-//! (`assets/tuning/air_pose.ron`, see `docs/design/cat-motion.md` § 4 and § 5).
+//! Each of those is a `BodyShape`: angles from the rest pose for the spine, neck and legs, and how the
+//! hips move. The source mixes the shapes by how far the jump has charged, the vertical speed and the time
+//! in the air, with a weight that eases in and out so the cat flows from its gait into the air pose and
+//! back. The coil keeps the paws on the ground: the solve's IK folds the legs under the lowered hips, so
+//! the crouch shape leaves the leg angles at zero. In the air the shapes pose the legs themselves. Knobs
+//! are in `AirPoseTuning` (`assets/tuning/air_pose.ron`, see `docs/design/cat-motion.md` § 4 and § 5).
 //!
 //! Signs: every angle turns a bone about its own +X, so a positive angle swings a hanging leg forward
 //! and lifts the nose of the spine. The cat faces -Z.
 
+use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{AddCaptureScene, CaptureScene, ScriptedInput};
-use crate::cat::{Cat, CatBones, bone_def};
+use crate::cat::Cat;
+use crate::cat::skeleton::BONES;
 use crate::input::CatInput;
 use crate::movement::{MoveState, Movement};
 use crate::tuning::register_tuning;
 
-use super::PoseSet;
-use super::math::{BODY_PIVOT, blend, smoothstep, step_toward};
+use super::math::{smoothstep, step_toward};
+use super::solve::{Shift, SourcePose};
 
-/// The bones this layer poses. The tail and toes are left to the other layers.
-const POSED_BONES: [&str; 20] = [
-    "pelvis",
-    "spine_1",
-    "spine_2",
-    "spine_3",
-    "spine_4",
-    "spine_5",
-    "chest",
-    "neck_1",
-    "neck_2",
-    "head",
-    "scapula_l",
-    "scapula_r",
-    "humerus_l",
-    "humerus_r",
-    "radius_l",
-    "radius_r",
-    "femur_l",
-    "femur_r",
-    "tibia_l",
-    "tibia_r",
-];
-/// Posed too, after `POSED_BONES`: the paw joints.
-const PAW_BONES: [&str; 6] = [
-    "front_paw_l",
-    "front_paw_r",
-    "tarsus_l",
-    "tarsus_r",
-    "hind_paw_l",
-    "hind_paw_r",
-];
 /// The bones the body pitches through.
 const SPINE_BONES: [&str; 6] = [
     "spine_1", "spine_2", "spine_3", "spine_4", "spine_5", "chest",
@@ -108,10 +79,11 @@ impl BodyShape {
         self
     }
 
-    /// The angle this shape gives bone `name`, degrees (`head` is levelled separately).
-    fn bone_deg(&self, name: &str) -> f32 {
+    /// The angle this shape turns bone `name` by, degrees, if the shape poses it. The head turns to
+    /// stay level: against `level` of the pitch of everything above it.
+    fn bone_deg(&self, name: &str, level: f32) -> Option<f32> {
         let side = name.trim_end_matches("_l").trim_end_matches("_r");
-        match side {
+        Some(match side {
             "scapula" => self.scapula_deg,
             "humerus" => self.humerus_deg,
             "radius" => self.radius_deg,
@@ -120,18 +92,35 @@ impl BodyShape {
             "tibia" => self.tibia_deg,
             "tarsus" => self.tarsus_deg,
             "hind_paw" => self.hind_paw_deg,
+            "head" => {
+                -level
+                    * (self.body_pitch_deg
+                        + self.spine_deg * SPINE_BONES.len() as f32
+                        + self.neck_deg * NECK_BONES.len() as f32)
+            }
             _ if SPINE_BONES.contains(&name) => self.spine_deg,
             _ if NECK_BONES.contains(&name) => self.neck_deg,
-            _ => 0.0,
-        }
+            _ => return None,
+        })
     }
 
-    /// How far the head turns to stay level, degrees: against the pitch of everything above it.
-    fn head_deg(&self, level: f32) -> f32 {
-        -level
-            * (self.body_pitch_deg
-                + self.spine_deg * SPINE_BONES.len() as f32
-                + self.neck_deg * NECK_BONES.len() as f32)
+    /// The shape as bone-local rotations of the bones it poses, and the hips' move.
+    fn posed(&self, level: f32) -> (HashMap<&'static str, Quat>, Shift) {
+        let rotations = BONES
+            .iter()
+            .filter_map(|bone| {
+                let deg = self.bone_deg(bone.name, level)?;
+                let rest = bone.rest_transform().rotation;
+                Some((bone.name, rest * Quat::from_rotation_x(deg.to_radians())))
+            })
+            .collect();
+        let shift = Shift {
+            drop: self.hips_drop_m,
+            back: self.hips_back_m,
+            pitch: self.body_pitch_deg.to_radians(),
+            ..default()
+        };
+        (rotations, shift)
     }
 }
 
@@ -140,7 +129,8 @@ impl BodyShape {
 #[reflect(Resource)]
 #[serde(default)]
 pub struct AirPoseTuning {
-    /// Charging a jump: hind legs folded under, hips low and back, nose up towards the target.
+    /// Charging a jump: hips low and back, nose up towards the target. The paws stay down, so the legs
+    /// fold under by IK and the shape's leg angles go unused.
     pub crouch: BodyShape,
     /// Take-off: hind legs driving straight out behind, fore legs reaching up and forward.
     pub stretch: BodyShape,
@@ -176,19 +166,13 @@ impl Default for AirPoseTuning {
     fn default() -> Self {
         Self {
             crouch: BodyShape {
-                body_pitch_deg: 10.0,
-                hips_drop_m: 0.04,
+                body_pitch_deg: 3.0,
+                hips_drop_m: 0.0,
                 hips_back_m: 0.02,
                 spine_deg: -1.0,
                 neck_deg: 0.0,
                 scapula_deg: 18.0,
-                humerus_deg: -38.0,
-                radius_deg: 16.0,
-                front_paw_deg: 0.0,
-                femur_deg: 25.0,
-                tibia_deg: -56.0,
-                tarsus_deg: 18.0,
-                hind_paw_deg: 0.0,
+                ..default()
             },
             stretch: BodyShape {
                 body_pitch_deg: 20.0,
@@ -236,8 +220,8 @@ impl Default for AirPoseTuning {
                 hind_paw_deg: 0.0,
             },
             charge_in_s: 0.3,
-            charge_out_s: 0.08,
-            air_in_s: 0.06,
+            charge_out_s: 0.15,
+            air_in_s: 0.15,
             air_out_s: 0.15,
             stretch_full_mps: 1.5,
             stretch_hold_s: 0.1,
@@ -250,7 +234,7 @@ impl Default for AirPoseTuning {
     }
 }
 
-/// How much of each shape is in the pose; the sum is how much the layer covers the gait (0 to 1).
+/// How much of each shape is in the pose; the sum is how much the source covers the gait (0 to 1).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct ShapeWeights {
     crouch: f32,
@@ -272,27 +256,15 @@ struct Flight {
     time_s: f32,
 }
 
-/// The layer's state, on the cat root.
+/// The source's state, on the cat root.
 #[derive(Component, Debug, Clone, Default)]
-struct AirPoseState {
+pub(super) struct AirPoseState {
     /// How far the jump has coiled, 0 to 1 (before easing).
     charge: f32,
     /// How far the air pose covers the gait, 0 to 1 (before easing).
     air: f32,
     /// The last flight seen in the air, held while blending back out after touch-down.
     flight: Flight,
-    bones: Vec<PosedBone>,
-}
-
-#[derive(Debug, Clone)]
-struct PosedBone {
-    entity: Entity,
-    name: &'static str,
-    rest: Transform,
-    /// The pose below this layer, as last seen.
-    base: Transform,
-    /// What this layer last wrote, while it covers the bone.
-    written: Option<Transform>,
 }
 
 pub struct AirPosePlugin;
@@ -301,7 +273,6 @@ impl Plugin for AirPosePlugin {
     fn build(&self, app: &mut App) {
         register_tuning::<AirPoseTuning>(app, "air_pose");
         app.add_observer(add_air_state)
-            .add_systems(PostUpdate, pose_air.in_set(PoseSet::Air))
             // Side on: the placeholder camera looks along -Z and the cat faces +X (screen right).
             // Stand, hold jump to coil, let go: the cat springs straight up.
             .add_capture_scene(
@@ -334,7 +305,7 @@ fn can_charge(state: MoveState) -> bool {
     )
 }
 
-/// Splits the layer between the shapes. `charge` and `air` are the eased coverages, 0 to 1.
+/// Splits the source between the shapes. `charge` and `air` are the eased coverages, 0 to 1.
 fn shape_weights(charge: f32, air: f32, flight: Flight, tuning: &AirPoseTuning) -> ShapeWeights {
     let rising = smoothstep(0.0, tuning.stretch_full_mps, flight.vertical_mps);
     let fresh = 1.0
@@ -363,7 +334,7 @@ fn shape_weights(charge: f32, air: f32, flight: Flight, tuning: &AirPoseTuning) 
     weights
 }
 
-/// The mixed shape of the weights (as if the layer covered all of the gait), with the extra forward
+/// The mixed shape of the weights (as if the source covered all of the gait), with the extra forward
 /// reach for a far landing spot.
 fn mixed_shape(weights: ShapeWeights, ground_speed: f32, tuning: &AirPoseTuning) -> BodyShape {
     let total = weights.total();
@@ -380,136 +351,77 @@ fn mixed_shape(weights: ShapeWeights, ground_speed: f32, tuning: &AirPoseTuning)
     shape
 }
 
-/// Bone `name`'s transform in `shape`, from its rest transform.
-fn shaped(name: &str, rest: Transform, shape: &BodyShape, head_level: f32) -> Transform {
-    let pitch = |deg: f32| Quat::from_rotation_x(deg.to_radians());
-    match name {
-        "pelvis" => {
-            let turn = pitch(shape.body_pitch_deg);
-            let pivot = rest.translation + BODY_PIVOT;
-            let translation = pivot
-                + turn * (rest.translation - pivot)
-                + Vec3::new(0.0, -shape.hips_drop_m, shape.hips_back_m);
-            Transform {
-                translation,
-                rotation: turn * rest.rotation,
-                scale: rest.scale,
-            }
-        }
-        "head" => rest.with_rotation(rest.rotation * pitch(shape.head_deg(head_level))),
-        _ => rest.with_rotation(rest.rotation * pitch(shape.bone_deg(name))),
-    }
-}
-
-fn pose_air(
-    time: Res<Time>,
-    input: Res<CatInput>,
-    tuning: Res<AirPoseTuning>,
-    mut cats: Query<(&Movement, &CatBones, &mut AirPoseState), With<Cat>>,
-    mut bones: Query<&mut Transform, Without<Cat>>,
-) {
+/// Steps the coil and the flight by the frame and returns the air pose.
+pub(super) fn pose(
+    state: &mut AirPoseState,
+    tuning: &AirPoseTuning,
+    time: &Time,
+    input: &CatInput,
+    movement: &Movement,
+) -> SourcePose {
     let dt = time.delta_secs();
-    for (movement, cat_bones, mut state) in &mut cats {
-        let state = &mut *state;
-        if state.bones.is_empty() {
-            state.bones = find_bones(cat_bones, &bones);
-        }
-
-        let charging = input.jump && movement.grounded && can_charge(movement.state);
-        let airborne = movement.state == MoveState::Airborne;
-        state.charge = if charging {
-            step_toward(state.charge, 1.0, dt / tuning.charge_in_s.max(1e-3))
-        } else {
-            step_toward(state.charge, 0.0, dt / tuning.charge_out_s.max(1e-3))
+    let charging = input.jump && movement.grounded && can_charge(movement.state);
+    let airborne = movement.state == MoveState::Airborne;
+    state.charge = if charging {
+        step_toward(state.charge, 1.0, dt / tuning.charge_in_s.max(1e-3))
+    } else {
+        step_toward(state.charge, 0.0, dt / tuning.charge_out_s.max(1e-3))
+    };
+    state.air = if airborne {
+        step_toward(state.air, 1.0, dt / tuning.air_in_s.max(1e-3))
+    } else {
+        step_toward(state.air, 0.0, dt / tuning.air_out_s.max(1e-3))
+    };
+    if airborne {
+        state.flight = Flight {
+            vertical_mps: movement.velocity.y,
+            time_s: movement.time_in_state,
         };
-        state.air = if airborne {
-            step_toward(state.air, 1.0, dt / tuning.air_in_s.max(1e-3))
-        } else {
-            step_toward(state.air, 0.0, dt / tuning.air_out_s.max(1e-3))
-        };
-        if airborne {
-            state.flight = Flight {
-                vertical_mps: movement.velocity.y,
-                time_s: movement.time_in_state,
-            };
-        }
-
-        let weights = shape_weights(
-            smoothstep(0.0, 1.0, state.charge),
-            smoothstep(0.0, 1.0, state.air),
-            state.flight,
-            &tuning,
-        );
-        let cover = weights.total().min(1.0);
-        let shape = mixed_shape(weights, movement.ground_speed, &tuning);
-        for bone in &mut state.bones {
-            let Ok(mut transform) = bones.get_mut(bone.entity) else {
-                continue;
-            };
-            // A layer below that rewrites the bone each frame gives the base; if none did, the base
-            // is what this layer saw before it first wrote.
-            if bone.written != Some(*transform) {
-                bone.base = *transform;
-            }
-            if cover <= 0.0 {
-                if bone.written.take().is_some() {
-                    *transform = bone.base;
-                }
-                continue;
-            }
-            let target = shaped(bone.name, bone.rest, &shape, tuning.head_level);
-            let out = blend(bone.base, target, cover);
-            transform.set_if_neq(out);
-            bone.written = Some(out);
-        }
     }
-}
-
-fn find_bones(
-    cat_bones: &CatBones,
-    transforms: &Query<&mut Transform, Without<Cat>>,
-) -> Vec<PosedBone> {
-    POSED_BONES
-        .iter()
-        .chain(&PAW_BONES)
-        .filter_map(|name| {
-            let entity = cat_bones.get(name)?;
-            let rest = bone_def(name)?.rest_transform();
-            let base = transforms.get(entity).map_or(rest, |t| *t);
-            Some(PosedBone {
-                entity,
-                name,
-                rest,
-                base,
-                written: None,
-            })
-        })
-        .collect()
+    let weights = shape_weights(
+        smoothstep(0.0, 1.0, state.charge),
+        smoothstep(0.0, 1.0, state.air),
+        state.flight,
+        tuning,
+    );
+    let cover = weights.total().min(1.0);
+    if cover <= 0.0 {
+        return SourcePose::default();
+    }
+    let (rotations, shift) =
+        mixed_shape(weights, movement.ground_speed, tuning).posed(tuning.head_level);
+    SourcePose {
+        rotations,
+        shift,
+        // The coil keeps the paws down; in the air the shapes pose the legs.
+        free: 1.0 - weights.crouch / weights.total(),
+        weight: cover,
+        ..default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pose::solve::{root_of, solve, standing};
 
-    /// Root-space position of bone `name` with every posed bone in `shape` (others at rest).
+    /// Every bone of the standing cat with `shape` laid over it at full weight, the legs posed by the
+    /// shape (`free`) or by the IK onto the standing paws.
+    fn solved(shape: &BodyShape, free: f32) -> HashMap<&'static str, Transform> {
+        let (rotations, shift) = shape.posed(0.8);
+        let source = SourcePose {
+            rotations,
+            shift,
+            free,
+            weight: 1.0,
+            ..default()
+        };
+        solve(&standing(), &[&source])
+    }
+
+    /// Root-space position of bone `name` in `shape`, legs posed by the shape.
     fn position(name: &str, shape: &BodyShape) -> Vec3 {
-        let mut at = Transform::IDENTITY;
-        let mut chain = vec![];
-        let mut next = Some(name);
-        while let Some(n) = next {
-            chain.push(n);
-            next = bone_def(n).unwrap().parent;
-        }
-        for n in chain.into_iter().rev() {
-            let rest = bone_def(n).unwrap().rest_transform();
-            let local = if POSED_BONES.contains(&n) || PAW_BONES.contains(&n) {
-                shaped(n, rest, shape, 0.8)
-            } else {
-                rest
-            };
-            at = at.mul_transform(local);
-        }
-        at.translation
+        root_of(&solved(shape, 1.0), name).translation
     }
 
     fn rest() -> BodyShape {
@@ -519,20 +431,22 @@ mod tests {
     #[test]
     fn crouch_keeps_paws_down_and_sinks_the_hips() {
         let crouch = AirPoseTuning::default().crouch;
-        for toes in ["front_toes_l", "hind_toes_r"] {
-            let y = position(toes, &crouch).y;
-            assert!(y.abs() < 0.03, "{toes} at {y}");
+        let standing = solve(&standing(), &[]);
+        let coiled = solved(&crouch, 0.0);
+        for paw in ["front_toes_l", "front_toes_r", "hind_paw_l", "hind_paw_r"] {
+            let moved = root_of(&coiled, paw)
+                .translation
+                .distance(root_of(&standing, paw).translation);
+            assert!(moved < 1e-3, "{paw} moved {moved}");
         }
-        let hips = position("pelvis", &crouch).y;
+        // The gait lowers the whole body in the crouch; the shape only tips the hips down a little more.
+        let hips = coiled["pelvis"].translation.y;
         assert!(
-            hips < position("pelvis", &rest()).y - 0.05,
+            hips < standing["pelvis"].translation.y - 0.005,
             "hips at {hips}"
         );
         // Nose up towards the target: the shoulders sit higher than the hips.
-        assert!(position("chest", &crouch).y > hips);
-        // The hind paws gather under the hips.
-        let gather = position("hind_toes_l", &crouch).z - position("pelvis", &crouch).z;
-        assert!(gather.abs() < 0.06, "hind paws {gather} from the hips");
+        assert!(root_of(&coiled, "chest").translation.y > hips);
     }
 
     #[test]
