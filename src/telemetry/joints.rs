@@ -204,6 +204,7 @@ pub struct MassSegment {
     pub com: f32,
     /// Radius of gyration about the centre of mass, about a transverse (medio-lateral) axis, as a
     /// fraction of the segment's length.
+    #[allow(dead_code, reason = "physcat-body reads it for inertia")]
     pub radius_of_gyration: f32,
     pub sided: bool,
 }
@@ -242,6 +243,7 @@ const fn mass(
 ///   scapula, upper arm and forearm. Hoy & Zernicke's hind values were not to hand, so the other segments
 ///   take Minetti & Ruggiero 2022's cat-mesh estimates for the same segments (D), the trunk halves their
 ///   whole-trunk 0.295 (E), and the tail a uniform rod, 1/√12 (E).
+#[allow(clippy::approx_constant, reason = "0.318 is measured, not 1/π")]
 pub const MASSES: &[MassSegment] = &[
     // head
     mass("head", "nose", 0.079, 0.5, 0.264, false),
