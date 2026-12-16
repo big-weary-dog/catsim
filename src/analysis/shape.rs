@@ -763,17 +763,21 @@ impl PosedSkin {
         &self.rest
     }
 
-    /// Every vertex of the mesh, skinned by `record`'s bone transforms, in the cat root's space.
-    pub fn pose(&self, record: &Record) -> Vec<Vec3> {
+    /// Each bone's skinning matrix (`root⁻¹ * pose * bind⁻¹`) for `record`, in `BONES` order.
+    pub fn skin_matrices(&self, record: &Record) -> Vec<Mat4> {
         let root = Mat4::from_rotation_translation(record.root.rotation, record.root.at).inverse();
-        let matrices: Vec<Mat4> = BONES
+        BONES
             .iter()
             .zip(&self.inverse)
             .map(|(bone, inverse)| {
                 let pose = &record.bones[bone.name];
                 root * Mat4::from_rotation_translation(pose.rotation, pose.at) * *inverse
             })
-            .collect();
+            .collect()
+    }
+
+    /// Every vertex of the mesh, skinned by precomputed `matrices`, in the cat root's space.
+    pub fn pose_with(&self, matrices: &[Mat4]) -> Vec<Vec3> {
         self.rest
             .iter()
             .zip(self.joints.iter().zip(&self.weights))
@@ -787,6 +791,43 @@ impl PosedSkin {
                 m.transform_point3(*p)
             })
             .collect()
+    }
+
+    /// Every vertex of the mesh, skinned by `record`'s bone transforms, in the cat root's space.
+    #[allow(dead_code, reason = "used by callers that only need posed vertices")]
+    pub fn pose(&self, record: &Record) -> Vec<Vec3> {
+        self.pose_with(&self.skin_matrices(record))
+    }
+
+    /// `rest_normal` carried into the pose by the weighted bone rotations of `vertices`, falling
+    /// back to the dominant bone's rotation if blended opposite rotations cancel.
+    pub fn expected_normal(
+        &self,
+        matrices: &[Mat4],
+        vertices: &[usize],
+        rest_normal: Vec3,
+    ) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        let mut best_w = 0.0_f32;
+        let mut best_j = 0_usize;
+        for &v in vertices {
+            for k in 0..4 {
+                let w = self.weights[v][k];
+                if w > 0.0 {
+                    let j = self.joints[v][k] as usize;
+                    sum += matrices[j].transform_vector3(rest_normal) * w;
+                    if w > best_w {
+                        best_w = w;
+                        best_j = j;
+                    }
+                }
+            }
+        }
+        sum.try_normalize().unwrap_or_else(|| {
+            matrices[best_j]
+                .transform_vector3(rest_normal)
+                .normalize_or_zero()
+        })
     }
 
     fn points(&self, pose: &[Vec3], ring: &Ring) -> Vec<Vec3> {
@@ -833,8 +874,14 @@ impl PosedSkin {
         out
     }
 
-    /// What `pose` does to the skin.
-    pub fn measure(&self, pose: &[Vec3], record: usize, t: f32) -> FrameIntegrity {
+    /// What `pose` (skinned by `matrices`) does to the skin.
+    pub fn measure(
+        &self,
+        pose: &[Vec3],
+        matrices: &[Mat4],
+        record: usize,
+        t: f32,
+    ) -> FrameIntegrity {
         let site = |tube, section| Site { tube, section };
         let blank = |value| Worst {
             value,
@@ -862,7 +909,12 @@ impl PosedSkin {
         for f in &self.faces {
             let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
             let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            let c = normal.dot(f.rest_normal);
+            let expected = self.expected_normal(
+                matrices,
+                &[f.first, f.first + 1, f.first + 2],
+                f.rest_normal,
+            );
+            let c = normal.dot(expected);
             if c < cos.value {
                 cos = Worst {
                     value: c,
@@ -883,9 +935,12 @@ impl PosedSkin {
                     };
                 }
             }
-            let c = normal.normalize_or_zero().dot(ring.rest_normal);
-            if ring.rest_normal != Vec3::ZERO && c < cos.value {
-                cos = Worst { value: c, site: at };
+            if ring.rest_normal != Vec3::ZERO {
+                let expected = self.expected_normal(matrices, &ring.vertices, ring.rest_normal);
+                let c = normal.normalize_or_zero().dot(expected);
+                if c < cos.value {
+                    cos = Worst { value: c, site: at };
+                }
             }
         }
         FrameIntegrity {
@@ -910,7 +965,10 @@ impl PosedSkin {
             .iter()
             .enumerate()
             .filter(|(_, r)| r.kind == RecordKind::Frame)
-            .map(|(i, r)| self.measure(&self.pose(r), i, r.t))
+            .map(|(i, r)| {
+                let matrices = self.skin_matrices(r);
+                self.measure(&self.pose_with(&matrices), &matrices, i, r.t)
+            })
             .collect()
     }
 }
@@ -1080,7 +1138,7 @@ mod tests {
         );
     }
 
-    #[ignore = "baseline 3.47 (a-turn-gallop; 2.2 in a-walk), target 0.7-1.4: the fore paw rings at the knuckle (foreleg section 6, to the toes) are weighed to the paw and the toes bone and part when the toes bend"]
+    #[ignore = "baseline 0.439 (a-strafe, torso section 6) .. 2.220 (a-righting, foreleg_l section 0; 1.762 hind_leg_l section 6 in a-gallop; a-walk and a-turn-walk pass), target 0.7-1.4: linear blend skinning limits at big shoulder, chest-neck and hind MTP bends"]
     #[test]
     fn skin_stretch_ratio() {
         holds("skin_stretch_ratio", |f, [lo, hi]| {
@@ -1096,7 +1154,7 @@ mod tests {
         });
     }
 
-    #[ignore = "baseline -1.00 (foreleg_r section 6 in every jump and gait scene), target >= 0: the right fore paw turns inside out at the knuckle when the toes bend"]
+    #[ignore = "baseline -0.646 (a-jump-long, foreleg_l section 0; -0.575 torso section 7 in a-righting; -0.007 hind_leg_l section 1 in a-turn-trot; a-walk, a-trot, a-strafe and a-turn-walk pass), target >= 0: linear blend skinning face folds at big shoulder, neck-twist and stifle bends"]
     #[test]
     fn skin_normal_cosine() {
         holds("skin_normal_cosine", |f, [lo, _]| {
@@ -1105,7 +1163,6 @@ mod tests {
         });
     }
 
-    #[ignore = "baseline 2 per frame (foreleg_r section 6, in every gait scene), target 0: the knuckle ring crosses itself and pierces the next ring"]
     #[test]
     fn skin_ring_crossings() {
         holds("skin_ring_crossings", |f, [_, hi]| {
@@ -1114,7 +1171,6 @@ mod tests {
         });
     }
 
-    #[ignore = "baseline 0.244 (a-jump-long, foreleg_r section 5), target >= 0.3: the ring above the knuckle pinches when the paw bends back"]
     #[test]
     fn skin_ring_area_ratio() {
         holds("skin_ring_area_ratio", |f, [lo, _]| {
@@ -1170,16 +1226,94 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.into()))
             .collect();
-        let pose = skin.pose(&record);
+        let matrices = skin.skin_matrices(&record);
+        let pose = skin.pose_with(&matrices);
         for (a, b) in pose.iter().zip(skin.rest()) {
             assert!(a.distance(*b) < 1e-4);
         }
-        let m = skin.measure(&pose, 0, 0.0);
+        let m = skin.measure(&pose, &matrices, 0, 0.0);
         assert!(
             (m.stretch_low.value - 1.0).abs() < 1e-3 && (m.stretch_high.value - 1.0).abs() < 1e-3
         );
         assert!(m.normal_cos.value > 0.999 && (m.area_ratio.value - 1.0).abs() < 1e-3);
         assert!(m.crossings.is_empty());
+    }
+
+    #[test]
+    fn normal_cosine_passes_rigid_180_rotation_and_catches_inverted_ring() {
+        let skin = posed();
+        // 1. Rotate the head (and its rigid children) by 180 deg around Z: rigid tubes must pass.
+        let flip = Quat::from_rotation_z(std::f32::consts::PI);
+        let head_bones = ["head", "jaw", "nose", "ear_l", "ear_r"];
+        let rest = rest_root_space();
+        let pivot = rest["head"].translation;
+        let mut matrices = vec![Mat4::IDENTITY; BONES.len()];
+        for (i, b) in BONES.iter().enumerate() {
+            if head_bones.contains(&b.name) {
+                let mut posed_tf = rest[b.name];
+                posed_tf.translation = pivot + flip * (posed_tf.translation - pivot);
+                posed_tf.rotation = flip * posed_tf.rotation;
+                matrices[i] = posed_tf.to_matrix() * skin.inverse[i];
+            }
+        }
+        let pose = skin.pose_with(&matrices);
+        let rigid_tubes = [1, 3, 10, 11, 12, 13]; // head, nose, ear_r, ear_l, eye_r, eye_l
+        for f in &skin.faces {
+            if !rigid_tubes.contains(&f.tube) {
+                continue;
+            }
+            let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            let expected = skin.expected_normal(
+                &matrices,
+                &[f.first, f.first + 1, f.first + 2],
+                f.rest_normal,
+            );
+            assert!(
+                n.dot(expected) > 0.999,
+                "rigid {} face flipped: {}",
+                skin.tube(f.tube),
+                n.dot(expected)
+            );
+        }
+        for ring in &skin.rings {
+            if !rigid_tubes.contains(&ring.tube) {
+                continue;
+            }
+            let n = newell(&skin.points(&pose, ring)).normalize_or_zero();
+            let expected = skin.expected_normal(&matrices, &ring.vertices, ring.rest_normal);
+            assert!(
+                n.dot(expected) > 0.999,
+                "rigid {} ring {} flipped: {}",
+                skin.tube(ring.tube),
+                ring.section,
+                n.dot(expected)
+            );
+        }
+        // 2. Deliberately invert a ring by reflecting its vertices across its midline (reversing
+        // winding in 3D) under identity bone transforms: measure() must report cosine <= -0.99.
+        let identity = vec![Mat4::IDENTITY; BONES.len()];
+        let mut inverted = skin.rest.clone();
+        let target = skin
+            .rings
+            .iter()
+            .find(|r| r.tube == 1 && r.section == 2)
+            .expect("head ring 2");
+        let pts = skin.points(&inverted, target);
+        let centre = pts.iter().sum::<Vec3>() / pts.len() as f32;
+        let mirror_axis = target.rest_normal.any_orthonormal_vector();
+        for &vi in &target.vertices {
+            let rel = inverted[vi] - centre;
+            inverted[vi] = centre + rel - 2.0 * rel.dot(mirror_axis) * mirror_axis;
+        }
+        let m = skin.measure(&inverted, &identity, 0, 0.0);
+        assert!(
+            m.normal_cos.value < -0.99,
+            "inverted ring not caught: cosine {}",
+            m.normal_cos.value
+        );
+        assert_eq!(m.normal_cos.site.tube, target.tube);
+        assert_eq!(m.normal_cos.site.section, target.section);
     }
 
     #[test]

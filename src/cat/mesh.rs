@@ -106,6 +106,9 @@ struct Tube {
     belly: Option<Color>,
     /// Colour of the `end` point, if not the last ring's.
     tip: Option<Color>,
+    /// Whether the final bone in `chain` skins this tube; false when a separate tube owns it
+    /// (so it only anchors the last segment's distal end).
+    skin_end: bool,
 }
 
 /// The built skin, as flat-shaded triangles (three vertices each, none shared).
@@ -162,10 +165,12 @@ fn joint_index(name: &str) -> u16 {
 }
 
 /// Skin weights at `p` for a tube along `chain`: the bone whose stretch is nearest, shared with the
-/// neighbouring bone near a joint. Past the last joint, the last bone alone.
+/// neighbouring bone near a joint. Past the last joint, the last bone alone. When `skin_end` is false,
+/// the final bone in `chain` only anchors the last segment and receives no weight (another tube owns it).
 fn chain_weights(
     rest: &HashMap<&'static str, Transform>,
     chain: &[&'static str],
+    skin_end: bool,
     p: Vec3,
 ) -> ([u16; 4], [f32; 4]) {
     let joints: Vec<Vec3> = chain.iter().map(|n| rest[n].translation).collect();
@@ -180,8 +185,12 @@ fn chain_weights(
     }
     let (i, t, _) = best;
     let last = chain.len() - 1;
-    if last == 0 || (i == last - 1 && t > 1.0) {
-        return ([joint_index(chain[last]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    if last == 0 {
+        return ([joint_index(chain[0]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    }
+    if i == last - 1 && t > 1.0 {
+        let bone = if skin_end { last } else { last - 1 };
+        return ([joint_index(chain[bone]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
     }
     let t = t.clamp(0.0, 1.0);
     let own = joint_index(chain[i]);
@@ -192,7 +201,7 @@ fn chain_weights(
             [1.0 - w, w, 0.0, 0.0],
         );
     }
-    if t > 1.0 - BLEND {
+    if t > 1.0 - BLEND && (skin_end || i + 1 < last) {
         let w = 0.5 * (t - (1.0 - BLEND)) / BLEND;
         return (
             [own, joint_index(chain[i + 1]), 0, 0],
@@ -239,7 +248,7 @@ impl Tube {
             }
             .normalize();
             let up = side.cross(tangent);
-            let (joints, weights) = chain_weights(rest, &self.chain, centres[k]);
+            let (joints, weights) = chain_weights(rest, &self.chain, self.skin_end, centres[k]);
             let ring = (0..self.ring)
                 .map(|j| {
                     let angle = std::f32::consts::TAU * j as f32 / self.ring as f32;
@@ -260,7 +269,7 @@ impl Tube {
             rings.push(ring);
         }
         let cap = |at: Vec3, color: Color| {
-            let (joints, weights) = chain_weights(rest, &self.chain, at);
+            let (joints, weights) = chain_weights(rest, &self.chain, self.skin_end, at);
             Vertex {
                 at,
                 color: linear(color),
@@ -322,6 +331,7 @@ fn torso() -> Tube {
         reference: Vec3::Y,
         belly: Some(CREAM),
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -342,6 +352,7 @@ fn head() -> Tube {
         reference: Vec3::Y,
         belly: Some(CREAM),
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -370,7 +381,7 @@ fn foreleg() -> Tube {
                 g,
             ),
             sec(
-                at(2, 0.97, v(0.0001, -0.0001, 0.0007)),
+                at(3, 0.10, v(0.0001, -0.0001, 0.0007)),
                 0.009,
                 0.0095,
                 0.0095,
@@ -383,19 +394,14 @@ fn foreleg() -> Tube {
                 0.012,
                 CREAM,
             ),
-            sec(
-                at(4, 0.0, v(0.0, 0.004, -0.005)),
-                0.015,
-                0.011,
-                0.011,
-                CREAM,
-            ),
+            sec(at(4, 0.0, v(0.0, 0.004, 0.0)), 0.014, 0.010, 0.010, CREAM),
         ],
-        end: at(4, 0.0, v(0.0, 0.005, -0.012)),
+        end: at(4, 0.0, v(0.0, 0.001, -0.004)),
         ring: LIMB_RING,
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_end: false,
     }
 }
 
@@ -403,9 +409,10 @@ fn foreleg() -> Tube {
 fn fore_digits() -> Tube {
     Tube {
         chain: vec!["front_toes_l", "front_toe_tip_l"],
-        start: at(0, 0.0, v(0.0, 0.006, 0.004)),
+        start: at(0, 0.0, v(0.0, 0.006, 0.008)),
         sections: vec![
-            sec(at(0, 0.3, v(0.0, 0.003, 0.0)), 0.015, 0.010, 0.006, CREAM),
+            sec(at(0, 0.05, v(0.0, 0.004, 0.0)), 0.015, 0.011, 0.007, CREAM),
+            sec(at(0, 0.35, v(0.0, 0.003, 0.0)), 0.015, 0.010, 0.006, CREAM),
             sec(at(0, 0.75, v(0.0, 0.003, 0.0)), 0.014, 0.008, 0.005, CREAM),
         ],
         end: at(1, 0.0, v(0.0, 0.003, 0.0)),
@@ -413,6 +420,7 @@ fn fore_digits() -> Tube {
         reference: Vec3::Y,
         belly: None,
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -479,6 +487,7 @@ fn hind_leg() -> Tube {
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -508,6 +517,7 @@ fn tail() -> Tube {
         reference: Vec3::Y,
         belly: None,
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -523,6 +533,7 @@ fn ear() -> Tube {
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_end: true,
     }
 }
 
@@ -538,6 +549,7 @@ fn button(bone: &'static str, off: Vec3, facing: Vec3, rx: f32, ry: f32, color: 
         reference: Vec3::Y,
         belly: None,
         tip: Some(EYE),
+        skin_end: true,
     }
 }
 

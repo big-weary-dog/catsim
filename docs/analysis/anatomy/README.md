@@ -21,9 +21,9 @@ Measured on `mesh::build()` at the rest pose. All 39 pass.
 | `ear_base_lateral` | 0.4 .. 0.85 | 0.6049  pass |
 | `femur_girth_bottom_m` | 0.026 .. 0.042 | 0.0400  pass |
 | `femur_girth_top_m` | 0.05 .. 0.08 | 0.0689  pass |
-| `fore_paw_height_m` | 0.012 .. 0.022 | 0.0161  pass |
-| `fore_paw_length_m` | 0.032 .. 0.048 | 0.0438  pass |
-| `fore_paw_roundness` | 0.68 .. 0.92 | 0.8155  pass |
+| `fore_paw_height_m` | 0.012 .. 0.022 | 0.0163  pass |
+| `fore_paw_length_m` | 0.032 .. 0.048 | 0.0441  pass |
+| `fore_paw_roundness` | 0.68 .. 0.92 | 0.8182  pass |
 | `fore_paw_width_m` | 0.024 .. 0.036 | 0.0300  pass |
 | `haunch_width_over_waist_width` | 1.1 .. 1.5 | 1.3742  pass |
 | `head_width_over_chest_width` | 0.65 .. 0.85 | 0.7769  pass |
@@ -34,15 +34,15 @@ Measured on `mesh::build()` at the rest pose. All 39 pass.
 | `humerus_girth_bottom_m` | 0.022 .. 0.035 | 0.0314  pass |
 | `humerus_girth_top_m` | 0.04 .. 0.065 | 0.0553  pass |
 | `limb_taper_step_max` | 0 .. 0.3 | 0.2162  pass |
-| `metacarpus_girth_bottom_m` | 0.014 .. 0.024 | 0.0238  pass |
-| `metacarpus_girth_top_m` | 0.013 .. 0.021 | 0.0203  pass |
+| `metacarpus_girth_bottom_m` | 0.014 .. 0.024 | 0.0236  pass |
+| `metacarpus_girth_top_m` | 0.013 .. 0.021 | 0.0190  pass |
 | `metatarsus_girth_bottom_m` | 0.012 .. 0.021 | 0.0191  pass |
 | `metatarsus_girth_top_m` | 0.011 .. 0.019 | 0.0171  pass |
 | `muzzle_length_over_head_length` | 0.15 .. 0.33 | 0.1900  pass |
 | `neck_angle_deg` | 25 .. 55 | 44.6498  pass |
 | `neck_length_over_head_length` | 0.5 .. 0.95 | 0.6415  pass |
 | `neck_width_over_head_width` | 0.8 .. 1.15 | 0.8794  pass |
-| `radius_girth_bottom_m` | 0.013 .. 0.021 | 0.0196  pass |
+| `radius_girth_bottom_m` | 0.013 .. 0.021 | 0.0200  pass |
 | `radius_girth_top_m` | 0.019 .. 0.03 | 0.0270  pass |
 | `tail_base_diameter_m` | 0.02 .. 0.032 | 0.0294  pass |
 | `tail_length_over_head_body` | 0.5 .. 0.75 | 0.6329  pass |
@@ -57,19 +57,21 @@ Measured on `mesh::build()` at the rest pose. All 39 pass.
 `mesh::build()` skinned on the CPU with every telemetry frame's bones, over the gait, turn and jump lab
 scenes (`a-*` except `a-camera-walls`). A section is one ring of a tube. Bounds are in
 `body_shape.skin_integrity`; "today" is the worst frame of any scene. Edges shorter than 2 mm at rest are
-left out of the stretch, and crossings that the rest pose has are not counted.
+left out of the stretch, normals are compared against their bone-rotated rest normals, and crossings that
+the rest pose has are not counted.
 
 | measure | bound | today | |
 |---|---|---|---|
-| `skin_stretch_ratio` (every ring edge and edge between rings, posed / rest) | 0.7 .. 1.4 | 0.37 (a-turn-trot) .. 3.47 (a-turn-gallop) | miss |
-| `skin_normal_cosine` (face or ring normal against rest) | 0 .. 1 | -1.00 | miss |
-| `skin_ring_crossings` (rings crossing themselves or a neighbour) | 0 | 2 per frame | miss |
-| `skin_ring_area_ratio` (smallest ring, posed / rest) | 0.3 .. 3 | 0.24 (a-jump-long) | miss |
+| `skin_stretch_ratio` (every ring edge and edge between rings, posed / rest) | 0.7 .. 1.4 | 0.44 (`a-strafe` `torso` s6) .. 2.22 (`a-righting` `foreleg_l` s0) | miss |
+| `skin_normal_cosine` (face or ring normal against bone-rotated rest) | 0 .. 1 | -0.65 (`a-jump-long` `foreleg_l` s0) | miss |
+| `skin_ring_crossings` (rings crossing themselves or a neighbour) | 0 | 0 | pass |
+| `skin_ring_area_ratio` (smallest ring, posed / rest) | 0.3 .. 3 | 0.36 (`a-jump-long` `foreleg_r` s5) | pass |
 
-The misses are at the fore paw: `foreleg_r` and `foreleg_l`, sections 5 and 6 (the rings at the knuckle,
-beside the toes' ring), in every gait, turn and jump scene, from the first frames. Two rings there sit
-only a few millimetres apart at rest and are weighed to different bones, so bending the toes turns a ring
-inside out, crosses it with its neighbour and stretches or squeezes the edges between them (longest 2.2
-in a walk, 3.5 in a gallop turn; shortest 0.37). Two more are elsewhere: `a-righting` also stretches
-the shoulder (`foreleg_l` section 0, 2.2) and turns the torso's last ring inside out (`torso` section 8,
-cosine -0.97). The four tests are `#[ignore]`d with these baselines until the skin is fixed.
+`skin_ring_crossings` and `skin_ring_area_ratio` pass across all 14 scenes and are active gates (zero fore
+paw knuckle or carpus failures; `a-walk` and `a-turn-walk` pass all four bounds). The remaining misses in
+`skin_stretch_ratio` and `skin_normal_cosine` are linear-blend-skinning limits at large proximal bends:
+the shoulder (`foreleg_l`/`foreleg_r` s0, stretch up to 2.22 in `a-righting`, cosine -0.65 in
+`a-jump-long`), the hind MTP (`hind_leg_l`/`hind_leg_r` s6, stretch up to 1.76 in `a-gallop`), the
+cervicothoracic neck bend (`torso` s6–s7, stretch 0.44 in `a-strafe`, cosine -0.58 in `a-righting`), and
+the stifle (`hind_leg_l` s1, cosine -0.01 in `a-turn-trot`). Those two tests stay `#[ignore]`d with these
+baselines until dual-quaternion or corrective skinning lands.
