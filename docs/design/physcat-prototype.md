@@ -282,8 +282,8 @@ constraint, so a later re-tune cannot break G1.
 
 **Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.65 ms** at 32
 substeps on the patched engine with three hinge passes (0.5 ms with one, measured by `physcat-body`), not the 0.15 ms
-first assumed. An 18 s `p-stand` rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots;
-that outlasts `heavy`'s 900 s default deadline, so pass `heavy --timeout`. Each P2 rollout is about 50 k steps,
+first assumed. An 18 s `p-stand` rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots
+(`scripts/physcat-optimise.sh` runs it in resumable chunks inside `heavy`'s deadline). Each P2 rollout is about 50 k steps,
 or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
 ---
