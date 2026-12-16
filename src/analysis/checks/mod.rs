@@ -11,6 +11,7 @@ use super::metrics::{self, Metric};
 use super::run::{RunOpts, cached};
 use crate::telemetry::scenes::lab_scenes;
 
+mod baseline;
 mod body;
 mod camera;
 mod gait;
