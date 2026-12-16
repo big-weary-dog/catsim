@@ -3,30 +3,43 @@
 //! stage and played by capture's `SceneStage`, and recorded with `telemetry::Recorder`.
 //!
 //! `run_scene` plays the scene for `RunOpts::seconds` of game time from the frame the cat is placed;
-//! `cached` runs each (scene, options) once per process, so many checks share one run.
+//! `cached` runs each (scene, options) once per process, so many checks share one run. Both are for tests;
+//! `Slot`, which caps how many runs go at once, is shared with the physcat optimiser.
 
-use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+#[cfg(test)]
+use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
+#[cfg(test)]
 use avian3d::prelude::*;
+#[cfg(test)]
 use bevy::app::PluginsState;
+#[cfg(test)]
 use bevy::prelude::*;
+#[cfg(test)]
 use bevy::time::TimeUpdateStrategy;
 
+#[cfg(test)]
 use crate::capture::{self, CaptureScene, SceneStage};
+#[cfg(test)]
 use crate::input::{InputSource, InputSystems};
+#[cfg(test)]
 use crate::telemetry::record::Telemetry;
+#[cfg(test)]
 use crate::telemetry::{Recorder, scenes::lab_scenes};
+#[cfg(test)]
 use crate::world::sync_course;
+#[cfg(test)]
 use crate::{camera_rig, cat, input, movement, pose, telemetry, tuning, world};
 
 /// Updates allowed before the scene starts (its course loading), beyond which the run fails.
+#[cfg(test)]
 const MAX_START_FRAMES: u32 = 10;
 /// Most scenes run at once: tests run in parallel, and each app holds a few hundred MB.
 const MAX_PARALLEL_RUNS: usize = 4;
 
 /// How a scene is run.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunOpts {
     /// Rendered frames per second of game time.
@@ -37,6 +50,7 @@ pub struct RunOpts {
     pub seconds: f32,
 }
 
+#[cfg(test)]
 impl RunOpts {
     /// One fixed step per frame at `capture::CAPTURE_HZ`, as capture runs scenes.
     pub fn capture(seconds: f32) -> Self {
@@ -50,6 +64,7 @@ impl RunOpts {
 }
 
 /// The scene being run.
+#[cfg(test)]
 #[derive(Resource)]
 struct Playing {
     scene: CaptureScene,
@@ -62,6 +77,7 @@ struct Playing {
 }
 
 /// Runs the lab scene `name` with `opts` and returns what was recorded.
+#[cfg(test)]
 pub fn run_scene(name: &str, opts: RunOpts) -> Telemetry {
     let scene = lab_scenes()
         .into_iter()
@@ -119,6 +135,7 @@ pub fn run_scene(name: &str, opts: RunOpts) -> Telemetry {
 }
 
 /// `run_scene`, run once per process for each scene and options.
+#[cfg(test)]
 pub fn cached(name: &str, opts: RunOpts) -> &'static Telemetry {
     type Runs = HashMap<String, &'static OnceLock<Telemetry>>;
     static RUNS: OnceLock<Mutex<Runs>> = OnceLock::new();
@@ -132,13 +149,13 @@ pub fn cached(name: &str, opts: RunOpts) -> &'static Telemetry {
     cell.get_or_init(|| run_scene(name, opts))
 }
 
-/// One of `MAX_PARALLEL_RUNS` places to run a scene, held until dropped.
-struct Slot;
+/// One of `MAX_PARALLEL_RUNS` places to run a scene (or a physcat rollout), held until dropped.
+pub(crate) struct Slot;
 
 static SLOTS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 impl Slot {
-    fn take() -> Self {
+    pub(crate) fn take() -> Self {
         let (busy, freed) = &SLOTS;
         let mut busy = freed
             .wait_while(busy.lock().unwrap_or_else(|e| e.into_inner()), |n| {
@@ -159,6 +176,7 @@ impl Drop for Slot {
 }
 
 /// Starts the scene once its course is loaded, then plays a frame per update and starts recording.
+#[cfg(test)]
 fn play(
     mut stage: SceneStage,
     mut run: ResMut<Playing>,
