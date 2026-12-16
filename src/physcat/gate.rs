@@ -323,16 +323,7 @@ fn walk_measure() {
         let v = r.body.map_or(Vec3::ZERO, |b| b.velocity);
         eprintln!(
             "{:5.2} state {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
-            tr.t,
-            tr.state,
-            tr.load,
-            v.x,
-            v.y,
-            v.z,
-            tr.up[0].x,
-            tr.up[0].z,
-            tr.up[1].x,
-            tr.up[1].z,
+            tr.t, tr.state, tr.load, v.x, v.y, v.z, tr.up[0].x, tr.up[0].z, tr.up[1].x, tr.up[1].z,
         );
     }
     // The hind pair up to the first hind lift-off (a flexion onset): the largest left/right difference in

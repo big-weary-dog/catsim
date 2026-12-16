@@ -223,6 +223,8 @@ pub struct Controller {
     /// The spinal network, and the α cap this controller commands under.
     pub spinal: Spinal,
     pub alpha_cap: f64,
+    /// A drive held whatever the intent (calibration only, amendment §2.8 B); `None` is α_ff(v*).
+    pub fixed_alpha: Option<f64>,
     /// Cat time, s, and the network's time still to step.
     time: f64,
     spinal_due: f64,
@@ -366,6 +368,7 @@ impl Controller {
             gains,
             spinal: net,
             alpha_cap,
+            fixed_alpha: None,
             time: 0.0,
             spinal_due: 0.0,
             alpha: ALPHA_STAND,
@@ -447,7 +450,9 @@ impl Controller {
         }
 
         // The network, to now.
-        self.alpha = g.alpha_ff(intent.speed, self.alpha_cap);
+        self.alpha = self
+            .fixed_alpha
+            .unwrap_or_else(|| g.alpha_ff(intent.speed, self.alpha_cap));
         self.spinal_due += f64::from(dt);
         while self.spinal_due >= spinal::STEP_S * 0.5 {
             self.spinal.step(
@@ -693,9 +698,7 @@ impl Controller {
 
     /// The swing's progress s = (t − t_F,on)/T̂_F, clamped at 1 (amendment §2.5).
     fn swing_progress(&self, leg: usize) -> f32 {
-        let t_f = self
-            .flexion_s[leg]
-            .unwrap_or_else(|| spinal::timing(self.alpha).0 as f32);
+        let t_f = self.flexion_s[leg].unwrap_or_else(|| spinal::timing(self.alpha).0 as f32);
         (((self.time - self.flexion_on[leg]) as f32) / t_f.max(1e-3)).clamp(0.0, 1.0)
     }
 

@@ -13,6 +13,8 @@
 //! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
 
 pub mod body;
+#[cfg(test)]
+mod calibrate;
 pub mod clips;
 pub mod cma;
 pub mod control;
@@ -302,6 +304,13 @@ struct Harness {
 
 /// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
 pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
+    run_on(scene, Controller::new(gains, 0.0), record)
+}
+
+/// Runs `scene` with `controller` (its standing height set from the spawn); with `record`, keeps a record
+/// of every physics step.
+pub fn run_on(scene: &Scene, mut controller: Controller, record: bool) -> Run {
+    let gains = controller.gains;
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -325,6 +334,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
 
     let standing = spawn(app.world_mut(), scene.yaw);
     let (bodies, joints, paws, ground) = standing.1;
+    controller.standing_height = standing.0;
     let telemetry = record.then(|| {
         (
             Telemetry {
@@ -340,7 +350,7 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     });
     app.insert_resource(Harness {
         scene: scene.clone(),
-        controller: Controller::new(gains, standing.0),
+        controller,
         bodies,
         joints,
         paws,
