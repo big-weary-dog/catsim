@@ -92,11 +92,25 @@ const LIMB_X: f32 = 0.04;
 const SCAPULA_TOP_X: f32 = 0.03;
 /// Height of the toe tips over the ground: the pads under them, m.
 const PAD_M: f32 = 0.002;
-/// Pitch of the neck up from level, deg. The spine here is the dorsal line (the blade's top is placed
-/// against it), so the neck follows the visible dorsal neck line, forward and up to the occiput; the
-/// cervical vertebral column under it stands nearly vertical from the shoulder joint (dossier § 1.2,
-/// § 1.5).
-const NECK_PITCH_DEG: f32 = 50.0;
+/// Pitch of the anterior thoracic segment (`chest` → `neck_1`, T3–T1) down into the thoracic
+/// inlet, deg. In a standing cat the anterior thoracic column dips ventrally between the shoulder
+/// blades so that C7/T1 (`neck_1`) sits deeper below the scapula top than the mid-thorax
+/// (mounted skeleton `skeleton-side.jpg`; Macpherson & Ye 1998, Fig. 1; dossier § 1.2).
+const THORACIC_INLET_PITCH_DEG: f32 = -28.0;
+/// Pitch of the lower cervical segment (`neck_1` → `neck_2`, C7–C5) up from level, deg.
+/// Macpherson & Ye (1998) report peak dorsiflexion at C6–T7 as the cervical column rises out of
+/// the thoracic inlet (dossier § 1.2, § 2.3).
+const LOWER_NECK_PITCH_DEG: f32 = 30.0;
+/// Pitch of the upper cervical segment (`neck_2` → `head`, C4–C1) up from level, deg.
+/// Macpherson & Ye (1998) report peak ventroflexion at C2–C5, curving the upper neck forward so
+/// the crown sits near withers level and the chest-to-nose line reads ~23° (range 19–23° across
+/// the 20 Wikimedia Commons reference photos; Day & Jayne 2007; dossier § 1.2, § 1.5, § 2.3).
+const UPPER_NECK_PITCH_DEG: f32 = 15.5;
+/// Nose-down head carriage in standing/walking posture, deg (negative = nose down). Sits within
+/// the 10–30° nose-down range in `gaits.walk.head.carriage_nose_down_deg` (Graf et al. 1995;
+/// dossier § 1, § 4) so the eye-to-nose axis levels out toward the 23° chest-to-nose line seen
+/// in the real-cat side photos.
+const HEAD_PITCH_DEG: f32 = -28.0;
 /// Pitch of each tail segment after the first: the tail droops at the base and lifts towards the tip.
 const TAIL_CURL_DEG: f32 = -6.0;
 /// The tail's bones, root to tip; each segment is an equal share of the reference tail.
@@ -133,7 +147,7 @@ const SPINE_SHAPE: [(f32, Option<(&str, f32)>); 8] = [
     (2.0, Some(("T9_C6", 1.0))),
     (2.0, Some(("T9_C6", 2.0))),
     (2.0, Some(("T9_C6", 2.0))),
-    (2.0, Some(("T9_C6", 2.0))),
+    (2.0, None),
 ];
 
 /// Where the reference's numbers put each joint at rest, in root space before the body is centred
@@ -147,7 +161,9 @@ struct Layout {
     spine: [Vec3; 9],
     /// The tail's root.
     tail: Vec3,
-    /// The atlanto-occipital joint, and the head's pitch, deg (negative is nose down).
+    /// The mid-cervical joint (`neck_2`, C4/C5) and the atlanto-occipital joint (`head`), plus the
+    /// head's pitch, deg (negative is nose down).
+    neck_mid: Vec3,
     head: Vec3,
     head_pitch_deg: f32,
     skull: f32,
@@ -211,7 +227,9 @@ impl Layout {
         let mut spine = [Vec3::new(0.0, 0.0, hip.z - sacrum); 9];
         let mut pitch = 0.0;
         for (i, (vertebrae, turn)) in SPINE_SHAPE.iter().enumerate() {
-            if let Some((joint, times)) = turn {
+            if i == SPINE_SHAPE.len() - 1 {
+                pitch = THORACIC_INLET_PITCH_DEG;
+            } else if let Some((joint, times)) = turn {
                 let path = format!("vertebrae.stance_curvature_deg_per_joint.{joint}");
                 pitch += r.value(&path) as f32 * times;
             }
@@ -234,15 +252,18 @@ impl Layout {
         // The tail's root at the back of the sacrum, over the ischium.
         let tail = Vec3::new(0.0, spine[0].y, hip.z + sacrum);
         let cervical = r.value("vertebrae.region_length_m.cervical") as f32;
-        let head = spine[8] + ahead(cervical, NECK_PITCH_DEG);
+        let neck_mid = spine[8] + ahead(cervical * 0.5, LOWER_NECK_PITCH_DEG);
+        let head = neck_mid + ahead(cervical * 0.5, UPPER_NECK_PITCH_DEG);
         let (low, high) = r.range("gaits.walk.head.carriage_nose_down_deg");
+        let head_pitch_deg = HEAD_PITCH_DEG.clamp(-(high as f32), -(low as f32));
         Self {
             hind,
             fore,
             spine,
             tail,
+            neck_mid,
             head,
-            head_pitch_deg: -(low + high) as f32 / 2.0,
+            head_pitch_deg,
             skull: len("skull"),
             tail_segment: len("tail") / (TAIL.len() - 1) as f32,
         }
@@ -263,7 +284,6 @@ impl Layout {
         };
         let hip = self.hind[0];
         let pelvis = Vec3::new(0.0, hip.y, hip.z);
-        let neck = (self.head - self.spine[8]) / 2.0;
         let nose = self.head + ahead(self.skull, self.head_pitch_deg);
         let centre = (self.tail.z + nose.z) / 2.0;
         put("pelvis", None, pelvis.with_z(pelvis.z - centre), Vec3::ZERO);
@@ -278,12 +298,17 @@ impl Layout {
             self.spine[8] - parent.1,
             Vec3::ZERO,
         );
-        put("neck_2", Some("neck_1"), neck, Vec3::ZERO);
+        put(
+            "neck_2",
+            Some("neck_1"),
+            self.neck_mid - self.spine[8],
+            Vec3::ZERO,
+        );
         // The head's frame runs along the skull: -Z from the atlanto-occipital joint to the nose.
         put(
             "head",
             Some("neck_2"),
-            neck,
+            self.head - self.neck_mid,
             Vec3::new(self.head_pitch_deg, 0.0, 0.0),
         );
         put(
@@ -701,9 +726,11 @@ mod tests {
         };
         assert!(pitch("thoracic_1", "thoracic_2") < pitch("lumbar_2", "thoracolumbar") - 20.0);
         assert!(pitch("thoracic_4", "chest") > pitch("thoracic_1", "thoracic_2") + 30.0);
-        // The dorsal neck line slopes forward and up, and the head hangs nose down by 10-30°.
+        // The cervical spine forms an S-curve (dorsiflexed at C6-T7, ventroflexed at C2-C5,
+        // Macpherson & Ye 1998) so the overall neck slopes forward and gently up, and the head
+        // hangs nose down by 10-30°.
         let neck = pitch("neck_1", "head");
-        assert!((40.0..=60.0).contains(&neck), "{neck}");
+        assert!((15.0..=30.0).contains(&neck), "{neck}");
         let nose_down = -pitch("head", "nose");
         assert!((10.0..=30.0).contains(&nose_down), "{nose_down}");
         // The blade's top stands 23 % of the blade above the spine under it.
@@ -717,6 +744,12 @@ mod tests {
         };
         let scapula = pos("scapula_l").distance(pos("humerus_l"));
         assert!(((top.y - under) / scapula - 0.23).abs() < 0.01);
+        // C7/T1 dips further into the thoracic inlet than the mid-thorax under the blade.
+        assert!(
+            (top.y - pos("neck_1").y) / scapula > 0.28,
+            "C7/T1 drop {:.2}",
+            (top.y - pos("neck_1").y) / scapula
+        );
     }
 
     #[test]

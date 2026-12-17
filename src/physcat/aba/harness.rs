@@ -2,6 +2,9 @@
 //! `Plant`, so `physcat::run`, the gate and the game run on it as they run on avian. `stance` is the
 //! scale bench's stance hold, and `tree_bones` the skeleton on any tree's links.
 
+use std::collections::BTreeMap;
+
+use bevy::math::DVec3;
 use bevy::prelude::*;
 
 use super::ankles::Ankles;
@@ -10,22 +13,16 @@ use super::model::{Tree, d3};
 use super::solver::{Aba, Drive, Settings};
 use super::spatial::Force;
 use super::world::Obstacle;
+use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::physcat::PHYSICS_HZ;
 use crate::physcat::body::BODY;
 use crate::physcat::control::SegmentState;
 use crate::physcat::muscle::{Command, Group};
 use crate::physcat::plant::{BoxGround, Plant};
-use crate::telemetry::record::GroundProbe;
+use crate::telemetry::joints::{LEGS, Limb, bone_of};
+use crate::telemetry::record::{Bones, GroundProbe};
 #[cfg(test)]
-use {
-    crate::cat::skeleton::{BONES, rest_root_space},
-    crate::physcat::body::REAR,
-    crate::physcat::muscle,
-    crate::telemetry::joints::{LEGS, Limb, bone_of},
-    crate::telemetry::record::Bones,
-    bevy::math::DVec3,
-    std::collections::BTreeMap,
-};
+use {crate::physcat::body::REAR, crate::physcat::muscle};
 
 /// A cat on the ABA, as a `Plant`. Its bodies are the tree's links (for `Tree::cat`, `BODY`'s segments).
 #[derive(Clone)]
@@ -220,7 +217,6 @@ pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: 
     aba
 }
 
-#[cfg(test)]
 /// The skeleton's bones on any tree's links (the 31-body cat's too), and the root, for a record of a run
 /// that has no `BODY` segments: each bone rides the body link named as its `BODY` segment (the limbs), or
 /// else the nearest axial body link to its rest place (the 31-body cat's spine, neck, head and tail, each

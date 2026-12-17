@@ -134,21 +134,6 @@ fn ms(t: Option<f64>) -> String {
     t.map_or("never".into(), |t| format!("{:.0} ms", t * 1e3))
 }
 
-/// The largest change of a hinge (by name) from touchdown on, degrees.
-fn excursion(trace: &Trace, name: &str) -> f64 {
-    let Some(td) = trace.touchdown else {
-        return 0.0;
-    };
-    let i = trace.names.iter().position(|n| n == name).expect("a link");
-    let after: Vec<&Sample> = trace.samples.iter().filter(|s| s.t >= td).collect();
-    let q0 = after.first().map_or(0.0, |s| s.q[i]);
-    after
-        .iter()
-        .map(|s| (s.q[i] - q0).abs())
-        .fold(0.0, f64::max)
-        .to_degrees()
-}
-
 #[test]
 #[ignore = "a measurement"]
 fn report() {
@@ -157,22 +142,18 @@ fn report() {
     let reference = CatReference::get();
     let plan = Plan::tuned();
     let step_s = step();
-    let keep_momentum = std::env::var("RIGHTING_KEEP_MOMENTUM").as_deref() != Ok("0");
     let caps = super::super::aba::caps::Caps::current();
     let tree = Tree::anatomy31();
-    let stand = standing_height();
-    let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * Settings::default().gravity;
     let mut md = String::new();
     let _ = writeln!(
         md,
-        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step, caps `{caps:?}`, momentum keeping {}. Released on its back, at rest, zero angular momentum.\n",
+        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step, caps `{caps:?}`. Released on its back, at rest, zero angular momentum.\n",
         step_s * 1e3,
         if step_s == ENGINE_STEP_S {
             "the engine's 240 Hz × 2"
         } else {
             "fine, exploratory"
         },
-        if keep_momentum { "on" } else { "off" }
     );
 
     // 1. Flight: rotation against time, the sequence, momentum.
@@ -180,15 +161,6 @@ fn report() {
         &plan,
         Run {
             step_s,
-            keep_momentum,
-            ..Run::flight(0.45)
-        },
-    );
-    let free = drop(
-        &plan,
-        Run {
-            step_s,
-            keep_momentum: false,
             ..Run::flight(0.45)
         },
     );
@@ -231,9 +203,7 @@ fn report() {
          | front half turned at | {} | |\n\
          | rear half turned at | {} | |\n\
          | front before rear | {} | {} ms ({} ms) |\n\
-         | largest |L| about the centre of mass, momentum kept | {:.1e} N·m·s | 0 |\n\
-         | largest |L|, solver's momentum keeping off | {:.1e} N·m·s | 0 |\n\
-         | righted at, momentum keeping off | {} | |\n",
+         | largest |L| about the centre of mass | {:.1e} N·m·s | 0 |\n",
         deg(RIGHTED_TILT_RAD),
         deg(RIGHTED_TILT_RAD),
         ms(flight.righted_at()),
@@ -246,8 +216,6 @@ fn report() {
         lag_ref["value"],
         span(&lag_ref["range"]),
         l_max(&flight),
-        l_max(&free),
-        ms(free.righted_at()),
     );
     sequence(&mut md, &flight, &tree, &reference.righting["marey1894"]);
 
@@ -312,7 +280,6 @@ fn report() {
             &plan,
             Run {
                 step_s,
-                keep_momentum,
                 // Past the free fall: the reaching limbs are flexed, so the paws are higher than standing.
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.2)
             },
@@ -348,80 +315,11 @@ fn report() {
         min_ref["conf"].as_str().unwrap_or("?")
     );
 
-    // 4. Landings.
-    let wang = &reference.landing["peak_vgrf_pct_bw_per_limb"];
-    let _ = writeln!(
-        md,
-        "\n## Landing: peak vertical paw force by drop height\n\nPaws on the compliant pad. Released on its back, righting, reaching with its limbs flexed, then landing held (that posture at the flight's gains) or yielding ({}). % of body weight per limb, fore / hind; the 10 ms means are what a force plate sees.\n\n| drop (cm) | landing | peak (%BW) | peak of 10 ms means (%BW) | Wang 2019 | elbow / knee excursion (°) | landed righted, paws first | standing 1 s after contact |\n|---|---|---|---|---|---|---|---|",
-        match plan.landing {
-            Landing::Yield {
-                stiffness,
-                damping_s,
-                recover_s,
-            } => format!(
-                "stiffness × {stiffness:.2}, damping {damping_s:.3} s × stiffness, standing up from {:.0} ms after contact",
-                recover_s * 1e3
-            ),
-            Landing::Held => "held".into(),
-        }
-    );
-    for cm in [30, 50, 70, 90, 100] {
-        for (label, yielding) in [("held", false), ("yield", true)] {
-            let h = f64::from(cm) / 100.0;
-            let t = drop(
-                &plan,
-                Run {
-                    step_s,
-                    keep_momentum,
-                    yielding,
-                    ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 1.0)
-                },
-            );
-            let ((fr, hr), (fm, hm)) = t.paw_peaks(weight);
-            let righted = t.righted_at_contact();
-            let stood = t.standing_at_end(stand);
-            let w = &wang[format!("{cm}cm")];
-            let _ = writeln!(
-                md,
-                "| {cm} | {label} | {fr:.0} / {hr:.0} | {fm:.0} / {hm:.0} | {} | {:.0} / {:.0} | {} | {} |",
-                if w.is_null() {
-                    "—".to_string()
-                } else {
-                    format!("{} / {}", w["fore"], w["hind"])
-                },
-                excursion(&t, "forearm_l"),
-                excursion(&t, "tibia_l"),
-                if righted { "yes" } else { "no" },
-                if stood { "yes" } else { "no" },
-            );
-            if label == "yield" {
-                for (v, name) in [(View::Side, "side"), (View::End, "end")] {
-                    draw::gif(
-                        &tree,
-                        &t,
-                        v,
-                        &format!("{cm} cm drop, {name}"),
-                        5,
-                        2,
-                        &out.join(format!("righting-{cm}cm-{name}.gif")),
-                    )
-                    .expect("gif");
-                }
-            }
-        }
-    }
-    let exc = &reference.landing["joint_excursion_deg"]["1.0m"];
-    let _ = writeln!(
-        md,
-        "\nWu 2019 joint excursion at 1 m: elbow {}°, knee {}°.",
-        exc["elbow"], exc["knee"]
-    );
     if let Some(h) = lowest {
         let t = drop(
             &plan,
             Run {
                 step_s,
-                keep_momentum,
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.4)
             },
         );

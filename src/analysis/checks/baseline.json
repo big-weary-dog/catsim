@@ -2,7 +2,7 @@
   {
     "scene": "a-walk",
     "id": "bone_ratio_brachial",
-    "value": "0.968428912722846",
+    "value": "0.9684190506814319",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -20,7 +20,7 @@
   {
     "scene": "a-walk",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047241854671713",
+    "value": "1.2047216057866361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -29,7 +29,7 @@
   {
     "scene": "a-walk",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29710870246026627",
+    "value": "0.29720955443385333",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -38,7 +38,7 @@
   {
     "scene": "a-walk",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127481144420874",
+    "value": "0.31285174790305526",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -47,7 +47,7 @@
   {
     "scene": "a-walk",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.2629456851217482",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -56,7 +56,7 @@
   {
     "scene": "a-walk",
     "id": "stance_hip_height",
-    "value": "0.23753592371940613",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -65,7 +65,7 @@
   {
     "scene": "a-walk",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.19622743295298684",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -74,7 +74,7 @@
   {
     "scene": "a-walk",
     "id": "stance_elbow_deg",
-    "value": "126.99990611606174",
+    "value": "127.00060929192438",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -83,7 +83,7 @@
   {
     "scene": "a-walk",
     "id": "stance_carpus_deg",
-    "value": "182.99995125664606",
+    "value": "183.00295299953885",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -92,7 +92,7 @@
   {
     "scene": "a-walk",
     "id": "stance_stifle_deg",
-    "value": "116.00017929077148",
+    "value": "116.000180138482",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -110,7 +110,7 @@
   {
     "scene": "a-walk",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99995358784994",
+    "value": "-44.999984635247124",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -119,7 +119,7 @@
   {
     "scene": "a-walk",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090599060059",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -128,7 +128,7 @@
   {
     "scene": "a-walk",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99994209077623",
+    "value": "19.99985302819146",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -209,7 +209,7 @@
   {
     "scene": "a-walk",
     "id": "walk_step_width",
-    "value": "0.0800000268288634",
+    "value": "0.08000002750618891",
     "min": "0.02",
     "max": "0.05",
     "unit": "m",
@@ -218,7 +218,7 @@
   {
     "scene": "a-walk",
     "id": "walk_register",
-    "value": "-0.31078283470004986",
+    "value": "-0.3107794983065023",
     "min": "-0.05",
     "max": "0.15",
     "unit": "fraction",
@@ -236,7 +236,7 @@
   {
     "scene": "a-walk",
     "id": "walk_paw_clearance",
-    "value": "0.014372873873937698",
+    "value": "0.014372886646361578",
     "min": "0.01",
     "max": "0.04",
     "unit": "m",
@@ -245,7 +245,7 @@
   {
     "scene": "a-walk",
     "id": "walk_com_bob_pp",
-    "value": "0.011984059756452387",
+    "value": "0.011984067884358492",
     "min": "0.008",
     "max": "0.025",
     "unit": "m",
@@ -254,7 +254,7 @@
   {
     "scene": "a-walk",
     "id": "walk_shoulder_bob_pp",
-    "value": "0.016658249226483433",
+    "value": "0.016658251935785465",
     "min": "0.015",
     "max": "0.03",
     "unit": "m",
@@ -263,7 +263,7 @@
   {
     "scene": "a-walk",
     "id": "walk_head_vertical_pp",
-    "value": "0.013812872496518221",
+    "value": "0.013113474304025824",
     "min": "0.005",
     "max": "0.02",
     "unit": "m",
@@ -272,7 +272,7 @@
   {
     "scene": "a-walk",
     "id": "walk_head_pitch_pp",
-    "value": "3.450567072088068e-5",
+    "value": "5.045804110440341e-5",
     "min": "1.0",
     "max": "5.0",
     "unit": "deg",
@@ -290,7 +290,7 @@
   {
     "scene": "a-walk",
     "id": "inv_paw_planted",
-    "value": "0.002730131149291992",
+    "value": "0.0027303099632263184",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -335,7 +335,7 @@
   {
     "scene": "a-walk",
     "id": "inv_no_hover",
-    "value": "0.0020003318786621094",
+    "value": "0.002001047134399414",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -353,7 +353,7 @@
   {
     "scene": "a-walk",
     "id": "inv_pelvis_continuity",
-    "value": "0.0007889168336987495",
+    "value": "0.0007889214903116226",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -362,7 +362,7 @@
   {
     "scene": "a-walk",
     "id": "inv_pose_continuity",
-    "value": "804.9718017578125",
+    "value": "806.2288208007813",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -371,7 +371,7 @@
   {
     "scene": "a-walk",
     "id": "inv_camera_eye",
-    "value": "-0.023473359644412994",
+    "value": "-0.023473486304283142",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -416,7 +416,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_hip",
-    "value": "27.689199964977206",
+    "value": "27.68924412357354",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -425,7 +425,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_stifle",
-    "value": "26.24586750006848",
+    "value": "26.24584736020493",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -434,7 +434,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_hock",
-    "value": "29.1365996843694",
+    "value": "29.136564147252564",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -443,7 +443,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_mtp",
-    "value": "69.33296415760353",
+    "value": "69.33295414921774",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -452,7 +452,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_shoulder",
-    "value": "15.57401152380632",
+    "value": "15.56553671896159",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -461,7 +461,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_elbow",
-    "value": "18.603884585012548",
+    "value": "18.591699076164037",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -470,7 +470,7 @@
   {
     "scene": "a-walk",
     "id": "curve_walk_carpus",
-    "value": "23.51035730962563",
+    "value": "23.50605773130645",
     "min": "0.0",
     "max": "10.0",
     "unit": "deg",
@@ -479,7 +479,7 @@
   {
     "scene": "a-trot",
     "id": "bone_ratio_brachial",
-    "value": "0.968428912722846",
+    "value": "0.9684190506814319",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -497,7 +497,7 @@
   {
     "scene": "a-trot",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047241854671713",
+    "value": "1.2047216057866361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -506,7 +506,7 @@
   {
     "scene": "a-trot",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29710870246026627",
+    "value": "0.29720955443385333",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -515,7 +515,7 @@
   {
     "scene": "a-trot",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127481144420874",
+    "value": "0.31285174790305526",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -524,7 +524,7 @@
   {
     "scene": "a-trot",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.2629456851217482",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -533,7 +533,7 @@
   {
     "scene": "a-trot",
     "id": "stance_hip_height",
-    "value": "0.23753592371940613",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -542,7 +542,7 @@
   {
     "scene": "a-trot",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.19622743295298684",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -551,7 +551,7 @@
   {
     "scene": "a-trot",
     "id": "stance_elbow_deg",
-    "value": "126.99990611606174",
+    "value": "127.00060929192438",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -560,7 +560,7 @@
   {
     "scene": "a-trot",
     "id": "stance_carpus_deg",
-    "value": "182.99995125664606",
+    "value": "183.00295299953885",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -569,7 +569,7 @@
   {
     "scene": "a-trot",
     "id": "stance_stifle_deg",
-    "value": "116.00017929077148",
+    "value": "116.000180138482",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -587,7 +587,7 @@
   {
     "scene": "a-trot",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99995358784994",
+    "value": "-44.999984635247124",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -596,7 +596,7 @@
   {
     "scene": "a-trot",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090599060059",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -605,7 +605,7 @@
   {
     "scene": "a-trot",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99994209077623",
+    "value": "19.99985302819146",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -614,7 +614,7 @@
   {
     "scene": "a-trot",
     "id": "rom_all_joints",
-    "value": "44.61986541748047",
+    "value": "44.62102508544922",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -650,7 +650,7 @@
   {
     "scene": "a-trot",
     "id": "inv_paw_planted",
-    "value": "0.0020408034324645996",
+    "value": "0.0020569562911987305",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -668,7 +668,7 @@
   {
     "scene": "a-trot",
     "id": "inv_slip",
-    "value": "0.00661468505859375",
+    "value": "0.0066165924072265625",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -686,7 +686,7 @@
   {
     "scene": "a-trot",
     "id": "inv_pelvis_body_offset",
-    "value": "0.04917801916599274",
+    "value": "0.04918701946735382",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -695,7 +695,7 @@
   {
     "scene": "a-trot",
     "id": "inv_no_hover",
-    "value": "0.0020003318786621094",
+    "value": "0.002001047134399414",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -713,7 +713,7 @@
   {
     "scene": "a-trot",
     "id": "inv_pelvis_continuity",
-    "value": "0.0011760257184505463",
+    "value": "0.0011760331690311432",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -722,7 +722,7 @@
   {
     "scene": "a-trot",
     "id": "inv_pose_continuity",
-    "value": "2075.03369140625",
+    "value": "2075.05029296875",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -731,7 +731,7 @@
   {
     "scene": "a-trot",
     "id": "inv_camera_eye",
-    "value": "-0.023473359644412994",
+    "value": "-0.023473486304283142",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -776,7 +776,7 @@
   {
     "scene": "a-gallop",
     "id": "bone_ratio_brachial",
-    "value": "0.968428912722846",
+    "value": "0.9684190506814319",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -794,7 +794,7 @@
   {
     "scene": "a-gallop",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047241854671713",
+    "value": "1.2047216057866361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -803,7 +803,7 @@
   {
     "scene": "a-gallop",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29710870246026627",
+    "value": "0.29720955443385333",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -812,7 +812,7 @@
   {
     "scene": "a-gallop",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127481144420874",
+    "value": "0.31285174790305526",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -821,7 +821,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.2629456851217482",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -830,7 +830,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_hip_height",
-    "value": "0.23753592371940613",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -839,7 +839,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.19622743295298684",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -848,7 +848,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_elbow_deg",
-    "value": "126.99990611606174",
+    "value": "127.00060929192438",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -857,7 +857,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_carpus_deg",
-    "value": "182.99995125664606",
+    "value": "183.00295299953885",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -866,7 +866,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_stifle_deg",
-    "value": "116.00017929077148",
+    "value": "116.000180138482",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -884,7 +884,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99995358784994",
+    "value": "-44.999984635247124",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -893,7 +893,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090599060059",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -902,7 +902,7 @@
   {
     "scene": "a-gallop",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99994209077623",
+    "value": "19.99985302819146",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -911,7 +911,7 @@
   {
     "scene": "a-gallop",
     "id": "rom_all_joints",
-    "value": "32.71269226074219",
+    "value": "32.71270751953125",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -975,7 +975,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_paw_planted",
-    "value": "0.0026592016220092773",
+    "value": "0.002660036087036133",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -993,7 +993,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_slip",
-    "value": "0.0064849853515625",
+    "value": "0.0064868927001953125",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -1011,7 +1011,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_pelvis_body_offset",
-    "value": "0.06640449166297913",
+    "value": "0.06642092764377594",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -1020,7 +1020,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_no_hover",
-    "value": "0.0020003318786621094",
+    "value": "0.002001047134399414",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1047,7 +1047,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_pose_continuity",
-    "value": "3214.819091796875",
+    "value": "3202.230224609375",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -1056,7 +1056,7 @@
   {
     "scene": "a-gallop",
     "id": "inv_camera_eye",
-    "value": "-0.023473359644412994",
+    "value": "-0.023473486304283142",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -1101,7 +1101,7 @@
   {
     "scene": "a-prowl",
     "id": "bone_ratio_brachial",
-    "value": "0.968428912722846",
+    "value": "0.9684190506814319",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -1119,7 +1119,7 @@
   {
     "scene": "a-prowl",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047241854671713",
+    "value": "1.2047216057866361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -1128,7 +1128,7 @@
   {
     "scene": "a-prowl",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29710870246026627",
+    "value": "0.29720955443385333",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -1137,7 +1137,7 @@
   {
     "scene": "a-prowl",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127481144420874",
+    "value": "0.31285174790305526",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -1146,7 +1146,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.2629456851217482",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -1155,7 +1155,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_hip_height",
-    "value": "0.23753592371940613",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -1164,7 +1164,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.19622743295298684",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -1173,7 +1173,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_elbow_deg",
-    "value": "126.99990611606174",
+    "value": "127.00060929192438",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -1182,7 +1182,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_carpus_deg",
-    "value": "182.99995125664606",
+    "value": "183.00295299953885",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -1191,7 +1191,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_stifle_deg",
-    "value": "116.00017929077148",
+    "value": "116.000180138482",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -1209,7 +1209,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99995358784994",
+    "value": "-44.999984635247124",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -1218,7 +1218,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090599060059",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -1227,7 +1227,7 @@
   {
     "scene": "a-prowl",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99994209077623",
+    "value": "19.99985302819146",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -1245,7 +1245,7 @@
   {
     "scene": "a-prowl",
     "id": "crouch_hip_height_ratio",
-    "value": "0.5621581337407038",
+    "value": "0.562158157298434",
     "min": "0.5",
     "max": "0.75",
     "unit": "ratio",
@@ -1272,7 +1272,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_paw_planted",
-    "value": "0.0024259090423583984",
+    "value": "0.002218961715698242",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -1308,7 +1308,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_pelvis_body_offset",
-    "value": "0.09685996174812317",
+    "value": "0.09686067700386047",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -1317,7 +1317,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_no_hover",
-    "value": "0.0020003318786621094",
+    "value": "0.002001047134399414",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1335,7 +1335,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_pelvis_continuity",
-    "value": "0.0030064163729548454",
+    "value": "0.0030064210295677185",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1344,7 +1344,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_pose_continuity",
-    "value": "907.8428344726563",
+    "value": "908.3733520507813",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -1353,7 +1353,7 @@
   {
     "scene": "a-prowl",
     "id": "inv_camera_eye",
-    "value": "-0.023473359644412994",
+    "value": "-0.023473486304283142",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -1398,7 +1398,7 @@
   {
     "scene": "a-charge",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220011853455",
+    "value": "0.9684220771357709",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -1407,7 +1407,7 @@
   {
     "scene": "a-charge",
     "id": "bone_ratio_crural",
-    "value": "1.0800002920626897",
+    "value": "1.080000068545325",
     "min": "1.0",
     "max": "1.1",
     "unit": "ratio",
@@ -1416,7 +1416,7 @@
   {
     "scene": "a-charge",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047211956479413",
+    "value": "1.2047210899802405",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -1425,7 +1425,7 @@
   {
     "scene": "a-charge",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.2971115705972648",
+    "value": "0.29720994418732233",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -1434,7 +1434,7 @@
   {
     "scene": "a-charge",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483888598758",
+    "value": "0.3128519643338147",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -1443,7 +1443,7 @@
   {
     "scene": "a-charge",
     "id": "stance_withers_height",
-    "value": "0.2629456900888019",
+    "value": "0.26294568677743274",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -1452,7 +1452,7 @@
   {
     "scene": "a-charge",
     "id": "stance_hip_height",
-    "value": "0.23753592040803698",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -1461,7 +1461,7 @@
   {
     "scene": "a-charge",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622749835252762",
+    "value": "0.19622749586900076",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -1470,7 +1470,7 @@
   {
     "scene": "a-charge",
     "id": "stance_elbow_deg",
-    "value": "126.99862925211589",
+    "value": "126.99862861633301",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -1479,7 +1479,7 @@
   {
     "scene": "a-charge",
     "id": "stance_carpus_deg",
-    "value": "182.9972440931532",
+    "value": "182.99559614393445",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -1506,7 +1506,7 @@
   {
     "scene": "a-charge",
     "id": "stance_humerus_seg_deg",
-    "value": "-45.000149726867676",
+    "value": "-44.999986754523384",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -1515,7 +1515,7 @@
   {
     "scene": "a-charge",
     "id": "stance_femur_seg_deg",
-    "value": "12.999999152289497",
+    "value": "12.99999894036187",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -1560,7 +1560,7 @@
   {
     "scene": "a-charge",
     "id": "jump_gravity",
-    "value": "13.313839422612638",
+    "value": "14.336063911646383",
     "min": "9.3",
     "max": "10.3",
     "unit": "m/s^2",
@@ -1569,7 +1569,7 @@
   {
     "scene": "a-charge",
     "id": "inv_paw_planted",
-    "value": "0.0020569562911987305",
+    "value": "0.002040863037109375",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -1587,7 +1587,7 @@
   {
     "scene": "a-charge",
     "id": "inv_slip",
-    "value": "0.0014671087265014648",
+    "value": "0.004540741443634033",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -1614,16 +1614,16 @@
   {
     "scene": "a-charge",
     "id": "inv_no_hover",
-    "value": "0.049278080463409424",
+    "value": "0.0020003318786621094",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
-    "pass": false
+    "pass": true
   },
   {
     "scene": "a-charge",
     "id": "inv_root_continuity",
-    "value": "0.0018185526104083777",
+    "value": "0.0018167532980442047",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1632,7 +1632,7 @@
   {
     "scene": "a-charge",
     "id": "inv_pelvis_continuity",
-    "value": "0.03582217544032247",
+    "value": "0.026703746989369392",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1641,7 +1641,7 @@
   {
     "scene": "a-charge",
     "id": "inv_pose_continuity",
-    "value": "1318.27001953125",
+    "value": "1935.8853759765625",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -1650,7 +1650,7 @@
   {
     "scene": "a-charge",
     "id": "inv_camera_eye",
-    "value": "-1.709992147880257e-10",
+    "value": "-0.0014299723552539945",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -1686,7 +1686,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220820888932",
+    "value": "0.9684208817436107",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -1704,7 +1704,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047233190494226",
+    "value": "1.204722435598701",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -1713,7 +1713,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721072529869236",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -1722,7 +1722,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483656509076",
+    "value": "0.3128520578335423",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -1731,7 +1731,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_withers_height",
-    "value": "0.2629456993411569",
+    "value": "0.26294563973651214",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -1740,7 +1740,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_hip_height",
-    "value": "0.23753590837997549",
+    "value": "0.23753587813938365",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -1749,7 +1749,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622750536483877",
+    "value": "0.19622747994521084",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -1758,7 +1758,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_elbow_deg",
-    "value": "126.99994726742015",
+    "value": "126.99990698870491",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -1767,7 +1767,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_carpus_deg",
-    "value": "182.9999616286334",
+    "value": "183.00004600076113",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -1776,7 +1776,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_stifle_deg",
-    "value": "115.9998711978688",
+    "value": "115.99985593907974",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -1785,7 +1785,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_hock_deg",
-    "value": "115.99983574362362",
+    "value": "115.999828563017",
     "min": "108.0",
     "max": "122.0",
     "unit": "deg",
@@ -1794,7 +1794,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_humerus_seg_deg",
-    "value": "-45.000047515420356",
+    "value": "-44.99994378931382",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -1803,7 +1803,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_femur_seg_deg",
-    "value": "13.000089981976677",
+    "value": "13.000090094173656",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -1812,7 +1812,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.999964068917667",
+    "value": "20.000038707957547",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -1857,7 +1857,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_paw_planted",
-    "value": "0.0022812485694885254",
+    "value": "0.0025200843811035156",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -1866,7 +1866,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_paw_below",
-    "value": "0.014417767524719238",
+    "value": "0.014417886734008789",
     "min": "0.0",
     "max": "0.005",
     "unit": "m",
@@ -1875,7 +1875,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_slip",
-    "value": "0.009091377258300781",
+    "value": "0.009092330932617188",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -1893,7 +1893,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_pelvis_body_offset",
-    "value": "0.10982092469930649",
+    "value": "0.10982096940279007",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -1902,7 +1902,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_no_hover",
-    "value": "0.0020009875297546387",
+    "value": "0.0020009279251098633",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1911,7 +1911,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_root_continuity",
-    "value": "0.009257780387997627",
+    "value": "0.009257778525352478",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1920,7 +1920,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_pelvis_continuity",
-    "value": "0.008469043299555779",
+    "value": "0.008468111976981163",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -1929,7 +1929,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_pose_continuity",
-    "value": "6330.0439453125",
+    "value": "6140.4365234375",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -1938,7 +1938,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_camera_eye",
-    "value": "-0.02347351238131523",
+    "value": "-0.023473378270864487",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -1956,7 +1956,7 @@
   {
     "scene": "a-jump-ledge",
     "id": "inv_lean",
-    "value": "0.0028705098666250706",
+    "value": "0.002870523137971759",
     "min": "0.0",
     "max": "25.0",
     "unit": "deg",
@@ -1974,7 +1974,7 @@
   {
     "scene": "a-jump-long",
     "id": "bone_ratio_brachial",
-    "value": "0.968428912722846",
+    "value": "0.9684190506814319",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -1992,7 +1992,7 @@
   {
     "scene": "a-jump-long",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047241854671713",
+    "value": "1.2047216057866361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -2001,7 +2001,7 @@
   {
     "scene": "a-jump-long",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29710870246026627",
+    "value": "0.29720955443385333",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -2010,7 +2010,7 @@
   {
     "scene": "a-jump-long",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127481144420874",
+    "value": "0.31285174790305526",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -2019,7 +2019,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.2629456851217482",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -2028,7 +2028,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_hip_height",
-    "value": "0.23753592371940613",
+    "value": "0.23753591958019468",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -2037,7 +2037,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.19622743295298684",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -2046,7 +2046,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_elbow_deg",
-    "value": "126.99990611606174",
+    "value": "127.00060929192438",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -2055,7 +2055,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_carpus_deg",
-    "value": "182.99995125664606",
+    "value": "183.00295299953885",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -2064,7 +2064,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_stifle_deg",
-    "value": "116.00017929077148",
+    "value": "116.000180138482",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -2082,7 +2082,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99995358784994",
+    "value": "-44.999984635247124",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -2091,7 +2091,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090599060059",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -2100,7 +2100,7 @@
   {
     "scene": "a-jump-long",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99994209077623",
+    "value": "19.99985302819146",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -2163,7 +2163,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_paw_planted",
-    "value": "0.0024939775466918945",
+    "value": "0.0024938583374023438",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -2172,7 +2172,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_paw_below",
-    "value": "0.011913776397705078",
+    "value": "0.011913836002349854",
     "min": "0.0",
     "max": "0.005",
     "unit": "m",
@@ -2181,7 +2181,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_slip",
-    "value": "0.0064849853515625",
+    "value": "0.0064868927001953125",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -2199,7 +2199,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_pelvis_body_offset",
-    "value": "0.12141070514917374",
+    "value": "0.12140662968158722",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -2208,7 +2208,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_no_hover",
-    "value": "0.02527397871017456",
+    "value": "0.025274038314819336",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2226,7 +2226,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_pelvis_continuity",
-    "value": "0.006943896412849426",
+    "value": "0.006943278014659882",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2235,7 +2235,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_pose_continuity",
-    "value": "4097.73193359375",
+    "value": "4097.73876953125",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -2244,7 +2244,7 @@
   {
     "scene": "a-jump-long",
     "id": "inv_camera_eye",
-    "value": "-0.023473359644412994",
+    "value": "-0.023473486304283142",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -2289,7 +2289,7 @@
   {
     "scene": "a-drop-05",
     "id": "bone_ratio_brachial",
-    "value": "0.9684218468079513",
+    "value": "0.9684208619303933",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -2307,7 +2307,7 @@
   {
     "scene": "a-drop-05",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047229923456786",
+    "value": "1.2047233280571228",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -2316,7 +2316,7 @@
   {
     "scene": "a-drop-05",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721051111322033",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -2325,7 +2325,7 @@
   {
     "scene": "a-drop-05",
     "id": "femur_over_shoulder_hip",
-    "value": "0.31274827244461195",
+    "value": "0.31285193542690604",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -2334,7 +2334,7 @@
   {
     "scene": "a-drop-05",
     "id": "rom_all_joints",
-    "value": "44.615821838378906",
+    "value": "44.6158447265625",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -2370,7 +2370,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_paw_below",
-    "value": "0.010499000549316406",
+    "value": "0.01049894094467163",
     "min": "0.0",
     "max": "0.005",
     "unit": "m",
@@ -2379,7 +2379,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_slip",
-    "value": "0.0065260110422968864",
+    "value": "0.006526964716613293",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -2397,7 +2397,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_pelvis_body_offset",
-    "value": "0.12338264286518097",
+    "value": "0.12338410317897797",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -2406,7 +2406,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_no_hover",
-    "value": "0.002001047134399414",
+    "value": "0.0020009875297546387",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2415,7 +2415,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_root_continuity",
-    "value": "0.0004211626946926117",
+    "value": "0.00042118877172470093",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2424,7 +2424,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_pelvis_continuity",
-    "value": "0.012545611709356308",
+    "value": "0.012545641511678696",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2433,7 +2433,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_pose_continuity",
-    "value": "4215.03955078125",
+    "value": "4158.50830078125",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -2442,7 +2442,7 @@
   {
     "scene": "a-drop-05",
     "id": "inv_camera_eye",
-    "value": "-0.09510306268930435",
+    "value": "-0.0951032042503357",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -2487,7 +2487,7 @@
   {
     "scene": "a-drop-10",
     "id": "bone_ratio_brachial",
-    "value": "0.9684223173698351",
+    "value": "0.9684223148932927",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -2505,7 +2505,7 @@
   {
     "scene": "a-drop-10",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047207863154374",
+    "value": "1.204720856991361",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -2514,7 +2514,7 @@
   {
     "scene": "a-drop-10",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711156620617185",
+    "value": "0.29720996749660455",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -2523,7 +2523,7 @@
   {
     "scene": "a-drop-10",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127482898050815",
+    "value": "0.31285189440596806",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -2568,7 +2568,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_paw_below",
-    "value": "0.015992164611816406",
+    "value": "0.01599198579788208",
     "min": "0.0",
     "max": "0.005",
     "unit": "m",
@@ -2577,7 +2577,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_slip",
-    "value": "0.00652726273983717",
+    "value": "0.006527441553771496",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -2595,7 +2595,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_pelvis_body_offset",
-    "value": "0.12424138188362122",
+    "value": "0.12424242496490479",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -2613,7 +2613,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_root_continuity",
-    "value": "0.0015079453587532043",
+    "value": "0.0015078671276569366",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2622,7 +2622,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_pelvis_continuity",
-    "value": "0.012877624481916428",
+    "value": "0.012877516448497772",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2631,7 +2631,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_pose_continuity",
-    "value": "4095.485107421875",
+    "value": "4095.507080078125",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -2640,7 +2640,7 @@
   {
     "scene": "a-drop-10",
     "id": "inv_camera_eye",
-    "value": "-0.09510371088981628",
+    "value": "-0.09510371834039688",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -2685,7 +2685,7 @@
   {
     "scene": "a-righting",
     "id": "bone_ratio_brachial",
-    "value": "0.9684199059472868",
+    "value": "0.9684201783787086",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -2703,7 +2703,7 @@
   {
     "scene": "a-righting",
     "id": "bone_ratio_hind_fore",
-    "value": "1.204720252141172",
+    "value": "1.2047190859891366",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -2712,7 +2712,7 @@
   {
     "scene": "a-righting",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.2971110603034658",
+    "value": "0.2972098618555173",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -2721,7 +2721,7 @@
   {
     "scene": "a-righting",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127477241649415",
+    "value": "0.31285135750624804",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -2730,7 +2730,7 @@
   {
     "scene": "a-righting",
     "id": "stance_withers_height",
-    "value": "0.2629456088460725",
+    "value": "0.2629457116127014",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -2739,7 +2739,7 @@
   {
     "scene": "a-righting",
     "id": "stance_hip_height",
-    "value": "0.23753588312658772",
+    "value": "0.237535933996069",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -2748,7 +2748,7 @@
   {
     "scene": "a-righting",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622741793764048",
+    "value": "0.19622745801662578",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -2757,7 +2757,7 @@
   {
     "scene": "a-righting",
     "id": "stance_elbow_deg",
-    "value": "126.99999421218345",
+    "value": "126.99996474693562",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -2775,7 +2775,7 @@
   {
     "scene": "a-righting",
     "id": "stance_stifle_deg",
-    "value": "116.00017547607422",
+    "value": "116.00018310546875",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -2784,7 +2784,7 @@
   {
     "scene": "a-righting",
     "id": "stance_hock_deg",
-    "value": "116.0001449584961",
+    "value": "116.00015258789063",
     "min": "108.0",
     "max": "122.0",
     "unit": "deg",
@@ -2793,7 +2793,7 @@
   {
     "scene": "a-righting",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.9999481727337",
+    "value": "-44.9999763225687",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -2802,7 +2802,7 @@
   {
     "scene": "a-righting",
     "id": "stance_femur_seg_deg",
-    "value": "13.000092407752728",
+    "value": "13.000088856138031",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -2811,7 +2811,7 @@
   {
     "scene": "a-righting",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.99927668735899",
+    "value": "19.999389188043004",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -2847,7 +2847,7 @@
   {
     "scene": "a-righting",
     "id": "inv_paw_planted",
-    "value": "0.002003788948059082",
+    "value": "0.002003908157348633",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -2865,7 +2865,7 @@
   {
     "scene": "a-righting",
     "id": "inv_slip",
-    "value": "0.004547119140625",
+    "value": "0.00453948974609375",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -2883,7 +2883,7 @@
   {
     "scene": "a-righting",
     "id": "inv_pelvis_body_offset",
-    "value": "0.06203906983137131",
+    "value": "0.0620390884578228",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -2892,7 +2892,7 @@
   {
     "scene": "a-righting",
     "id": "inv_no_hover",
-    "value": "0.001999974250793457",
+    "value": "0.002000093460083008",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2901,7 +2901,7 @@
   {
     "scene": "a-righting",
     "id": "inv_root_continuity",
-    "value": "-0.00011464480485301465",
+    "value": "-0.00011464767158031464",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2910,7 +2910,7 @@
   {
     "scene": "a-righting",
     "id": "inv_pelvis_continuity",
-    "value": "0.035394839476794004",
+    "value": "0.035394830629229546",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -2919,7 +2919,7 @@
   {
     "scene": "a-righting",
     "id": "inv_pose_continuity",
-    "value": "2231.074951171875",
+    "value": "2156.162841796875",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -2928,7 +2928,7 @@
   {
     "scene": "a-righting",
     "id": "inv_camera_eye",
-    "value": "-0.013648862019181252",
+    "value": "-0.013649160042405128",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -2946,7 +2946,7 @@
   {
     "scene": "a-righting",
     "id": "inv_lean",
-    "value": "0.04606359452009201",
+    "value": "0.04605143889784813",
     "min": "0.0",
     "max": "25.0",
     "unit": "deg",
@@ -2964,7 +2964,7 @@
   {
     "scene": "a-strafe",
     "id": "bone_ratio_brachial",
-    "value": "0.9684216850008063",
+    "value": "0.9684203740321822",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -2982,7 +2982,7 @@
   {
     "scene": "a-strafe",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047231017087174",
+    "value": "1.2047241088438798",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -2991,7 +2991,7 @@
   {
     "scene": "a-strafe",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711168575904606",
+    "value": "0.2972103479481385",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -3000,7 +3000,7 @@
   {
     "scene": "a-strafe",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483948010269",
+    "value": "0.31285202866409567",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -3009,7 +3009,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_withers_height",
-    "value": "0.2615122246245543",
+    "value": "0.2615122469762961",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -3018,7 +3018,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_hip_height",
-    "value": "0.23608526413639386",
+    "value": "0.2360852651298046",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -3027,7 +3027,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_shoulder_joint_height",
-    "value": "0.1949424164990584",
+    "value": "0.19494238048791884",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -3036,7 +3036,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_elbow_deg",
-    "value": "127.14774723052979",
+    "value": "127.15360221862792",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -3045,7 +3045,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_carpus_deg",
-    "value": "183.80619951883952",
+    "value": "183.8266081492106",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -3054,7 +3054,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_stifle_deg",
-    "value": "116.8900556564331",
+    "value": "116.8900499343872",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -3063,7 +3063,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_hock_deg",
-    "value": "115.555499458313",
+    "value": "115.55552495320639",
     "min": "108.0",
     "max": "122.0",
     "unit": "deg",
@@ -3072,7 +3072,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_humerus_seg_deg",
-    "value": "-45.60798015594482",
+    "value": "-45.60603771209717",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -3081,7 +3081,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_femur_seg_deg",
-    "value": "11.773870476086934",
+    "value": "11.773869403203328",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -3090,7 +3090,7 @@
   {
     "scene": "a-strafe",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.584009718894958",
+    "value": "19.58399580717087",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -3099,7 +3099,7 @@
   {
     "scene": "a-strafe",
     "id": "rom_all_joints",
-    "value": "49.87217712402344",
+    "value": "49.8721923828125",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -3108,7 +3108,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_paw_planted",
-    "value": "0.0020408034324645996",
+    "value": "0.0020569562911987305",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -3126,7 +3126,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_slip",
-    "value": "0.004264832008630037",
+    "value": "0.004459381103515625",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -3144,7 +3144,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_pelvis_body_offset",
-    "value": "0.1553836464881897",
+    "value": "0.1553831249475479",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -3162,7 +3162,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_root_continuity",
-    "value": "0.0020843446254730225",
+    "value": "0.0020843278616666794",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -3171,7 +3171,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_pelvis_continuity",
-    "value": "0.006078637290125144",
+    "value": "0.00607859792911114",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -3180,7 +3180,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_pose_continuity",
-    "value": "3406.15966796875",
+    "value": "3281.3740234375",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -3189,7 +3189,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_camera_eye",
-    "value": "1.434447169303894",
+    "value": "1.434446930885315",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -3216,7 +3216,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_lean",
-    "value": "37.251670837402344",
+    "value": "37.251678466796875",
     "min": "0.0",
     "max": "25.0",
     "unit": "deg",
@@ -3225,7 +3225,7 @@
   {
     "scene": "a-strafe",
     "id": "inv_bend",
-    "value": "4.216945171356201",
+    "value": "4.216947555541992",
     "min": "0.0",
     "max": "5.0",
     "unit": "deg",
@@ -3234,7 +3234,7 @@
   {
     "scene": "a-turn-walk",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220820888932",
+    "value": "0.9684206192196915",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -3252,7 +3252,7 @@
   {
     "scene": "a-turn-walk",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047228949929145",
+    "value": "1.204723831451435",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -3261,7 +3261,7 @@
   {
     "scene": "a-turn-walk",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721044118532813",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -3270,7 +3270,7 @@
   {
     "scene": "a-turn-walk",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483656509076",
+    "value": "0.31285202866409567",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -3279,7 +3279,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_withers_height",
-    "value": "0.2629457099570168",
+    "value": "0.26294569505585563",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -3288,7 +3288,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_hip_height",
-    "value": "0.23753593944840962",
+    "value": "0.23753592951430214",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -3297,7 +3297,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622748759057787",
+    "value": "0.19622744537062115",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -3306,7 +3306,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_elbow_deg",
-    "value": "127.00069872538249",
+    "value": "126.99937905205621",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -3315,7 +3315,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_carpus_deg",
-    "value": "183.00310516357422",
+    "value": "182.99796422322592",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -3324,7 +3324,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_stifle_deg",
-    "value": "115.99986097547743",
+    "value": "115.99986267089844",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -3342,7 +3342,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.999942461649574",
+    "value": "-44.99999809265137",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -3351,7 +3351,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090810987684",
+    "value": "13.000090599060059",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -3360,7 +3360,7 @@
   {
     "scene": "a-turn-walk",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.999902142418755",
+    "value": "19.99979289372762",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -3369,7 +3369,7 @@
   {
     "scene": "a-turn-walk",
     "id": "rom_all_joints",
-    "value": "40.9449462890625",
+    "value": "40.944923400878906",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -3396,7 +3396,7 @@
   {
     "scene": "a-turn-walk",
     "id": "inv_paw_planted",
-    "value": "0.002624988555908203",
+    "value": "0.002625107765197754",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -3414,7 +3414,7 @@
   {
     "scene": "a-turn-walk",
     "id": "inv_slip",
-    "value": "0.0146348737180233",
+    "value": "0.014568467624485493",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -3459,7 +3459,7 @@
   {
     "scene": "a-turn-walk",
     "id": "inv_pelvis_continuity",
-    "value": "0.0007889168336987495",
+    "value": "0.0007889196276664734",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -3468,7 +3468,7 @@
   {
     "scene": "a-turn-walk",
     "id": "inv_pose_continuity",
-    "value": "805.0340576171875",
+    "value": "806.3643188476563",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -3477,7 +3477,7 @@
   {
     "scene": "a-turn-walk",
     "id": "inv_camera_eye",
-    "value": "-0.023473503068089485",
+    "value": "-0.02347351424396038",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -3513,7 +3513,7 @@
   {
     "scene": "a-turn-trot",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220820888932",
+    "value": "0.9684206192196915",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -3531,7 +3531,7 @@
   {
     "scene": "a-turn-trot",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047228949929145",
+    "value": "1.204723831451435",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -3540,7 +3540,7 @@
   {
     "scene": "a-turn-trot",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721044118532813",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -3549,7 +3549,7 @@
   {
     "scene": "a-turn-trot",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483656509076",
+    "value": "0.31285202866409567",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -3558,7 +3558,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_withers_height",
-    "value": "0.2629457099570168",
+    "value": "0.26294569505585563",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -3567,7 +3567,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_hip_height",
-    "value": "0.23753593944840962",
+    "value": "0.23753592951430214",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -3576,7 +3576,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622748759057787",
+    "value": "0.19622744537062115",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -3585,7 +3585,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_elbow_deg",
-    "value": "127.00069872538249",
+    "value": "126.99937905205621",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -3594,7 +3594,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_carpus_deg",
-    "value": "183.00310516357422",
+    "value": "182.99796422322592",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -3603,7 +3603,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_stifle_deg",
-    "value": "115.99986097547743",
+    "value": "115.99986267089844",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -3621,7 +3621,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.999942461649574",
+    "value": "-44.99999809265137",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -3630,7 +3630,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090810987684",
+    "value": "13.000090599060059",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -3639,7 +3639,7 @@
   {
     "scene": "a-turn-trot",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.999902142418755",
+    "value": "19.99979289372762",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -3648,7 +3648,7 @@
   {
     "scene": "a-turn-trot",
     "id": "rom_all_joints",
-    "value": "44.620384216308594",
+    "value": "44.62035369873047",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -3657,7 +3657,7 @@
   {
     "scene": "a-turn-trot",
     "id": "turn_lean",
-    "value": "9.085319148754422",
+    "value": "9.085318958019558",
     "min": "0.0",
     "max": "5.0",
     "unit": "deg",
@@ -3693,7 +3693,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_slip",
-    "value": "0.009190856479108334",
+    "value": "0.00930173508822918",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -3711,7 +3711,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_pelvis_body_offset",
-    "value": "0.09637802094221115",
+    "value": "0.09637939929962158",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -3729,7 +3729,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_root_continuity",
-    "value": "9.57399606704712e-7",
+    "value": "9.462237358093262e-7",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -3738,7 +3738,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_pelvis_continuity",
-    "value": "0.0017894469201564789",
+    "value": "0.0017025470733642578",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -3747,7 +3747,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_pose_continuity",
-    "value": "2074.832275390625",
+    "value": "2074.673828125",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -3756,7 +3756,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_camera_eye",
-    "value": "-0.023473503068089485",
+    "value": "-0.02347351424396038",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -3774,7 +3774,7 @@
   {
     "scene": "a-turn-trot",
     "id": "inv_lean",
-    "value": "23.40228843688965",
+    "value": "23.402286529541016",
     "min": "0.0",
     "max": "25.0",
     "unit": "deg",
@@ -3792,7 +3792,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220820888932",
+    "value": "0.9684206192196915",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -3810,7 +3810,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047228949929145",
+    "value": "1.204723831451435",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -3819,7 +3819,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721044118532813",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -3828,7 +3828,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483656509076",
+    "value": "0.31285202866409567",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -3837,7 +3837,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_withers_height",
-    "value": "0.2629457099570168",
+    "value": "0.26294569505585563",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -3846,7 +3846,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_hip_height",
-    "value": "0.23753593944840962",
+    "value": "0.23753592951430214",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -3855,7 +3855,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622748759057787",
+    "value": "0.19622744537062115",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -3864,7 +3864,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_elbow_deg",
-    "value": "127.00069872538249",
+    "value": "126.99937905205621",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -3873,7 +3873,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_carpus_deg",
-    "value": "183.00310516357422",
+    "value": "182.99796422322592",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -3882,7 +3882,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_stifle_deg",
-    "value": "115.99986097547743",
+    "value": "115.99986267089844",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -3900,7 +3900,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.999942461649574",
+    "value": "-44.99999809265137",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -3909,7 +3909,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090810987684",
+    "value": "13.000090599060059",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -3918,7 +3918,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.999902142418755",
+    "value": "19.99979289372762",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -3927,7 +3927,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "rom_all_joints",
-    "value": "35.500701904296875",
+    "value": "35.16621398925781",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -3954,7 +3954,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_paw_planted",
-    "value": "0.00249403715133667",
+    "value": "0.0024939775466918945",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -3972,7 +3972,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_slip",
-    "value": "0.0064868931658566",
+    "value": "0.0064859394915401936",
     "min": "0.0",
     "max": "0.01",
     "unit": "m",
@@ -3990,7 +3990,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_pelvis_body_offset",
-    "value": "0.14924730360507965",
+    "value": "0.14924968779087067",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -4017,7 +4017,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_pelvis_continuity",
-    "value": "0.004940100014209747",
+    "value": "0.004939213395118713",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -4026,7 +4026,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_pose_continuity",
-    "value": "3214.83642578125",
+    "value": "3202.2470703125",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",
@@ -4035,7 +4035,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_camera_eye",
-    "value": "-0.023473503068089485",
+    "value": "-0.02347351424396038",
     "min": "-inf",
     "max": "1.5",
     "unit": "m/s",
@@ -4053,7 +4053,7 @@
   {
     "scene": "a-turn-gallop",
     "id": "inv_lean",
-    "value": "39.47175216674805",
+    "value": "39.47175598144531",
     "min": "0.0",
     "max": "25.0",
     "unit": "deg",
@@ -4071,7 +4071,7 @@
   {
     "scene": "a-camera-walls",
     "id": "bone_ratio_brachial",
-    "value": "0.9684220036619126",
+    "value": "0.9684207760735174",
     "min": "0.9",
     "max": "1.0",
     "unit": "ratio",
@@ -4089,7 +4089,7 @@
   {
     "scene": "a-camera-walls",
     "id": "bone_ratio_hind_fore",
-    "value": "1.2047229303309455",
+    "value": "1.204723690099112",
     "min": "1.3",
     "max": "1.45",
     "unit": "ratio",
@@ -4098,7 +4098,7 @@
   {
     "scene": "a-camera-walls",
     "id": "humerus_over_shoulder_hip",
-    "value": "0.29711170466951425",
+    "value": "0.29721044118532813",
     "min": "0.27",
     "max": "0.33",
     "unit": "ratio",
@@ -4107,7 +4107,7 @@
   {
     "scene": "a-camera-walls",
     "id": "femur_over_shoulder_hip",
-    "value": "0.3127483656509076",
+    "value": "0.31285202866409567",
     "min": "0.29",
     "max": "0.35",
     "unit": "ratio",
@@ -4116,7 +4116,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_withers_height",
-    "value": "0.26294569340017104",
+    "value": "0.26294567353195614",
     "min": "0.234",
     "max": "0.285",
     "unit": "m",
@@ -4125,7 +4125,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_hip_height",
-    "value": "0.23753592206372154",
+    "value": "0.23753591544098324",
     "min": "0.22",
     "max": "0.25",
     "unit": "m",
@@ -4134,7 +4134,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_shoulder_joint_height",
-    "value": "0.19622747020588982",
+    "value": "0.1962274288137754",
     "min": "0.17",
     "max": "0.2",
     "unit": "m",
@@ -4143,7 +4143,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_elbow_deg",
-    "value": "127.0010748969184",
+    "value": "127.00311258104112",
     "min": "120.0",
     "max": "135.0",
     "unit": "deg",
@@ -4152,7 +4152,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_carpus_deg",
-    "value": "183.00407918294272",
+    "value": "183.01173443264432",
     "min": "170.0",
     "max": "195.0",
     "unit": "deg",
@@ -4161,7 +4161,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_stifle_deg",
-    "value": "115.99986182318793",
+    "value": "115.99986436631944",
     "min": "108.0",
     "max": "130.0",
     "unit": "deg",
@@ -4179,7 +4179,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_humerus_seg_deg",
-    "value": "-44.99996439615885",
+    "value": "-44.99999565548367",
     "min": "-50.0",
     "max": "-35.0",
     "unit": "deg",
@@ -4188,7 +4188,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_femur_seg_deg",
-    "value": "13.000090705023872",
+    "value": "13.000090387132433",
     "min": "5.0",
     "max": "25.0",
     "unit": "deg",
@@ -4197,7 +4197,7 @@
   {
     "scene": "a-camera-walls",
     "id": "stance_scapula_tilt_deg",
-    "value": "19.999902142418755",
+    "value": "19.999792946709526",
     "min": "15.0",
     "max": "30.0",
     "unit": "deg",
@@ -4206,7 +4206,7 @@
   {
     "scene": "a-camera-walls",
     "id": "rom_all_joints",
-    "value": "44.620330810546875",
+    "value": "44.620384216308594",
     "min": "0.0",
     "max": "0.0",
     "unit": "deg",
@@ -4215,7 +4215,7 @@
   {
     "scene": "a-camera-walls",
     "id": "inv_paw_planted",
-    "value": "0.0020408034324645996",
+    "value": "0.0020569562911987305",
     "min": "-0.005",
     "max": "0.01",
     "unit": "m",
@@ -4251,7 +4251,7 @@
   {
     "scene": "a-camera-walls",
     "id": "inv_pelvis_body_offset",
-    "value": "0.04918666183948517",
+    "value": "0.0491890013217926",
     "min": "0.0",
     "max": "0.03",
     "unit": "m",
@@ -4260,7 +4260,7 @@
   {
     "scene": "a-camera-walls",
     "id": "inv_no_hover",
-    "value": "0.0020003318786621094",
+    "value": "0.0020009875297546387",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -4278,7 +4278,7 @@
   {
     "scene": "a-camera-walls",
     "id": "inv_pelvis_continuity",
-    "value": "0.0011769607663154602",
+    "value": "0.0011769495904445648",
     "min": "-inf",
     "max": "0.01",
     "unit": "m",
@@ -4287,7 +4287,7 @@
   {
     "scene": "a-camera-walls",
     "id": "inv_pose_continuity",
-    "value": "2074.834228515625",
+    "value": "2074.840576171875",
     "min": "0.0",
     "max": "1200.0",
     "unit": "deg/s",

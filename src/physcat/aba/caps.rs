@@ -238,6 +238,8 @@ pub struct HillCaps {
     /// By link: its group's place in `GROUPS`, if it has Hill units, and its leg's hinges by Hill joint
     /// (the tree's link and its slope).
     hinges: Vec<Option<(usize, Leg)>>,
+    /// By link: true for non-limb axial roll/yaw hinges (bilateral muscles: `Group::AxialRollYaw`).
+    axial_roll_yaw: Vec<bool>,
 }
 
 /// A leg's hinges by Hill joint: the tree's link turning it and its slope.
@@ -260,7 +262,7 @@ impl HillCaps {
             }
             out
         };
-        let hinges = tree
+        let hinges: Vec<_> = tree
             .links
             .iter()
             .map(|link| {
@@ -271,7 +273,21 @@ impl HillCaps {
                 Some((k, leg_of(segment.leg?)))
             })
             .collect();
-        Self { hinges }
+        let axial_roll_yaw = tree
+            .links
+            .iter()
+            .enumerate()
+            .map(|(i, link)| {
+                hinges[i].is_none()
+                    && !link.name.ends_with("_l")
+                    && !link.name.ends_with("_r")
+                    && link.axis.x.abs() < 0.5
+            })
+            .collect();
+        Self {
+            hinges,
+            axial_roll_yaw,
+        }
     }
 }
 
@@ -436,6 +452,13 @@ impl CapModel for HillCaps {
         rates: &[f64],
     ) -> [f64; 2] {
         let Some((k, leg)) = self.hinges.get(link).and_then(Option::as_ref) else {
+            let group = if group == Group::Lumbar
+                && self.axial_roll_yaw.get(link).copied().unwrap_or(false)
+            {
+                Group::AxialRollYaw
+            } else {
+                group
+            };
             return MuscleCaps.caps(link, group, theta, theta_dot, activation);
         };
         let (_, hinge, tables) = &GROUPS[*k];
@@ -758,5 +781,41 @@ mod tests {
             })
             .fold(0.0, f64::max);
         1.25 * fastest / hinge.slope.abs()
+    }
+
+    #[test]
+    fn hill_caps_axial_roll_yaw_symmetric() {
+        let tree = Tree::anatomy31();
+        let hill = HillCaps::new(&tree);
+        let mut checked = 0usize;
+        for (i, link) in tree.links.iter().enumerate().skip(1) {
+            if link.name.ends_with("_l")
+                || link.name.ends_with("_r")
+                || link.name.starts_with("tail")
+                || link.axis.x.abs() >= 0.5
+            {
+                continue;
+            }
+            for w in [-6.0, 0.0, 6.0] {
+                let a = hill.caps(i, Group::AxialRollYaw, 0.0, w, 1.0);
+                let b = hill.caps(i, Group::AxialRollYaw, 0.0, -w, 1.0);
+                assert!(
+                    (a[0] - b[1]).abs() < 1e-6 && (a[1] - b[0]).abs() < 1e-6,
+                    "{} asymmetric at w={w}: {a:?} vs {b:?}",
+                    link.name
+                );
+                let mapped = hill.caps(i, Group::Lumbar, 0.0, w, 1.0);
+                assert!(
+                    (mapped[0] - a[0]).abs() < 1e-6 && (mapped[1] - a[1]).abs() < 1e-6,
+                    "{} Group::Lumbar not mapped to AxialRollYaw: {mapped:?} vs {a:?}",
+                    link.name
+                );
+            }
+            checked += 1;
+        }
+        assert!(
+            checked >= 10,
+            "expected >=10 axial roll/yaw links, got {checked}"
+        );
     }
 }

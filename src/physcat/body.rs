@@ -628,7 +628,9 @@ fn limits_of(body: &Body, seg: usize) -> (f32, f32) {
     let reference = CatReference::get();
     let deg = |d: f32| d.to_radians();
     let rom = match hinge.group {
-        Group::Lumbar => return (-deg(LUMBAR_FLEX_DEG), deg(LUMBAR_EXTEND_DEG)),
+        Group::Lumbar | Group::AxialRollYaw => {
+            return (-deg(LUMBAR_FLEX_DEG), deg(LUMBAR_EXTEND_DEG));
+        }
         Group::ForeAbduction | Group::HindAbduction => {
             return (-deg(ADDUCTION_DEG), deg(ABDUCTION_DEG));
         }

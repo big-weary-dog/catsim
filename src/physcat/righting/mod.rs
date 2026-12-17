@@ -14,10 +14,10 @@
 //! a smoothstep. The plan's numbers come from a CMA-ES search (`tune`, an ignored test) on the drop
 //! scored by `score`.
 //!
-//! `drop` runs one release and returns its `Trace`: each half's roll from feet-down, the momentum, each
-//! hinge's torque against its cap and its rate, and the paws' forces once it lands. `report` (an ignored
-//! test) measures the rest: righting time and sequence, the lowest drop that lands righted, the landings'
-//! ground forces by height against Wang 2019, and clips (`draw`) seen from the side and from behind.
+//! `drop` runs one release in flight and returns its `Trace`: each half's roll from feet-down, the
+//! momentum, each hinge's torque against its cap and its rate. `fall` hands off from righting to
+//! `physcat::landing::Landing` at a measured time-to-contact trigger, with gates and side/end clips.
+//! `report` (an ignored test) measures righting in flight and the lowest drop that lands righted.
 #![cfg_attr(
     not(test),
     allow(
@@ -28,6 +28,8 @@
 
 #[cfg(test)]
 mod draw;
+#[cfg(test)]
+pub mod fall;
 // Written by the search, one key a line.
 #[rustfmt::skip]
 mod plan;
@@ -97,12 +99,10 @@ const REACH: f64 = 0.9;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub keys: Vec<(f64, Posture)>,
-    /// After the last key, the cat reaches for the ground over this long, s: the posture it was released
-    /// in (its standing limbs, a straight spine) moved by `reach`, its limbs flexed to give on landing.
+    /// After the last key, the cat settles into this flight posture over `reach_s`, s: the posture it was
+    /// released in moved by `reach`.
     pub reach_s: f64,
     pub reach: Posture,
-    /// How it lands when it yields (`Run::landing`).
-    pub landing: Landing,
 }
 
 /// Which channel drives a link, if any, from its name in `Tree::anatomy31`.
@@ -248,60 +248,23 @@ impl Righting {
         std::array::from_fn(|c| (self.start[c] + self.plan.reach[c]).clamp(-1.0, 1.0))
     }
 
-    /// Every hinge's drive at `t` after release; once a paw has touched the ground (at `landed`), by
-    /// `landing`.
-    pub fn drive(&self, aba: &mut Aba, t: f64, landed: Option<f64>, landing: Landing) {
-        let (p, scale, damping) = match (landed, landing) {
-            (None, _) => (self.posture(t), 1.0, None),
-            (Some(_), Landing::Held) => (self.reach(), 1.0, None),
-            (
-                Some(at),
-                Landing::Yield {
-                    stiffness,
-                    damping_s,
-                    recover_s,
-                },
-            ) => {
-                // Give in the landing posture, then stand up as the gains return.
-                let x = smoothstep((t - at - recover_s) / recover_s);
-                let (reach, stand) = (self.reach(), self.start);
-                (
-                    std::array::from_fn(|c| reach[c] + (stand[c] - reach[c]) * x),
-                    stiffness + (1.0 - stiffness) * x,
-                    Some(damping_s + (DAMPING_S - damping_s) * x),
-                )
-            }
-        };
+    /// Every hinge's drive at `t` after release.
+    pub fn drive(&self, aba: &mut Aba, t: f64) {
+        let p = self.posture(t);
         for (i, j) in self.links.iter().enumerate() {
             let Some(j) = j else { continue };
             let theta_eq = j.channel.map_or(0.0, |ch| {
                 let c = CHANNELS.iter().position(|x| *x == ch).expect("a channel");
                 to_angle(p[c], j.lo, j.hi)
             });
-            let k = j.k * scale;
             aba.drives[i] = Drive::Law {
-                k,
-                c: damping.map_or(j.c, |d| k * d),
+                k: j.k,
+                c: j.c,
                 theta_eq,
                 group: j.group,
             };
         }
     }
-}
-
-/// What the joints do once a paw touches the ground.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Landing {
-    /// Held in the landing posture with the flight's gains: the stiff landing.
-    Held,
-    /// Yielding: the landing posture at `stiffness` times the flight's stiffness, damped at `damping_s`
-    /// times the stiffness, as a pre-landing reflex sets the joints to give (`landing.joint_excursion_deg`);
-    /// from `recover_s` after touchdown, over as long again, back to standing at the flight's gains.
-    Yield {
-        stiffness: f64,
-        damping_s: f64,
-        recover_s: f64,
-    },
 }
 
 /// One drop's setting.
@@ -312,10 +275,6 @@ pub struct Run {
     pub seconds: f64,
     /// The paws on the compliant pad, or rigid.
     pub pad: bool,
-    /// The solver's flight momentum keeping (off shows the controller does not lean on it).
-    pub keep_momentum: bool,
-    /// Whether it lands yielding (the plan's `landing`), or held.
-    pub yielding: bool,
     pub step_s: f64,
     /// Which cap model the solver uses (defaults to `Caps::current()`).
     pub caps: Caps,
@@ -328,8 +287,6 @@ impl Run {
             height: None,
             seconds,
             pad: true,
-            keep_momentum: true,
-            yielding: true,
             step_s: ENGINE_STEP_S,
             caps: Caps::current(),
         }
@@ -445,11 +402,8 @@ pub struct Sample {
     /// Angular momentum about the centre of mass, N·m·s.
     pub momentum: f64,
     pub com: DVec3,
-    /// The ground's force on each paw, N.
-    pub paws: [DVec3; 4],
-    /// Each link's pose, for the clips (origin and rotation), and its hinge angle.
+    /// Each link's pose, for the clips (origin and rotation).
     pub pose: Vec<(DVec3, DQuat)>,
-    pub q: Vec<f64>,
 }
 
 /// A drop's record and its peaks.
@@ -476,11 +430,10 @@ fn unwrap(prev: f64, now: f64) -> f64 {
 }
 
 /// Releases the cat `height` above its standing height (or with no ground at all, `None`) and runs `plan`
-/// for `seconds`. `pad` puts the paws on the compliant pad; `keep_momentum` is the solver's.
+/// for `seconds`. `pad` puts the paws on the compliant pad.
 pub fn drop(plan: &Plan, run: Run) -> Trace {
     let settings = Settings {
         substeps: 1,
-        keep_momentum: run.keep_momentum,
         pad: run.pad.then(Pad::cat),
         caps: run.caps,
         ..Settings::default()
@@ -529,24 +482,13 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
                 rear_tilt: tilt(states[rear].1),
                 momentum: ang.length(),
                 com: at,
-                paws: aba.paw_forces,
                 pose: states.iter().map(|s| (s.0, s.1)).collect(),
-                q: aba.q.clone(),
             });
         }
         if s == steps {
             break;
         }
-        ctl.drive(
-            &mut aba,
-            t,
-            trace.touchdown,
-            if run.yielding {
-                plan.landing
-            } else {
-                Landing::Held
-            },
-        );
+        ctl.drive(&mut aba, t);
         let q0 = aba.q.clone();
         aba.step(step_s);
         // A state the solver could not hold (the capped drive on a light joint) ends the run, marked by a
@@ -592,17 +534,6 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
     trace
 }
 
-/// Standing: the centre of mass at least this share of its standing height [E].
-pub const STOOD_SHARE: f64 = 0.7;
-
-/// The centre of mass's standing height, m.
-pub fn standing_height() -> f64 {
-    let mut aba = release(0.0, Settings::default(), false);
-    aba.root_rot = DQuat::IDENTITY;
-    aba.root_at = aba.tree.links[0].origin;
-    com(&mut aba).y
-}
-
 /// Whether a body is righted: its back within this of the world's up [E].
 pub const RIGHTED_TILT_RAD: f64 = 30.0 * std::f64::consts::PI / 180.0;
 
@@ -623,26 +554,6 @@ impl Trace {
         at
     }
 
-    /// The paws' peak vertical force over the drop, % of the body weight `weight`: (fore, hind) peaks of
-    /// the samples and of their 10 ms means (a force plate's view [E: plates filtered near 100 Hz]).
-    pub fn paw_peaks(&self, weight: f64) -> ((f64, f64), (f64, f64)) {
-        let f: Vec<[f64; 4]> = self
-            .samples
-            .iter()
-            .map(|s| s.paws.map(|p| p.y / weight * 100.0))
-            .collect();
-        let raw = f.iter().fold((0.0f64, 0.0f64), |(a, b), x| {
-            (a.max(x[0]).max(x[1]), b.max(x[2]).max(x[3]))
-        });
-        let window = (0.010 / SAMPLE_S).round() as usize;
-        let mut mean = (0.0f64, 0.0f64);
-        for w in f.windows(window) {
-            let m = |leg: usize| w.iter().map(|x| x[leg]).sum::<f64>() / window as f64;
-            mean = (mean.0.max(m(0)).max(m(1)), mean.1.max(m(2)).max(m(3)));
-        }
-        (raw, mean)
-    }
-
     /// Whether it landed on its paws with both halves' backs within `RIGHTED_TILT_RAD` of up at the first
     /// ground contact.
     pub fn righted_at_contact(&self) -> bool {
@@ -653,15 +564,6 @@ impl Trace {
             .touchdown
             .and_then(|td| self.samples.iter().find(|s| s.t >= td));
         at.is_some_and(|s| s.front_tilt <= RIGHTED_TILT_RAD && s.rear_tilt <= RIGHTED_TILT_RAD)
-    }
-
-    /// Whether it ends standing: both halves' backs within `RIGHTED_TILT_RAD` of up and its centre of mass
-    /// at least `STOOD_SHARE` of its standing height up.
-    pub fn standing_at_end(&self, stand: f64) -> bool {
-        let last = self.samples.last().expect("a sample");
-        last.front_tilt < RIGHTED_TILT_RAD
-            && last.rear_tilt < RIGHTED_TILT_RAD
-            && last.com.y > STOOD_SHARE * stand
     }
 
     /// When a half's roll first came within `RIGHTED_TILT_RAD` of feet-down.
@@ -685,7 +587,6 @@ impl Plan {
             keys: plan::TUNED.to_vec(),
             reach_s: plan::REACH_S,
             reach: plan::REACH,
-            landing: plan::LANDING,
         }
     }
 
@@ -694,7 +595,7 @@ impl Plan {
         let mut s = String::from(
             "//! The righting plan `tune` found (written by it): per key, its time after release, s, and its\n\
              //! posture's channels in `CHANNELS`' order.\n\n\
-             use super::{Landing, Posture};\n\n\
+             use super::Posture;\n\n\
              pub const TUNED: &[(f64, Posture)] = &[\n",
         );
         for (t, p) in &self.keys {
@@ -703,10 +604,9 @@ impl Plan {
         }
         let r: Vec<String> = self.reach.iter().map(|x| format!("{x:.4}")).collect();
         s + &format!(
-            "];\n\npub const REACH_S: f64 = {:.4};\n\npub const REACH: Posture = [{}];\n\npub const LANDING: Landing = Landing::{:?};\n",
+            "];\n\npub const REACH_S: f64 = {:.4};\n\npub const REACH: Posture = [{}];\n",
             self.reach_s,
             r.join(", "),
-            self.landing
         )
     }
 }
