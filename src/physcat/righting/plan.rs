@@ -1,7 +1,7 @@
 //! The righting plan `tune` found (written by it): per key, its time after release, s, and its
 //! posture's channels in `CHANNELS`' order.
 
-use super::{Landing, Posture};
+use super::Posture;
 
 pub const TUNED: &[(f64, Posture)] = &[
     (0.0150, [0.3508, -1.0000, 1.0000, -0.2737, -1.0000, 1.0000, 0.8195, 0.8994, 0.6785, -1.0000, -1.0000, -1.0000, 0.4438]),
@@ -15,5 +15,3 @@ pub const TUNED: &[(f64, Posture)] = &[
 pub const REACH_S: f64 = 0.0150;
 
 pub const REACH: Posture = [0.0000, -0.1743, 0.0000, 0.0000, -0.3398, -0.3322, 1.0000, 0.3148, 0.0000, -0.2683, -1.0000, 0.4246, 0.0000];
-
-pub const LANDING: Landing = Landing::Yield { stiffness: 1.0, damping_s: 0.1, recover_s: 0.3 };

@@ -185,9 +185,9 @@ pub struct RollPlan {
 impl Default for RollPlan {
     fn default() -> Self {
         Self {
-            t1: 0.48,
-            t2: 1.08,
-            t3: 1.73,
+            t1: 0.250,
+            t2: 0.550,
+            t3: 1.125,
             k1: RollKey {
                 spine_roll: -1.0,
                 spine_pitch: 1.0,
@@ -206,38 +206,38 @@ impl Default for RollPlan {
                 opp_hind_kn: 1.0,
             },
             k2: RollKey {
-                spine_roll: 1.0,
-                spine_pitch: 1.0,
+                spine_roll: -1.0,
+                spine_pitch: 0.713,
                 spine_yaw: -1.0,
-                tgt_fore_abd: -1.0,
+                tgt_fore_abd: 0.054,
                 tgt_fore_sh: 1.0,
                 tgt_fore_el: 1.0,
-                tgt_hind_abd: -1.0,
+                tgt_hind_abd: 0.052,
                 tgt_hind_hip: -1.0,
-                tgt_hind_kn: 1.0,
-                opp_fore_abd: 1.0,
+                tgt_hind_kn: 0.783,
+                opp_fore_abd: -0.354,
                 opp_fore_sh: 1.0,
-                opp_fore_el: -1.0,
-                opp_hind_abd: 1.0,
-                opp_hind_hip: -0.239,
-                opp_hind_kn: 1.0,
+                opp_fore_el: -0.667,
+                opp_hind_abd: 0.789,
+                opp_hind_hip: 0.290,
+                opp_hind_kn: 0.993,
             },
             k3: RollKey {
-                spine_roll: 0.150,
-                spine_pitch: -0.136,
-                spine_yaw: -0.882,
-                tgt_fore_abd: 1.0,
-                tgt_fore_sh: -1.0,
-                tgt_fore_el: 0.865,
+                spine_roll: 0.269,
+                spine_pitch: -0.535,
+                spine_yaw: -1.0,
+                tgt_fore_abd: 0.148,
+                tgt_fore_sh: 0.062,
+                tgt_fore_el: 0.220,
                 tgt_hind_abd: 1.0,
-                tgt_hind_hip: -0.766,
-                tgt_hind_kn: -0.850,
-                opp_fore_abd: -0.650,
-                opp_fore_sh: 0.262,
-                opp_fore_el: 1.0,
-                opp_hind_abd: 1.0,
+                tgt_hind_hip: -0.856,
+                tgt_hind_kn: 0.637,
+                opp_fore_abd: 0.276,
+                opp_fore_sh: -0.358,
+                opp_fore_el: 0.326,
+                opp_hind_abd: -0.116,
                 opp_hind_hip: 1.0,
-                opp_hind_kn: -1.0,
+                opp_hind_kn: -0.963,
             },
         }
     }
@@ -285,12 +285,12 @@ impl Default for Tuning {
         Self {
             roll: RollPlan::default(),
             gather: Pose {
-                scapula: 1.400,
-                shoulder: 1.173,
-                elbow: 2.000,
-                hip: 0.541,
-                knee: -0.095,
-                ankle: 0.812,
+                scapula: 1.442,
+                shoulder: 1.067,
+                elbow: 0.854,
+                hip: 0.303,
+                knee: 0.509,
+                ankle: 0.719,
             },
             roll_tuck: Pose {
                 scapula: -0.20,
@@ -313,13 +313,13 @@ impl Default for Tuning {
             roll_share: 1.0,
             gather_share: 1.0,
             spine_share: 0.95,
-            gather_min_s: 0.350,
+            gather_min_s: 0.386,
             gather_max_s: 0.55,
-            fore_lead_s: 0.090,
-            rise_s: 0.222,
-            rise_hz: 3.772,
-            horiz_damp: 4.62,
-            horiz_center: 13.63,
+            fore_lead_s: 0.030,
+            rise_s: 0.420,
+            rise_hz: 3.742,
+            horiz_damp: 4.47,
+            horiz_center: 12.82,
             settle_s: 0.08,
         }
     }
@@ -359,6 +359,16 @@ fn axial_of(name: &str) -> Option<Axial> {
     }
 }
 
+fn axial_group(ax: Axial) -> Group {
+    match ax {
+        Axial::SpinePitch | Axial::NeckHeadPitch => Group::Lumbar,
+        Axial::SpineRoll | Axial::SpineYaw | Axial::NeckHeadRoll | Axial::NeckHeadYaw => {
+            Group::AxialRollYaw
+        }
+        Axial::Tail => Group::AxialRollYaw,
+    }
+}
+
 fn mean_strength(group: Group) -> f64 {
     let s = muscle::strength(group);
     f64::from(0.5 * (s.plus.tau_max + s.minus.tau_max))
@@ -393,7 +403,7 @@ fn role_of(group: Group) -> Role {
         Group::Hip => Role::Hip,
         Group::Knee => Role::Knee,
         Group::Ankle => Role::Ankle,
-        Group::Lumbar => unreachable!("not a limb hinge"),
+        Group::Lumbar | Group::AxialRollYaw => unreachable!("not a limb hinge"),
     }
 }
 
@@ -725,10 +735,10 @@ impl Getup {
         let thorax_roll = body_roll(states[self.thorax].1);
         let pelvis_up = (states[self.pelvis].1 * DVec3::Y).y;
         let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
-        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 20°)
+        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 22°)
         // so Gather never interrupts the roll mid-way while the pelvis is still at 35°.
-        let sternal = thorax_roll.abs() < 20.0_f64.to_radians()
-            && pelvis_roll.abs() < 20.0_f64.to_radians()
+        let sternal = thorax_roll.abs() < 22.0_f64.to_radians()
+            && pelvis_roll.abs() < 22.0_f64.to_radians()
             && thorax_up > 0.50
             && pelvis_up > 0.50;
 
@@ -749,7 +759,9 @@ impl Getup {
                         dir: choose_roll_dir(pelvis_roll),
                         untwist: false,
                     });
-                } else if self.phase_t > 1.25 && pelvis_roll.abs() > 135.0_f64.to_radians() {
+                } else if self.phase_t > self.tuning.roll.t3 + 0.15
+                    && pelvis_roll.abs() > 135.0_f64.to_radians()
+                {
                     // Break supine deadlock if still upside-down after a full roll cycle [E].
                     self.set_phase(Phase::RollToSternal {
                         dir: -dir,
@@ -1024,7 +1036,7 @@ impl Getup {
                 k,
                 c: k * damp_s,
                 theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
-                group: Some(Group::Lumbar),
+                group: Some(axial_group(ax)),
             };
         }
 
@@ -1187,7 +1199,7 @@ impl Getup {
                 k,
                 c: k * damp_s,
                 theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
-                group: Some(Group::Lumbar),
+                group: Some(axial_group(ax)),
             };
         }
 
@@ -1336,7 +1348,7 @@ impl Getup {
                 k,
                 c: k * tune.hold_damping_s,
                 theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
-                group: Some(Group::Lumbar),
+                group: Some(axial_group(ax)),
             };
         }
 
@@ -1471,7 +1483,11 @@ impl Getup {
             if aba.tree.is_sling(i) || self.groups[i].is_some() {
                 continue;
             }
-            if self.axial[i] == Some(Axial::Tail) {
+            let ax = match self.axial[i] {
+                Some(a) => a,
+                None => continue,
+            };
+            if ax == Axial::Tail {
                 aba.drives[i] = Drive::Law {
                     k: 1.5,
                     c: 0.25,
@@ -1485,7 +1501,7 @@ impl Getup {
                 k,
                 c: k * tune.hold_damping_s,
                 theta_eq: self.stand[i],
-                group: Some(Group::Lumbar),
+                group: Some(axial_group(ax)),
             };
         }
         // Hold standing posture with gentle vertical + horizontal support damping so the cat stays still.
