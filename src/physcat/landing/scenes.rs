@@ -16,10 +16,10 @@ use super::{Landing, Tuning, centre_of_mass, ground_under, sternum};
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::physcat::PHYSICS_HZ;
 use crate::physcat::aba::harness;
-use crate::physcat::plant;
 use crate::physcat::aba::model::Tree;
 use crate::physcat::aba::solver::{Aba, Pad, Settings};
 use crate::physcat::aba::world::Obstacle;
+use crate::physcat::plant;
 use crate::reference::CatReference;
 use crate::telemetry::record::{LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry};
 
@@ -161,15 +161,7 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
         Surface::Flat => 0.0,
         Surface::Ledge => fore_touchdown_z(height, tuning) - LEDGE_EDGE_M,
     };
-    let mut aba = release(
-        height,
-        surface,
-        edge_z,
-        Settings {
-            substeps: 1,
-            ..s
-        },
-    );
+    let mut aba = release(height, surface, edge_z, Settings { substeps: 1, ..s });
     let mut stand = standing(s);
     let mut control = Landing::new(&aba, &mut stand, tuning);
     let weight = control.weight();
@@ -178,7 +170,13 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
     let sternum = sternum(&aba);
     let elbows: Vec<usize> = ["forearm_l", "forearm_r"]
         .iter()
-        .map(|n| aba.tree.links.iter().position(|l| l.name == *n).expect("elbow"))
+        .map(|n| {
+            aba.tree
+                .links
+                .iter()
+                .position(|l| l.name == *n)
+                .expect("elbow")
+        })
         .collect();
     let standing_com = {
         let states = stand.states();
@@ -202,7 +200,6 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
     let mut last: LastPaws = None;
     let mut step = 0usize;
     let first = |c: &Landing| c.touchdown.iter().flatten().copied().reduce(f64::min);
-    let trace = std::env::var_os("TRACE").is_some();
     loop {
         let t = step as f64 * dt;
         if first(&control).is_some_and(|t0| t > t0 + AFTER_S) || t > 3.0 {
@@ -243,7 +240,10 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
             (states[i].1 * DVec3::Y).y
         };
         let upright = f64::from(UPRIGHT_DEG).to_radians().cos();
-        let standing = aba.paw_forces.iter().all(|f| f.y > super::TOUCH_BW * weight)
+        let standing = aba
+            .paw_forces
+            .iter()
+            .all(|f| f.y > super::TOUCH_BW * weight)
             && up("pelvis") > upright
             && up("thorax_2") > upright
             && v.length() < STILL_MPS
@@ -253,20 +253,6 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
             stood_since = None;
         } else if stood_since.is_none() {
             stood_since = Some(t);
-        }
-        if trace && first(&control).is_some_and(|t0| t < t0 + 0.4) && step % 2 == 0 {
-            let f = aba.paw_forces.map(|f| f.y / weight);
-            println!(
-                "{t:.3} {:?} F {:.2} {:.2} {:.2} {:.2} com y {:.3} vy {:.2} sternum {:.3} q {}",
-                control.phase[0],
-                f[0], f[1], f[2], f[3],
-                c.y - surface.top(),
-                v.y,
-                sternum.iter().map(|m| m.at(&aba, &states).0.y).fold(f64::INFINITY, f64::min) - surface.top(),
-                control.legs[0].hinges.iter().chain(&control.legs[2].hinges)
-                    .map(|(i, _, _)| format!("{:.2}{}", aba.q[*i], if aba.capped[*i] { "C" } else { "" }))
-                    .collect::<Vec<_>>().join(" "),
-            );
         }
         let (bones, root) = harness::tree_bones(&mut aba);
         let mut record = Record::from_bones(
@@ -301,7 +287,10 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
         .iter()
         .copied()
         .take_while(|(t, _)| control.recover_from.as_ref().is_none_or(|r| *t <= r.0))
-        .fold((0.0, f64::NEG_INFINITY), |a, b| if b.1 > a.1 { b } else { a });
+        .fold(
+            (0.0, f64::NEG_INFINITY),
+            |a, b| if b.1 > a.1 { b } else { a },
+        );
     let at_touch = elbow_track.first().map_or(0.0, |e| e.1);
     Drop {
         height,
@@ -350,7 +339,9 @@ pub fn extrapolated_band(height: f64, fore: bool) -> (f64, f64) {
         })
         .collect();
     let n = points.len() as f64;
-    let (sx, sy) = points.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let (mx, my) = (sx / n, sy / n);
     let slope = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>()
         / points.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
@@ -373,12 +364,11 @@ pub fn failures(d: &Drop) -> Vec<String> {
     let mut out = Vec::new();
     let cm = (d.height * 100.0).round() as u32;
     if WANG_M.iter().any(|h| (h - d.height).abs() < 1e-9) {
-        for leg in 0..4 {
+        for (leg, &peak) in d.plate.iter().enumerate() {
             let (lo, hi) = wang_band(cm, leg < 2);
-            if !(lo..=hi).contains(&d.plate[leg]) {
+            if !(lo..=hi).contains(&peak) {
                 out.push(format!(
-                    "leg {leg} peak {:.2} BW outside {lo:.2}–{hi:.2}",
-                    d.plate[leg]
+                    "leg {leg} peak {peak:.2} BW outside {lo:.2}–{hi:.2}"
                 ));
             }
         }
@@ -424,7 +414,11 @@ pub fn row(d: &Drop) -> String {
             format!("[E] {:.2}–{:.2}", b.0, b.1)
         }
     };
-    let pre = |leg: usize| d.touchdown[leg].zip(d.preactivated[leg]).map(|(t, p)| t - p);
+    let pre = |leg: usize| {
+        d.touchdown[leg]
+            .zip(d.preactivated[leg])
+            .map(|(t, p)| t - p)
+    };
     let f = failures(d);
     format!(
         "| {} | {cm} | {:.2} / {:.2} | {:.2} / {:.2} | {} / {} | {:.1} / {:.1} / {:.1} / {:.1} | {} | {} / {} | {} | {:.0} | {:.1} ({}) | {:.0} | {} | {} |\n",
@@ -459,7 +453,7 @@ pub fn row(d: &Drop) -> String {
     )
 }
 
-pub const HEADER: &str = "| surface | drop (cm) | peak fore / hind, plate (BW) | peak fore / hind, substep (BW) | band fore / hind (BW) | plate LF / RF / LH / RH (×0.01 BW ÷ 100) | hind after fore (ms) | preactivation lead fore / hind (ms) | fore buffer (ms) | elbow flexion (°) | worst overrun (°, hinge) | sternum clearance (mm) | stood after (s) | gates |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+pub const HEADER: &str = "| surface | drop (cm) | peak fore / hind, plate (BW) | peak fore / hind, substep (BW) | band fore / hind (BW) | plate LF / RF / LH / RH (BW) | hind after fore (ms) | preactivation lead fore / hind (ms) | fore buffer (ms) | elbow flexion (°) | worst overrun (°, hinge) | sternum clearance (mm) | stood after (s) | gates |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 fn out_dir() -> Option<PathBuf> {
     std::env::var_os("PHYSCAT_LANDING_OUT").map(PathBuf::from)
@@ -476,7 +470,12 @@ fn landing_report() {
         text += &row(&d);
         println!("{}", row(&d));
         let Some(dir) = out_dir() else { continue };
-        let t0 = d.touchdown.iter().flatten().copied().fold(f64::INFINITY, f64::min) as f32;
+        let t0 = d
+            .touchdown
+            .iter()
+            .flatten()
+            .copied()
+            .fold(f64::INFINITY, f64::min) as f32;
         let cut = Telemetry {
             records: d
                 .telemetry
@@ -513,64 +512,4 @@ fn landing_gates() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-#[test]
-#[ignore = "scratch"]
-fn probe() {
-    let hs: Vec<f64> = std::env::var("H").unwrap_or("0.5".into()).split(',').map(|s| s.parse().unwrap()).collect();
-    let ledge = std::env::var("LEDGE").is_ok();
-    print!("{HEADER}");
-    for h in hs {
-        let d = drop(h, if ledge { Surface::Ledge } else { Surface::Flat }, tuning());
-        print!("{}", row(&d));
-        println!("td {:?} pre {:?}", d.touchdown, d.preactivated);
-    }
-}
-
-/// Scratch: the default tuning with `T=field=value,...` overrides.
-fn tuning() -> Tuning {
-    let mut t = Tuning::default();
-    for kv in std::env::var("T").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
-        let (k, v) = kv.split_once('=').unwrap();
-        let v: f64 = v.parse().unwrap();
-        match k {
-            "rs" => t.reach.scapula = v, "rsh" => t.reach.shoulder = v, "re" => t.reach.elbow = v,
-            "rh" => t.reach.hip = v, "rk" => t.reach.knee = v, "ra" => t.reach.ankle = v,
-            "cs" => t.crouch.scapula = v, "csh" => t.crouch.shoulder = v, "ce" => t.crouch.elbow = v,
-            "ch" => t.crouch.hip = v, "ck" => t.crouch.knee = v, "ca" => t.crouch.ankle = v,
-            "reach" => t.reach_share = v, "pre" => t.preactive_share = v,
-            "ab" => t.absorb = v, "abd" => t.absorb_damping_s = v,
-            "sl" => t.sternum_low_m = v, "pl" => t.pelvis_low_m = v,
-            "rec" => t.recover_s = v, "hz" => t.recover_hz = v,
-            _ => panic!("{k}"),
-        }
-    }
-    t
-}
-
-#[test]
-#[ignore = "scratch"]
-fn hill_vs_cap() {
-    use crate::physcat::hill;
-    use crate::physcat::muscle::{self, Group};
-    let m = hill::model();
-    for (j, group, rest, sign) in [(4usize, Group::Elbow, 127.0f64, 1.0f64), (1, Group::Knee, 115.0, -1.0), (2, Group::Ankle, 114.0, 1.0), (0, Group::Hip, 100.0, 1.0), (3, Group::Shoulder, 105.0, -1.0)] {
-        for incl in [rest + 10.0, rest, rest - 20.0, rest - 40.0, rest - 60.0, rest - 80.0] {
-            let mut q = [100f64.to_radians(), 115f64.to_radians(), 114f64.to_radians(), 105f64.to_radians(), 127f64.to_radians()];
-            q[j] = incl.to_radians();
-            let act: [f64; hill::MUSCLES] = std::array::from_fn(|k| if m.muscles[k].arm(hill::geometry::Joint::ALL[j], &q) > 0.0 { 1.0 } else { 0.01 });
-            let iso = hill::joint_torques(&q, &[0.0; 5], &act)[j];
-            let mut qd = [0.0; 5];
-            qd[j] = -3.0;
-            let ecc = hill::joint_torques(&q, &qd, &act)[j];
-            // The hinge: + flexion for the elbow (closes); theta from rest.
-            let theta = (sign * (rest - incl).to_radians()) as f32;
-            // Extensor pulling against flexion: tau sign opposite to the flexing direction.
-            let tau = -sign as f32;
-            let cap_iso = muscle::cap(group, tau, theta, 0.0);
-            let cap_ecc = muscle::cap(group, tau, theta, sign as f32 * 3.0);
-            println!("{group:?} incl {incl:.0} hill iso {iso:.2} ecc {ecc:.2} | cap iso {cap_iso:.2} ecc {cap_ecc:.2}");
-        }
-    }
 }

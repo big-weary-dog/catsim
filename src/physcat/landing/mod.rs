@@ -27,7 +27,10 @@
 //! their gates and the report.
 #![cfg_attr(
     not(test),
-    allow(dead_code, reason = "the game will step it once the engine is its plant")
+    allow(
+        dead_code,
+        reason = "the game will step it once the engine is its plant"
+    )
 )]
 
 use bevy::math::{DQuat, DVec3};
@@ -200,13 +203,16 @@ impl Mark {
     }
 }
 
-/// The highest top of `obstacles` under `at`, or −∞.
+/// The highest top of `obstacles` under `at`, or up to `PROBE_REACH_M` above it (a point sunk into a surface); or −∞.
 pub fn ground_under(obstacles: &[Obstacle], at: DVec3) -> f64 {
     obstacles
         .iter()
-        .filter_map(|o| o.top_below(at, 0.0))
+        .filter_map(|o| o.top_below(at, PROBE_REACH_M))
         .fold(f64::NEG_INFINITY, f64::max)
 }
+
+/// How far above a point the ground probe starts, m: a point sunk into a surface still finds its top.
+const PROBE_REACH_M: f64 = 0.2;
 
 /// The sternum's points, by link: the chest's skin at chest depth below the withers
 /// (`body_shape.measures.chest_depth_over_withers_height` × `body.withers_height_m`, [E]), from the
@@ -308,12 +314,7 @@ fn legs_of(aba: &Aba) -> ([Leg; 4], Vec<Option<Group>>) {
             .links
             .iter()
             .enumerate()
-            .find_map(|(i, l)| {
-                l.shapes
-                    .iter()
-                    .find(|s| s.paw == Some(leg))
-                    .map(|s| (i, s))
-            })
+            .find_map(|(i, l)| l.shapes.iter().find(|s| s.paw == Some(leg)).map(|s| (i, s)))
             .expect("a paw");
         let radius = f64::from(
             shape
@@ -444,7 +445,9 @@ impl Landing {
             (p.y - ground_under(&aba.obstacles, p), v.y)
         });
         let (_, _, com_v) = centre_of_mass(aba, &states);
-        if self.recover_from.is_none() && self.touchdown.iter().all(Option::is_some) && com_v.y > -0.05
+        if self.recover_from.is_none()
+            && self.touchdown.iter().all(Option::is_some)
+            && com_v.y > -0.05
         {
             self.recover_from = Some((self.t, [girdle[0].0, girdle[1].0]));
             self.phase = [Phase::Recover; 4];
@@ -457,7 +460,11 @@ impl Landing {
                 None => {
                     // Constant deceleration to a stop at the low mark: a = v²/(2·Δy).
                     let left = (y - gd.low_m).max(1e-3);
-                    let a = if vy < 0.0 { vy * vy / (2.0 * left) } else { 0.0 };
+                    let a = if vy < 0.0 {
+                        vy * vy / (2.0 * left)
+                    } else {
+                        0.0
+                    };
                     gd.mass * (g + a)
                 }
                 Some((t0, from)) => {
