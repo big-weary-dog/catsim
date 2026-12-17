@@ -799,11 +799,12 @@ fn torso() -> Tube {
             sec(at(4, 0.015, v(0.0, -0.046, 0.0)), 0.064, 0.066, 0.072, g),
             // Deepest chest / brisket with ~10 mm coat depth.
             sec(at(6, 0.10, v(0.0, -0.039, 0.0)), 0.065, 0.077, 0.075, g),
-            // Front ribcage / shoulders (broad chest tapering smoothly into the sternum ruff).
-            sec(at(8, 0.78, v(0.0, -0.0386, 0.0)), 0.060, 0.070, 0.067, g),
-            // Base of neck / chest ruff: broad rounded shoulder-chest flare that slopes smoothly
-            // from sternum toward the chin instead of forming a straight stalk.
-            sec(at(9, 0.061, v(0.0, 0.0, -0.015)), 0.060, 0.044, 0.060, g),
+            // Front ribcage / shoulders (broad chest tapering smoothly into the sternum ruff;
+            // seated ahead of the lowered C7/T1 thoracic inlet).
+            sec(at(8, 0.55, v(0.0, -0.032, 0.0)), 0.060, 0.070, 0.067, g),
+            // Base of neck / chest ruff: re-seated along the lowered cervical skeleton so the
+            // ventral throat doesn't pinch in prowl while sloping smoothly from sternum to chin.
+            sec(at(9, 0.22, v(0.0, 0.0, -0.006)), 0.060, 0.044, 0.060, g),
             // Mid neck: tapered organically from the broad chest ruff toward the jowls/nape.
             sec(at(10, 0.076, v(0.0, 0.0, -0.022)), 0.050, 0.047, 0.048, g),
             // Upper neck tucked smoothly into the occiput and lower jaw/cheek ruff.
