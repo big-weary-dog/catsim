@@ -160,6 +160,7 @@ pub const HOLD_DAMPING_S: f64 = 0.03;
 /// cat's rear half (`physcat::standing`), the limb hinges at `BODY`'s standing angles (by name) and the rest at rest, and every hinge
 /// held there by the stance law, as the scale bench holds it: k = `HOLD_STIFFNESS` × the hinge group's
 /// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `HOLD_DAMPING_S`.
+/// A slung scapula's sling joints are left undriven, held by its passive sling (`Tree::sling`).
 pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: Vec3) -> Aba {
     let (at, rot) = crate::physcat::standing(0.0, crate::physcat::DROP_M, 0.0, offset).pose[REAR];
     let standing = BODY.standing_angles();
@@ -179,9 +180,15 @@ pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: 
                 .map(|h| h.group)
         })
         .collect();
+    let springs = tree.sling(settings.gravity);
     let mut aba = Aba::new(tree, settings, d3(at), rot.as_dquat().normalize(), &angles);
     aba.obstacles = obstacles;
+    // A slung scapula hangs in its passive sling, its sling joints undriven.
+    aba.springs = springs;
     for i in 1..n {
+        if aba.tree.is_sling(i) {
+            continue;
+        }
         let strength = groups[i].map_or(2.3, |g| {
             let s = muscle::strength(g);
             0.5 * (s.plus.tau_max + s.minus.tau_max)

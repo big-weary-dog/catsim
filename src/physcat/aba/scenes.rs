@@ -46,6 +46,8 @@ struct Stood {
     pad: f64,
     /// The paws' share of the ground's push on the cat over the last second (1 when only paws touch).
     on_paws: f64,
+    /// The farthest a slung scapula's slide sits from its zero at the end, m (0 with no sling).
+    sling: f64,
 }
 
 fn stand(tree: Tree, settings: Settings, seconds: f64) -> Stood {
@@ -73,7 +75,12 @@ fn stand(tree: Tree, settings: Settings, seconds: f64) -> Stood {
         .zip(&at1)
         .map(|(a, b)| (*a - *b).with_y(0.0).length())
         .fold(0.0, f64::max);
+    let sling = (1..aba.n())
+        .filter(|&i| aba.tree.is_sling(i) && aba.tree.links[i].slide)
+        .map(|i| aba.q[i].abs())
+        .fold(0.0, f64::max);
     Stood {
+        sling,
         up: (aba.root_rot * DVec3::Y).y,
         sag: y_settled - y1,
         slip,
@@ -126,6 +133,31 @@ fn the_31_body_cat_stands() {
         (padded.on_paws - 1.0).abs() < 0.02,
         "paws carry {}",
         padded.on_paws
+    );
+}
+
+/// The slung 31-body cat stands as the hinged one, its scapulae hung in their passive sling (pretensioned
+/// for the standing load): upright, still, paws fixed, on its paws alone, each slide within 5 mm of its
+/// zero.
+#[test]
+fn the_slung_cat_stands_in_its_sling() {
+    let stood = stand(Tree::anatomy31_slung(), Settings::default(), 4.0);
+    assert!(stood.up > 0.98, "tipped: up {}", stood.up);
+    assert!(
+        stood.sag.abs() < 0.002,
+        "pelvis moved {} m after 1 s",
+        stood.sag
+    );
+    assert!(stood.slip < 0.001, "paws slipped {} m", stood.slip);
+    assert!(
+        (stood.on_paws - 1.0).abs() < 0.02,
+        "paws carry {}",
+        stood.on_paws
+    );
+    assert!(
+        stood.sling < 0.005,
+        "a slide sits {} m off its zero",
+        stood.sling
     );
 }
 
@@ -259,6 +291,7 @@ fn a_ball_bounces_by_its_restitution() {
         axis: DVec3::X,
         lo: 0.0,
         hi: 0.0,
+        slide: false,
         shapes: vec![Shape {
             collider: Collider::sphere(0.1),
             offset: DVec3::ZERO,
