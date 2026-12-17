@@ -2,7 +2,7 @@
 //! not against a measurement; their reference checks are NOT_SCORED.
 
 use super::geometry::Joint;
-use super::mtu::MtuState;
+use super::mtu::{FORCE_THETA, MtuState, ROW_TOL};
 use super::params::Muscle;
 use super::{MUSCLES, joint_torques, model};
 use crate::reference::CatReference;
@@ -357,4 +357,414 @@ fn equilibrium_is_continuous_in_speed() {
             last = now;
         }
     }
+}
+
+/// The solver's substep, s (240 Hz × 2).
+const SUBSTEP: f64 = 1.0 / 480.0;
+
+/// A Josephson (1985) work loop: MTU length l_mid + amp·sin(2πft), full excitation from
+/// just before shortening (phase 0.1) to its middle (0.5), as Josephson stimulates, and `A_MIN` otherwise; the net work the unit does on its ends over the
+/// third cycle, J (> 0 when it does work). `step` advances one state over one `dt` to the next length.
+fn work_loop(
+    mu: &Muscle,
+    freq: f64,
+    dt: f64,
+    step: &mut dyn FnMut(&mut MtuState, f64, f64, f64, f64),
+) -> f64 {
+    let m = model();
+    let l_mid = mu.length(&stance());
+    let amp = 0.05 * mu.l0;
+    let len = |t: f64| l_mid + amp * (std::f64::consts::TAU * freq * t).sin();
+    let mut s = MtuState::settled(m, mu, len(0.0), super::mtu::A_MIN);
+    let n = (1.0 / freq / dt).round() as usize;
+    let mut work = 0.0;
+    let mut f_prev = s.force(m, mu, len(0.0));
+    for k in 0..3 * n {
+        let t = k as f64 * dt;
+        let phase = (freq * t).fract();
+        let u = if (0.1..0.5).contains(&phase) {
+            1.0
+        } else {
+            super::mtu::A_MIN
+        };
+        step(&mut s, len(t), len(t + dt), u, dt);
+        let f = s.force(m, mu, len(t + dt));
+        if k >= 2 * n {
+            work -= 0.5 * (f + f_prev) * (len(t + dt) - len(t));
+        }
+        f_prev = f;
+    }
+    work
+}
+
+/// M6.0's work-loop gate (design §9, verification): a unit's net work per cycle by the backward-Euler step
+/// at the solver's substep is within 1% of the RK4 integrator's at 0.1 ms at 1 Hz, and 5% at 3 Hz (a trot;
+/// the step's error is first order in h) [E: coordinator, M6.0].
+#[test]
+fn implicit_step_does_the_integrators_work_loop() {
+    let m = model();
+    for id in ["SOL", "MG", "VL", "BFA", "SHP", "ELE"] {
+        let mu = muscle(id).1;
+        for (freq, tol) in [(1.0, 0.01), (3.0, 0.05)] {
+            let fine = work_loop(mu, freq, 1e-4, &mut |s, a, b, u, dt| {
+                s.step(m, mu, a, b, u, dt)
+            });
+            let coarse = work_loop(mu, freq, SUBSTEP, &mut |s, _, b, u, dt| {
+                let st = s.implicit(m, mu, b, u, dt);
+                s.commit(m, mu, &st, b, dt);
+            });
+            assert!(
+                fine > 0.0,
+                "{id} {freq} Hz: the loop does no work ({fine:.2e} J)"
+            );
+            assert!(
+                (coarse - fine).abs() <= tol * fine,
+                "{id} {freq} Hz: {coarse:.4e} J against the integrator's {fine:.4e} J"
+            );
+        }
+    }
+}
+
+/// A mass hung on one unit under a constant pull (gravity), stepped as the solver steps a muscle row: the
+/// unit's fibre by `MtuState::implicit` at the trial length, the row's force law (`Implicit::row_law`,
+/// weighted `theta` on the step's end) implicit in the end speed, pulling only, then the state committed
+/// at the reached length.
+#[derive(Clone)]
+struct Rig<'a> {
+    mu: &'a Muscle,
+    s: MtuState,
+    u: f64,
+    mass: f64,
+    g: f64,
+    h: f64,
+    theta: f64,
+    /// MTU length, m, and its lengthening speed, m/s.
+    l: f64,
+    v: f64,
+    /// The worst row–state force mismatch after re-linearising, N, and the most re-linearisations a step
+    /// took.
+    worst: f64,
+    passes: usize,
+}
+
+impl<'a> Rig<'a> {
+    /// Hung at balance at excitation `u`: the length where the settled unit holds `mass` under `g`.
+    fn hung(mu: &'a Muscle, u: f64, mass: f64, g: f64, h: f64, theta: f64) -> Self {
+        let m = model();
+        let mut l = mu.length(&stance());
+        let mut s = MtuState::settled(m, mu, l, u);
+        for _ in 0..80 {
+            let e = 1e-6 * mu.l0;
+            let k = (MtuState::settled(m, mu, l + e, u).force(m, mu, l + e)
+                - MtuState::settled(m, mu, l - e, u).force(m, mu, l - e))
+                / (2.0 * e);
+            l += (mass * g - s.force(m, mu, l)) / k.max(1e-3 * mu.f0 / mu.l0);
+            s = MtuState::settled(m, mu, l, u);
+        }
+        let off = s.force(m, mu, l) - mass * g;
+        assert!(
+            off.abs() < 1e-6 * mu.f0,
+            "{}: no balance for the hung mass ({off:.3e} N)",
+            mu.id
+        );
+        Rig {
+            mu,
+            s,
+            u,
+            mass,
+            g,
+            h,
+            theta,
+            l,
+            v: 0.0,
+            worst: 0.0,
+            passes: 0,
+        }
+    }
+
+    /// Settled at length `l` and excitation `u`, with the pull `g` set to balance its force there.
+    fn held(mu: &'a Muscle, u: f64, l: f64, mass: f64, h: f64, theta: f64) -> Self {
+        let m = model();
+        let s = MtuState::settled(m, mu, l, u);
+        let g = s.force(m, mu, l) / mass;
+        Rig {
+            mu,
+            s,
+            u,
+            mass,
+            g,
+            h,
+            theta,
+            l,
+            v: 0.0,
+            worst: 0.0,
+            passes: 0,
+        }
+    }
+
+    fn step(&mut self) {
+        let (m, mu, h) = (model(), self.mu, self.h);
+        let f_start = self.s.force(m, mu, self.l);
+        let trial = self.l + h * (self.v + h * self.g);
+        let mut st = self.s.implicit(m, mu, trial, self.u, h);
+        let mut passes = 0;
+        let v = loop {
+            let (f, slope) = st.row_law(f_start, self.theta);
+            // m·(v⁺ − v) = h·(m·g − f − slope·(l + h·v⁺ − l̂⁺)), the force ≥ 0.
+            let mut v = (self.mass * self.v
+                + h * (self.mass * self.g - f + slope * (st.l - self.l)))
+                / (self.mass + h * h * slope);
+            if f + slope * (self.l + h * v - st.l) <= 0.0 {
+                v = self.v + h * self.g;
+            }
+            // Re-linearise at the reached length, as the solver does (at most `RELINEARISE` times).
+            let reached = self.l + h * v;
+            if passes == RELINEARISE
+                || self.s.row_mismatch(m, mu, &st, reached, h) <= ROW_TOL * mu.f0
+            {
+                break v;
+            }
+            st = self.s.implicit(m, mu, reached, self.u, h);
+            passes += 1;
+        };
+        self.passes = self.passes.max(passes);
+        self.worst = self
+            .worst
+            .max(self.s.row_mismatch(m, mu, &st, self.l + h * v, h));
+        self.l += h * v;
+        self.v = v;
+        self.s.commit(m, mu, &st, self.l, h);
+    }
+}
+
+/// The length's peak-to-peak swing over each of `cycles` windows of `period`, from `rig`.
+fn swings(mut rig: Rig, period: f64, cycles: usize) -> Vec<f64> {
+    let n = (period / rig.h).round() as usize;
+    let mut out = Vec::new();
+    for _ in 0..cycles {
+        let (mut lo, mut hi) = (rig.l, rig.l);
+        for _ in 0..n {
+            rig.step();
+            lo = lo.min(rig.l);
+            hi = hi.max(rig.l);
+        }
+        out.push(hi - lo);
+    }
+    out
+}
+
+/// The same scheme on a lossless linear spring of stiffness `k`, N/m, carrying `mass`: the swing it keeps
+/// after `cycles` windows of `period`, as a fraction of its first. All of the loss is the scheme's.
+fn spring_keeps(k: f64, mass: f64, h: f64, theta: f64, period: f64, cycles: usize) -> f64 {
+    let (mut x, mut v) = (2e-3, 0.0);
+    let n = (period / h).round() as usize;
+    let mut first = 0.0;
+    let mut last = 0.0;
+    for c in 0..cycles {
+        let (mut lo, mut hi) = (x, x);
+        for _ in 0..n {
+            // m·(v⁺ − v) = −h·k·(θ·x⁺ + (1 − θ)·x), x⁺ = x + h·v⁺.
+            v = (mass * v - h * k * x) / (mass + theta * h * h * k);
+            x += h * v;
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+        if c == 0 {
+            first = hi - lo;
+        }
+        last = hi - lo;
+    }
+    last / first
+}
+
+/// The re-linearisations the solver allows a muscle row per substep.
+const RELINEARISE: usize = 3;
+
+/// M6.0's row-consistency gate (design §3.2; coordinator, M6.0): with the solver's re-linearisation at the
+/// reached length, the row's end force is within 1% F0 [E] of the force the fibre state commits there,
+/// through hard impacts (a held mass struck at 1.5 m/s lengthening, at rest and fully active).
+#[test]
+fn the_row_force_matches_the_committed_state() {
+    let (_, h, theta) = SCHEMES[CHOSEN];
+    for mu in &model().muscles {
+        for u in [0.05, 1.0] {
+            let mut rig = Rig::held(mu, u, mu.length(&stance()), 0.3 * mu.f0 / 9.81, h, theta);
+            rig.v = 1.5;
+            for _ in 0..(0.2 / h) as usize {
+                rig.step();
+            }
+            assert!(
+                rig.worst <= 0.01 * mu.f0,
+                "{} u={u}: row and state differ by {:.4} F0 ({} passes)",
+                mu.id,
+                rig.worst / mu.f0,
+                rig.passes
+            );
+        }
+    }
+}
+
+/// The two schemes measured for M6.0's muscle rows: the half-weighted row at the solver's substep, and
+/// backward Euler (θ = 1) at twice the rate.
+const SCHEMES: [(&str, f64, f64); 2] = [
+    ("θ½ 480 Hz", SUBSTEP, FORCE_THETA),
+    ("BE 960 Hz", SUBSTEP / 2.0, 1.0),
+];
+
+/// A hung mass's bounce at low activation: the swing kept after four 0.1 s windows by the scheme at `h`,
+/// relative to the same at h/16 (the scheme's own loss), and the equal linear spring's under the scheme.
+fn bounce_keeps(id: &str, u: f64, h: f64, theta: f64) -> (f64, f64) {
+    let mu = muscle(id).1;
+    let mass = 0.2 * mu.f0 / 9.81;
+    let start = |h: f64| {
+        let mut r = Rig::hung(mu, u, mass, 9.81, h, theta);
+        r.l += 2e-3;
+        r
+    };
+    let coarse = swings(start(h), 0.1, 4);
+    let fine = swings(start(h / 16.0), 0.1, 4);
+    let keeps = (coarse[3] / coarse[0]) / (fine[3] / fine[0]);
+    let rig = Rig::hung(mu, u, mass, 9.81, h, theta);
+    let m = model();
+    let k = rig.s.implicit(m, mu, rig.l, u, h).df_dl;
+    (keeps, spring_keeps(k, mass, h, theta, 0.1, 4))
+}
+
+/// M6.0's numerical-dissipation gate (coordinator, M6.0): a mass bouncing on a unit at low activation keeps
+/// its swing, against the same at a sixteenth of the step, no worse than the scheme keeps an equal lossless
+/// linear spring's, less 5%: the muscle row damps no more than the solver damps any spring.
+#[test]
+fn the_muscle_row_damps_no_more_than_a_spring() {
+    let (_, h, theta) = SCHEMES[CHOSEN];
+    for (id, u) in [("SOL", 0.05), ("MG", 0.05), ("VL", 0.2)] {
+        let (muscle, spring) = bounce_keeps(id, u, h, theta);
+        assert!(
+            muscle >= spring - 0.05,
+            "{id}: keeps {muscle:.3} of its swing against the spring's {spring:.3}"
+        );
+    }
+}
+
+/// A squat-jump catapult at the jump's timescale: the unit, held isometric at stance length, is excited
+/// fully over `SSC_LOAD_S` (its fibre shortens and stretches the tendon), then the mass is let go under a
+/// load of a quarter of the force it was held at. Returns (the mass's peak kinetic energy, J, the tendon's
+/// elastic energy at release, J, the time from release to the peak speed, s).
+fn catapult(mu: &Muscle, mass: f64, h: f64, theta: f64) -> (f64, f64, f64) {
+    let m = model();
+    let l0 = mu.length(&stance());
+    let mut rig = Rig::held(mu, super::mtu::A_MIN, l0, mass, h, theta);
+    for _ in 0..(SSC_LOAD_S / h).round() as usize {
+        let st = rig.s.implicit(m, mu, l0, 1.0, h);
+        rig.s.commit(m, mu, &st, l0, h);
+    }
+    rig.u = 1.0;
+    let f = rig.s.force(m, mu, l0);
+    let stored = tendon_energy(mu, l0 - rig.s.x);
+    rig.g = 0.25 * f / mass;
+    let (mut peak, mut t, mut t_peak) = (0.0f64, 0.0, 0.0);
+    while t < 0.5 {
+        rig.step();
+        t += h;
+        let ke = 0.5 * mass * rig.v * rig.v;
+        if rig.v < 0.0 && ke > peak {
+            (peak, t_peak) = (ke, t);
+        }
+        if rig.v >= 0.0 && t_peak > 0.0 {
+            break;
+        }
+    }
+    (peak, stored, t_peak)
+}
+
+/// The tendon's elastic energy at length `lt`, J: ∫ F_T over its stretch from slack.
+fn tendon_energy(mu: &Muscle, lt: f64) -> f64 {
+    let p = &model().passive;
+    let lo = (p.ltr - 20.0 * p.kt) * mu.tendon_at_f0;
+    let n = 400;
+    let d = (lt - lo).max(0.0) / n as f64;
+    (0..n)
+        .map(|i| mu.tendon_force(p, lo + (i as f64 + 0.5) * d) * d)
+        .sum()
+}
+
+/// How long the unit is excited before the release, s [E: the coordinator's 0.15 s stretch].
+const SSC_LOAD_S: f64 = 0.15;
+/// The push-off's time to peak speed, s [E: a cat's jump push-off, about 0.1 s; the mass is chosen so].
+const SSC_PUSH_S: f64 = 0.1;
+
+/// The mass whose catapult on `mu` reaches its peak speed at `SSC_PUSH_S`, at step `h` (heavier is slower).
+fn catapult_mass(mu: &Muscle, h: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-3_f64, 1e3_f64);
+    for _ in 0..30 {
+        let mid = (lo * hi).sqrt();
+        if catapult(mu, mid, h, 1.0).2 < SSC_PUSH_S {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo * hi).sqrt()
+}
+
+/// The catapult's peak kinetic energy by the scheme at `h`, `theta`, over the same at h/16.
+fn ssc_returns(id: &str, h: f64, theta: f64) -> f64 {
+    let mu = muscle(id).1;
+    let mass = catapult_mass(mu, SUBSTEP / 16.0);
+    catapult(mu, mass, h, theta).0 / catapult(mu, mass, h / 16.0, theta).0
+}
+
+/// M6.0's elastic-return gate (coordinator, M6.0): the tendon's stored energy is the jump's catapult, so a
+/// catapult at the jump's timescale (`catapult`: 0.15 s loading the tendon, then a 0.1 s push-off) throws
+/// its mass, by the solver's scheme, with its kinetic energy within 5% of the same at a sixteenth of the
+/// step.
+#[test]
+fn the_muscle_row_returns_the_tendons_energy() {
+    let (_, h, theta) = SCHEMES[CHOSEN];
+    for id in ["MG", "SOL", "VL"] {
+        let r = ssc_returns(id, h, theta);
+        assert!(
+            (r - 1.0).abs() <= 0.05,
+            "{id}: returns {r:.3} of the fine step's energy"
+        );
+    }
+}
+
+/// Which of `SCHEMES` the solver uses.
+const CHOSEN: usize = 0;
+
+#[test]
+#[ignore = "measurement: cargo test --release measure_m6_schemes -- --ignored --nocapture"]
+fn measure_m6_schemes() {
+    let m = model();
+    for (name, h, theta) in SCHEMES {
+        for (id, u) in [("SOL", 0.05), ("MG", 0.05), ("VL", 0.2)] {
+            let (mk, sk) = bounce_keeps(id, u, h, theta);
+            eprintln!("{name} bounce {id}: muscle keeps {mk:.3}, spring {sk:.3}");
+        }
+        for id in ["MG", "SOL", "VL"] {
+            let mu = muscle(id).1;
+            let mass = catapult_mass(mu, SUBSTEP / 16.0);
+            let (ke, stored, t) = catapult(mu, mass, SUBSTEP / 16.0, theta);
+            let r = ssc_returns(id, h, theta);
+            eprintln!(
+                "{name} catapult {id}: mass {mass:.3} kg, fine KE {ke:.2e} J, tendon at release {stored:.2e} J, push {t:.3} s; coarse/fine {r:.3}"
+            );
+        }
+    }
+    // Fibre cost: implicit + commit per unit-step, all units.
+    let t0 = std::time::Instant::now();
+    let mut n = 0;
+    for _ in 0..200 {
+        for mu in &m.muscles {
+            let l = mu.length(&stance());
+            let mut s = MtuState::settled(m, mu, l, 0.5);
+            let st = s.implicit(m, mu, l + 1e-4, 1.0, SUBSTEP);
+            s.commit(m, mu, &st, l + 1.5e-4, SUBSTEP);
+            n += 1;
+        }
+    }
+    eprintln!(
+        "fibre {:.2} us per unit-step",
+        t0.elapsed().as_secs_f64() * 1e6 / n as f64
+    );
 }
