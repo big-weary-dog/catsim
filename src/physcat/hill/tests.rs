@@ -221,7 +221,7 @@ fn ankle_extensor_torque_angle() {
 #[test]
 fn equilibrium_matches_integrated_steady_state() {
     let m = model();
-    for id in ["SOL", "MG", "VA", "SHP", "ELF"] {
+    for id in ["SOL", "MG", "VL", "SHP", "ELF"] {
         let mu = muscle(id).1;
         let l = mu.length(&stance());
         for a in [0.2, 1.0] {
@@ -324,5 +324,37 @@ fn summary() {
             eq.fibre / mu.l0,
             eq.force
         );
+    }
+}
+
+/// The quasi-static force is continuous in MTU speed, through each unit's shortening limit: over a sweep from
+/// three times its unloaded shortening speed (along the tendon) to lengthening at it, at stance and full
+/// activation, no step of 1/4000 of the sweep changes the force by more than 1% of F0.
+#[test]
+fn equilibrium_is_continuous_in_speed() {
+    let m = model();
+    let q = stance();
+    let n = 4000;
+    for mu in &m.muscles {
+        let l = mu.length(&q);
+        let top = mu.vmax * mu.l0;
+        let at = |k: usize| {
+            let v = -3.0 * top + 4.0 * top * k as f64 / n as f64;
+            (v, mu.equilibrium(&m.passive, l, v, 1.0).force)
+        };
+        let mut last = at(0);
+        for k in 1..=n {
+            let now = at(k);
+            assert!(
+                (now.1 - last.1).abs() <= 0.01 * mu.f0,
+                "{}: {:.2} N at {:.4} m/s to {:.2} N at {:.4} m/s",
+                mu.id,
+                last.1,
+                last.0,
+                now.1,
+                now.0
+            );
+            last = now;
+        }
     }
 }

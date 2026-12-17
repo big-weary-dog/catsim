@@ -11,6 +11,8 @@ pub const A_MIN: f64 = 0.01;
 pub const DT_MAX: f64 = 1e-4;
 /// Lowest `a · FL` the integrator divides by [E].
 const DRIVE_MIN: f64 = 1e-4;
+/// Half the fibre span the equilibrium's fibre stiffness is a secant over, in L0 [E].
+const STIFFNESS_SPAN: f64 = 5e-3;
 /// Lowest cos(pennation) the integrator divides by.
 const COS_MIN: f64 = 0.1;
 
@@ -48,16 +50,22 @@ impl Muscle {
         self.f0 * f.max(0.0) * x / lf
     }
 
-    /// The along-tendon fibre length where tendon and fibre forces balance, by bisection.
+    /// The along-tendon fibre length where tendon and fibre forces balance: the first crossing from the short
+    /// end, where the tendon stops out-pulling the fibre. That is the stable balance, since a longer fibre
+    /// there pulls back. It is found on a grid, then by bisection. Past the slack end there is none: the tendon
+    /// is slack.
     fn balance(&self, p: &Passive, l_mtu: f64, a: f64, v: f64) -> f64 {
+        const GRID: usize = 64;
         let lo0 = 1e-4 * self.l0;
         let slack = (p.ltr - 20.0 * p.kt) * self.tendon_at_f0;
-        let (mut lo, mut hi) = (lo0, (l_mtu - slack).max(2.0 * lo0));
+        let top = (l_mtu - slack).max(2.0 * lo0);
         let g = |x: f64| self.tendon_force(p, l_mtu - x) - self.fibre_force(p, x, a, v);
-        if g(hi) > 0.0 {
-            return hi;
-        }
-        for _ in 0..80 {
+        let at = |k: usize| lo0 + (top - lo0) * k as f64 / GRID as f64;
+        let Some(k) = (1..=GRID).find(|&k| g(at(k)) <= 0.0) else {
+            return top;
+        };
+        let (mut lo, mut hi) = (at(k - 1), at(k));
+        for _ in 0..50 {
             let mid = 0.5 * (lo + hi);
             if g(mid) > 0.0 {
                 lo = mid;
@@ -68,19 +76,55 @@ impl Muscle {
         0.5 * (lo + hi)
     }
 
-    /// The quasi-static state at MTU length `l_mtu`, lengthening speed `v_mtu` (m/s) and activation `a`:
-    /// balance isometric, split `v_mtu` between fibre and tendon by their stiffnesses in series, then balance
-    /// again at that fibre speed.
+    /// The quasi-static state at MTU length `l_mtu`, lengthening speed `v_mtu` (m/s) and activation `a`. The
+    /// fibre speed is the unknown of a consistent fixed point, as in Millard et al. 2013's equilibrium model
+    /// (J Biomech Eng 135:021005), where the fibre speed is solved from the force balance at the state it
+    /// produces. Here: at fibre speed v the fibre length balances the tendon (`balance`), and v must be the share
+    /// of `v_mtu` the fibre takes there, by fibre and tendon stiffness in series, along the fibre. Solved by
+    /// bisection between 0 and the MTU's own speed (the fibre can take no more), bounded by −Vmax when
+    /// shortening. If the fibre cannot shorten fast enough even with all of it, it shortens at Vmax and carries
+    /// only its passive force. So the force falls continuously to that at the shortening limit.
     pub fn equilibrium(&self, p: &Passive, l_mtu: f64, v_mtu: f64, a: f64) -> Eval {
         let a = a.clamp(A_MIN, 1.0);
-        let x0 = self.balance(p, l_mtu, a, 0.0);
-        let h = 1e-6 * self.l0;
-        let k_m =
-            (self.fibre_force(p, x0 + h, a, 0.0) - self.fibre_force(p, x0 - h, a, 0.0)) / (2.0 * h);
-        let k_t = self.tendon_stiffness(p, l_mtu - x0);
-        let v_x = v_mtu * k_t / (k_t + k_m.max(0.0));
-        let lf0 = x0.hypot(self.height);
-        let v = v_x * x0 / lf0 / self.l0;
+        // The fibre speed (L0/s) this one implies, and the fibre length it balances at.
+        let implied = |v: f64| {
+            let x = self.balance(p, l_mtu, a, v);
+            // A secant, not a tangent: the passive thick-filament curve (FPE2) has a kink at its threshold
+            // length, and a tangent stiffness that jumps there would make the fixed point jump between roots.
+            let h = STIFFNESS_SPAN * self.l0;
+            let k_m =
+                (self.fibre_force(p, x + h, a, v) - self.fibre_force(p, x - h, a, v)) / (2.0 * h);
+            let k_t = self.tendon_stiffness(p, l_mtu - x);
+            let v_x = if k_t + k_m.max(0.0) > 0.0 {
+                v_mtu * k_t / (k_t + k_m.max(0.0))
+            } else {
+                v_mtu
+            };
+            (v_x * x / x.hypot(self.height) / self.l0, x)
+        };
+        let all = v_mtu / self.l0;
+        let (mut lo, mut hi) = if all < 0.0 {
+            (all.max(-self.vmax), 0.0)
+        } else {
+            (0.0, all)
+        };
+        // r(v) = v − implied(v): ≤ 0 at the shortening end unless the fibre cannot keep up, ≥ 0 at the other.
+        let r = |v: f64| v - implied(v).0;
+        let v = if all == 0.0 {
+            0.0
+        } else if all < 0.0 && r(lo) > 0.0 {
+            lo
+        } else {
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                if r(mid) > 0.0 {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
         let x = self.balance(p, l_mtu, a, v);
         Eval {
             force: self.tendon_force(p, l_mtu - x),
