@@ -166,7 +166,12 @@ const LANDING_CHANNELS: [Channel; 8] = [
     Channel::Knee,
     Channel::Ankle,
 ];
-const LANDING_DROPS: [(f64, &str); 3] = [(0.3, "30cm"), (0.5, "50cm"), (0.9, "90cm")];
+const LANDING_DROPS: [(f64, &str); 4] = [
+    (0.3, "30cm"),
+    (0.5, "50cm"),
+    (0.7, "70cm"),
+    (0.9, "90cm"),
+];
 /// How long a landing runs past touchdown, s.
 const LANDED_S: f64 = 0.8;
 
@@ -234,8 +239,13 @@ fn score_landing(plan: &Plan, weight: f64, stand: f64) -> Score {
             + 10.0 * (STOOD_SHARE * stand - last.com.y).max(0.0);
         let (_, (fore, hind)) = t.paw_peaks(weight);
         let r = &wang[key];
-        effort += (fore / r["fore"].as_f64().expect("fore")).ln().abs()
-            + (hind / r["hind"].as_f64().expect("hind")).ln().abs();
+        // A limb pair that never bears weight counts as 1 %BW.
+        effort += (fore.max(1.0) / r["fore"].as_f64().expect("fore"))
+            .ln()
+            .abs()
+            + (hind.max(1.0) / r["hind"].as_f64().expect("hind"))
+                .ln()
+                .abs();
     }
     Score { violation, effort }
 }
@@ -289,3 +299,4 @@ fn land() {
         std::fs::write("src/physcat/righting/plan.rs", code).expect("plan.rs");
     }
 }
+

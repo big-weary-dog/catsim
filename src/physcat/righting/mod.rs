@@ -450,8 +450,9 @@ pub struct Trace {
     pub torque_over_cap: Vec<f64>,
     pub torque: Vec<f64>,
     pub rate: Vec<f64>,
-    /// The first paw contact, s, if any.
+    /// The first ground contact, s, if any, and whether a paw made it.
     pub touchdown: Option<f64>,
+    pub paws_first: bool,
     pub names: Vec<String>,
     /// Whether the run ended on a state that was not finite.
     pub blew_up: bool,
@@ -485,6 +486,7 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
         torque: vec![0.0; n],
         rate: vec![0.0; n],
         touchdown: None,
+        paws_first: false,
         names: names.clone(),
         blew_up: false,
     };
@@ -493,8 +495,11 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
     let every = (SAMPLE_S / step_s).round().max(1.0) as usize;
     for s in 0..=steps {
         let t = s as f64 * step_s;
-        if trace.touchdown.is_none() && aba.paw_forces.iter().any(|f| f.length() > 0.0) {
+        // A paw on the pad may compress it before the pad pushes back.
+        let paws = aba.max_pad > 0.0 || aba.paw_forces.iter().any(|f| f.length() > 0.0);
+        if trace.touchdown.is_none() && (paws || aba.max_penetration > 0.0) {
             trace.touchdown = Some(t);
+            trace.paws_first = paws;
         }
         if s % every == 0 || s == steps {
             let states = aba.states();
@@ -543,26 +548,11 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
             trace.blew_up = true;
             break;
         }
-        // The torque each drive gave (the solver's law, `Aba::substep`): capped, or backward Euler on the
-        // spring-damper with the step's end rate.
+        // The torque each drive gave (the solver's, one substep a step), against its muscles' cap that way
+        // at the step's starting angle and rate.
         for i in 1..n {
-            if let Drive::Law {
-                k,
-                c,
-                theta_eq,
-                group,
-            } = aba.drives[i]
-            {
-                let law = k * (theta_eq - q0[i]) - c * qd0[i];
-                let cap = group.map_or(f64::INFINITY, |g| {
-                    f64::from(muscle::cap(g, law as f32, q0[i] as f32, qd0[i] as f32))
-                });
-                let tau = if law.abs() > cap {
-                    cap.copysign(law)
-                } else {
-                    k * (theta_eq - q0[i]) - (c + step_s * k) * aba.qd[i]
-                };
-                // The cap in the direction the torque acts.
+            if let Drive::Law { group, .. } = aba.drives[i] {
+                let tau = aba.drive_torque[i];
                 let cap_now = group.map_or(f64::INFINITY, |g| {
                     f64::from(muscle::cap(g, tau as f32, q0[i] as f32, qd0[i] as f32))
                 });
@@ -629,8 +619,12 @@ impl Trace {
         (raw, mean)
     }
 
-    /// Whether both halves' backs were within `RIGHTED_TILT_RAD` of up at the first paw contact.
+    /// Whether it landed on its paws with both halves' backs within `RIGHTED_TILT_RAD` of up at the first
+    /// ground contact.
     pub fn righted_at_contact(&self) -> bool {
+        if !self.paws_first {
+            return false;
+        }
         let at = self
             .touchdown
             .and_then(|td| self.samples.iter().find(|s| s.t >= td));

@@ -297,7 +297,7 @@ fn report() {
     // 3. The lowest drop that lands righted.
     let _ = writeln!(
         md,
-        "\n## Lowest drop that lands righted\n\nDrop height: the centre of mass's fall from release to its standing height. Landed righted: both halves' backs within {:.0}° of up at the first paw contact.\n\n| drop (m) | first paw contact (ms) | front tilt (°) | rear tilt (°) | righted |\n|---|---|---|---|---|",
+        "\n## Lowest drop that lands righted\n\nDrop height: the centre of mass's fall from release to its standing height. Landed righted: both halves' backs within {:.0}° of up at the first ground contact (paws first or not).\n\n| drop (m) | first ground contact (ms) | paws first | front tilt (°) | rear tilt (°) | righted |\n|---|---|---|---|---|---|",
         deg(RIGHTED_TILT_RAD)
     );
     let mut lowest = None;
@@ -308,12 +308,14 @@ fn report() {
             &plan,
             Run {
                 step_s,
-                ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.05)
+                // Past the free fall: the reaching limbs are flexed, so the paws are higher than standing.
+                ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.2)
             },
         );
         let at = t
             .touchdown
             .and_then(|td| t.samples.iter().find(|s| s.t >= td));
+        // Righted: oriented; whether its paws or another part touched first is the landing's question.
         let ok =
             at.is_some_and(|s| s.front_tilt <= RIGHTED_TILT_RAD && s.rear_tilt <= RIGHTED_TILT_RAD);
         if ok && all_above {
@@ -323,8 +325,9 @@ fn report() {
         }
         let _ = writeln!(
             md,
-            "| {h:.2} | {} | {:.0} | {:.0} | {} |",
+            "| {h:.2} | {} | {} | {:.0} | {:.0} | {} |",
             ms(t.touchdown),
+            if t.paws_first { "yes" } else { "no" },
             at.map_or(f64::NAN, |s| deg(s.front_tilt)),
             at.map_or(f64::NAN, |s| deg(s.rear_tilt)),
             if ok { "yes" } else { "no" }
@@ -344,7 +347,7 @@ fn report() {
     let wang = &reference.landing["peak_vgrf_pct_bw_per_limb"];
     let _ = writeln!(
         md,
-        "\n## Landing: peak vertical paw force by drop height\n\nPaws on the compliant pad. Released on its back, righting, reaching with its limbs flexed, then landing held (that posture at the flight's gains) or yielding ({}). % of body weight per limb, fore / hind; the 10 ms means are what a force plate sees.\n\n| drop (cm) | landing | peak (%BW) | peak of 10 ms means (%BW) | Wang 2019 | elbow / knee excursion (°) | righted at contact | standing 1 s after contact |\n|---|---|---|---|---|---|---|---|",
+        "\n## Landing: peak vertical paw force by drop height\n\nPaws on the compliant pad. Released on its back, righting, reaching with its limbs flexed, then landing held (that posture at the flight's gains) or yielding ({}). % of body weight per limb, fore / hind; the 10 ms means are what a force plate sees.\n\n| drop (cm) | landing | peak (%BW) | peak of 10 ms means (%BW) | Wang 2019 | elbow / knee excursion (°) | landed righted, paws first | standing 1 s after contact |\n|---|---|---|---|---|---|---|---|",
         match plan.landing {
             Landing::Yield {
                 stiffness,
