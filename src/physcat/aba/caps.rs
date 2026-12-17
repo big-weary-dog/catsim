@@ -46,10 +46,13 @@ pub enum Caps {
     /// `HillCaps`.
     #[default]
     Hill,
+    /// `HillCaps`, with the hind ankles driven by their muscle–tendon units instead (`ankles::Ankles`,
+    /// M6.0's first muscled hinges; their caps are then unused).
+    Ankles,
 }
 
-/// The environment variable that picks the cap model for the physcat plant (`muscle` or `hill`; `hill`
-/// when absent).
+/// The environment variable that picks the cap model for the physcat plant (`muscle`, `hill` or `ankles`;
+/// `hill` when absent).
 pub const CAPS_ENV: &str = "PHYSCAT_CAPS";
 
 impl Caps {
@@ -57,7 +60,10 @@ impl Caps {
         match name {
             "muscle" => Ok(Caps::Muscle),
             "hill" => Ok(Caps::Hill),
-            other => Err(format!("`{CAPS_ENV}` takes muscle or hill, not `{other}`")),
+            "ankles" => Ok(Caps::Ankles),
+            other => Err(format!(
+                "`{CAPS_ENV}` takes muscle, hill or ankles, not `{other}`"
+            )),
         }
     }
 
@@ -74,7 +80,7 @@ impl Caps {
     pub fn model(self, tree: &Tree) -> std::sync::Arc<dyn CapModel> {
         match self {
             Caps::Muscle => std::sync::Arc::new(MuscleCaps),
-            Caps::Hill => std::sync::Arc::new(HillCaps::new(tree)),
+            Caps::Hill | Caps::Ankles => std::sync::Arc::new(HillCaps::new(tree)),
         }
     }
 }
@@ -99,13 +105,13 @@ impl CapModel for MuscleCaps {
 
 /// A hinge as the Hill units see it.
 #[derive(Debug, Clone, Copy)]
-struct HillHinge {
-    joint: Joint,
+pub(super) struct HillHinge {
+    pub(super) joint: Joint,
     /// Hill's joint angles (rad, included) with this hinge's limb at rest: the angles of the joints it
     /// does not move, for the units that cross two [E: the other joint held at rest].
-    rest: [f64; 5],
+    pub(super) rest: [f64; 5],
     /// Included angle per radian of hinge turn: ±1, negative when + closes the joint.
-    slope: f64,
+    pub(super) slope: f64,
 }
 
 /// The table a hinge's full-activation caps are read from, in Hill's angle (`TABLE_ANGLE_STEP` from 0 to
@@ -153,7 +159,7 @@ fn joint_of(group: Group) -> Option<Joint> {
 }
 
 /// `BODY` segment `seg`'s hinge as the Hill units see it, if its group has them.
-fn hill_hinge(seg: usize) -> Option<HillHinge> {
+pub(super) fn hill_hinge(seg: usize) -> Option<HillHinge> {
     let segment = &BODY.segments[seg];
     let joint = joint_of(segment.hinge?.group)?;
     let inc = BODY.included(seg)?;
