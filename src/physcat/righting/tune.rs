@@ -48,21 +48,19 @@ pub fn encode(plan: &Plan) -> Vec<f64> {
     x
 }
 
-/// A drop's score: infeasible by how far either half is from righted at the deadline and after;
-/// then by when it righted, and by how far the front-to-rear lag is from the reference's.
-pub fn score(trace: &Trace) -> Score {
-    // A run the solver could not hold (the capped drive's explicit torque on a light joint) is out.
-    if trace
-        .samples
-        .iter()
-        .any(|s| !s.front.is_finite() || !s.rear.is_finite())
-    {
+/// A plan's score from its drop: infeasible by how far either half is from righted at the deadline and
+/// after, and by how long past the deadline it is still moving into its landing posture (a drop from the
+/// lowest reference height lands about then); then by when it righted, and by how far the front-to-rear
+/// lag is from the reference's.
+pub fn score(plan: &Plan, trace: &Trace) -> Score {
+    if trace.blew_up {
         return Score {
             violation: f64::INFINITY,
             effort: f64::INFINITY,
         };
     }
-    let mut violation = 0.0;
+    let reached = plan.keys.last().map_or(0.0, |k| k.0) + plan.reach_s;
+    let mut violation = 10.0 * (reached - DEADLINE_S).max(0.0);
     for s in trace.samples.iter().filter(|s| s.t >= DEADLINE_S) {
         violation +=
             (s.front_tilt - RIGHTED_TILT_RAD).max(0.0) + (s.rear_tilt - RIGHTED_TILT_RAD).max(0.0);
@@ -100,7 +98,10 @@ fn tune() {
                     s.spawn(move || {
                         chunk
                             .iter()
-                            .map(|x| score(&drop(&decode(x), Run::flight(FLIGHT_S))))
+                            .map(|x| {
+                                let plan = decode(x);
+                                score(&plan, &drop(&plan, Run::flight(FLIGHT_S)))
+                            })
                             .collect::<Vec<_>>()
                     })
                 })

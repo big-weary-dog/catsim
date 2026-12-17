@@ -146,8 +146,9 @@ fn mean_strength(group: Group) -> f64 {
 const SATURATE_RAD: f64 = 0.15;
 /// Damping over stiffness, s [E].
 const DAMPING_S: f64 = 0.012;
-/// The tail, which righting does not need (`righting.tail_required`): held near straight, N·m/rad [E].
-const TAIL_K: f64 = 0.05;
+/// The tail, which righting does not need (`righting.tail_required`): held near straight, N·m/rad [E]. Much
+/// looser and its light, barely damped links whip past what the engine's step holds.
+const TAIL_K: f64 = 1.0;
 
 /// The righting controller for one tree.
 pub struct Righting {
@@ -326,7 +327,7 @@ impl Run {
             pad: true,
             keep_momentum: true,
             yielding: true,
-            step_s: STEP_S,
+            step_s: ENGINE_STEP_S,
         }
     }
 
@@ -353,9 +354,8 @@ fn blown_up(aba: &Aba) -> bool {
 /// drive's torque is known exactly from the step's start and end (the solver's backward Euler).
 pub const ENGINE_STEP_S: f64 = 1.0 / 480.0;
 
-/// A fine step, 3840 Hz, for exploring while the capped drive is explicit (the engine's step lets it chatter on
-/// light joints).
-pub const STEP_S: f64 = 1.0 / 3840.0;
+/// A fine step, 3840 Hz, to check a result does not hang on the step.
+pub const FINE_STEP_S: f64 = 1.0 / 3840.0;
 /// A drop's samples are this far apart, s.
 const SAMPLE_S: f64 = 1e-3;
 

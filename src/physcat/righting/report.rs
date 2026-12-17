@@ -2,7 +2,7 @@
 //!
 //!     RIGHTING_OUT=$PWD/out HEAVY_NOBROWSER=1 heavy cargo test --release physcat::righting::report -- --ignored --nocapture
 //!
-//! `RIGHTING_STEP=fine` runs at `STEP_S` (3840 Hz) instead of the engine's 240 Hz × 2.
+//! `RIGHTING_STEP=fine` runs at `FINE_STEP_S` (3840 Hz) instead of the engine's 240 Hz × 2.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -14,7 +14,7 @@ use crate::reference::CatReference;
 
 fn step() -> f64 {
     match std::env::var("RIGHTING_STEP").as_deref() {
-        Ok("fine") => STEP_S,
+        Ok("fine") => FINE_STEP_S,
         _ => ENGINE_STEP_S,
     }
 }
@@ -23,6 +23,11 @@ fn step() -> f64 {
 fn turned(roll: f64) -> f64 {
     let wrapped = roll - (roll / std::f64::consts::TAU).round() * std::f64::consts::TAU;
     180.0 - wrapped.abs().to_degrees()
+}
+
+/// A reference range, `[lo, hi]`, as "lo–hi".
+fn span(range: &serde_json::Value) -> String {
+    format!("{}–{}", range[0], range[1])
 }
 
 fn deg(x: f64) -> f64 {
@@ -121,11 +126,11 @@ fn report() {
         md,
         "\nTurned = within {:.0}° of feet-down (its roll about its own long axis); righted = both halves' backs within {:.0}° of up, staying so.\n\n\
          | measure | ABA | reference |\n|---|---|---|\n\
-         | righted at | {} | {} s ({:?}) |\n\
+         | righted at | {} | {} s ({} s) |\n\
          | head turned at | {} | first (sequence) |\n\
          | front half turned at | {} | |\n\
          | rear half turned at | {} | |\n\
-         | front before rear | {} | {} ms ({:?}) |\n\
+         | front before rear | {} | {} ms ({} ms) |\n\
          | largest |L| about the centre of mass, momentum kept | {:.1e} N·m·s | 0 |\n\
          | largest |L|, solver's momentum keeping off | {:.1e} N·m·s | 0 |\n\
          | righted at, momentum keeping off | {} | |\n",
@@ -133,13 +138,13 @@ fn report() {
         deg(RIGHTED_TILT_RAD),
         ms(flight.righted_at()),
         complete["value"],
-        complete["range"],
+        span(&complete["range"]),
         ms(head),
         ms(front),
         ms(rear),
         lag.map_or("n/a".into(), |l| format!("{l:.0} ms")),
         lag_ref["value"],
-        lag_ref["range"],
+        span(&lag_ref["range"]),
         l_max(&flight),
         l_max(&free),
         ms(free.righted_at()),
@@ -231,19 +236,29 @@ fn report() {
     let min_ref = &reference.righting["min_height_m"];
     let _ = writeln!(
         md,
-        "\nLowest drop from which every higher one in the sweep lands righted: {} (reference {} m, range {:?}, conf {}: no primary measurement).",
+        "\nLowest drop from which every higher one in the sweep lands righted: {} (reference {} m, range {} m, conf {}: no primary measurement).",
         lowest.map_or("none".into(), |h| format!("{h:.2} m")),
         min_ref["value"],
-        min_ref["range"],
-        min_ref["conf"]
+        span(&min_ref["range"]),
+        min_ref["conf"].as_str().unwrap_or("?")
     );
 
     // 4. Landings.
     let wang = &reference.landing["peak_vgrf_pct_bw_per_limb"];
     let _ = writeln!(
         md,
-        "\n## Landing: peak vertical paw force by drop height\n\nPaws on the compliant pad. Released on its back, righting, reaching with its limbs flexed, then landing held (that posture at the flight's gains) or yielding ({:?}). % of body weight per limb, fore / hind; the 10 ms means are what a force plate sees.\n\n| drop (cm) | landing | peak (%BW) | peak of 10 ms means (%BW) | Wang 2019 | elbow / knee excursion (°) | righted at contact | standing 1 s after contact |\n|---|---|---|---|---|---|---|---|",
-        plan.landing
+        "\n## Landing: peak vertical paw force by drop height\n\nPaws on the compliant pad. Released on its back, righting, reaching with its limbs flexed, then landing held (that posture at the flight's gains) or yielding ({}). % of body weight per limb, fore / hind; the 10 ms means are what a force plate sees.\n\n| drop (cm) | landing | peak (%BW) | peak of 10 ms means (%BW) | Wang 2019 | elbow / knee excursion (°) | righted at contact | standing 1 s after contact |\n|---|---|---|---|---|---|---|---|",
+        match plan.landing {
+            Landing::Yield {
+                stiffness,
+                damping_s,
+                recover_s,
+            } => format!(
+                "stiffness × {stiffness:.2}, damping {damping_s:.3} s × stiffness, standing up from {:.0} ms after contact",
+                recover_s * 1e3
+            ),
+            Landing::Held => "held".into(),
+        }
     );
     for cm in [30, 50, 70, 90, 100] {
         for (label, yielding) in [("held", false), ("yield", true)] {
