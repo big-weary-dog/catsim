@@ -5,8 +5,10 @@
 //!
 //! - **Rhythm**: each control step asks `gait.leg(i)` (Swing, Stance or Search) and tells the scheduler the
 //!   debounced contacts and the filtered paw loads n̂ (`gait::filter_load`, no spinal delay, §3.2). Nothing
-//!   else here knows a phase. Starting: with v* past the slowest row and all four paws down, the lead is
-//!   the least-loaded leg over the last 100 ms (coupling amendment §4.2 step 1) and is released at once.
+//!   else here knows a phase. Starting (coupling amendment §4.2, design §4's release): with v* past the
+//!   slowest row and all four paws down, the lead is the least-loaded leg over the last 100 ms; the centre
+//!   of mass is shifted over the tripod of the other three with the lead's cᵢ at its floor (`Start`), and
+//!   the lead is released to the scheduler once its n̂ has fallen `RELEASE_BW` below its standing load.
 //! - **Fore–aft** (coupling amendment §3.1): F_x* = m·g·(K_v·(v* − v) + K_x·∫(v* − v) dt), the only owner of
 //!   fore–aft motion, `drive_p` and `drive_i` its gains in body weights per m/s and per m.
 //! - **Stance**: from state 50 ms old, the postural loops want a wrench on the body: height, lateral and
@@ -52,6 +54,12 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 const LEAD_WINDOW_S: f32 = 0.100;
 /// An exact tie in the lead's load breaks hind before fore, then left before right (§4.2 step 1, [E]).
 const LEAD_ORDER: [usize; 4] = [2, 3, 0, 1];
+/// The lead is released once its n̂ is this far under its standing load, BW (§4.2 step 3; G-start).
+pub const RELEASE_BW: f64 = 0.02;
+/// ... and the extrapolated centre of mass is this far inside the tripod of the other three paws, m [E]
+/// (§4.2: "if the COM cannot enter the tripod, α is not raised"; G-start's b ≥ 0 with room for the
+/// lift-off's own sway). The tripod's centroid is about a third of the track inside its edge.
+pub const RELEASE_MARGIN_M: f32 = 0.01;
 /// The girdles' standing load shares, fore and hind: the plan's w_f, w_h (design §6.1). The body's statics
 /// (`Body::standing_loads`, the centre of mass between the girdles from the measured segment masses) give
 /// 0.551/0.449, and a quiet stand carries them (`gate::standing_shares_are_measured`). The walking peak
@@ -419,6 +427,34 @@ pub struct Controller {
     pub held: Vec<(f32, f32)>,
     /// The lumbar feedforward this step, N·m (+ extends).
     pub epaxial: f32,
+    /// The start's shift while it runs (§4.2 steps 2–4), and the last release's (start, n̂, time) for the
+    /// gate.
+    pub start: Option<Start>,
+    pub released: Option<(Start, f64, f32)>,
+    /// Seconds since the controller began.
+    t: f32,
+}
+
+/// The start's anticipatory postural adjustment (coupling amendment §4.2 step 2): the lead chosen, its mean
+/// n̂ over the choice's window, when the shift began, and whether the lead is released (step 3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Start {
+    pub lead: usize,
+    pub standing: f64,
+    pub since: f32,
+    pub released: bool,
+    /// The extrapolated centre of mass's margin inside the tripod this step, m.
+    pub margin: f32,
+}
+
+impl Start {
+    /// The lead's cᵢ while the shift runs: from 1 down to `gait::C_FLOOR` as the extrapolated centre of mass
+    /// goes `RELEASE_MARGIN_M` into the tripod [E], so the lead unloads as the centre of mass moves (§4.2
+    /// step 2) and not before it: a lead unloaded over the girdles' diagonal tips the cat onto it.
+    pub fn lead_support(&self) -> f32 {
+        let floor = gait::C_FLOOR as f32;
+        1.0 - (1.0 - floor) * (self.margin / RELEASE_MARGIN_M).clamp(0.0, 1.0)
+    }
 }
 
 /// The scene's wish (design §6): target speed along the heading and the heading.
@@ -508,6 +544,17 @@ fn wrap(a: f32) -> f32 {
     (a + PI).rem_euclid(TAU) - PI
 }
 
+/// The signed distance of `p` inside the triangle `tri` (negative outside), m.
+pub fn triangle_margin(tri: &[Vec2], p: Vec2) -> f32 {
+    let area = (tri[1] - tri[0]).perp_dot(tri[2] - tri[0]).signum();
+    (0..3)
+        .map(|i| {
+            let (a, b) = (tri[i], tri[(i + 1) % 3]);
+            area * (b - a).perp_dot(p - a) / (b - a).length()
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// x wrapped to [−½, ½) cycles.
 fn wrap_cycle(x: f64) -> f64 {
     x - (x + 0.5).floor()
@@ -548,6 +595,9 @@ impl Controller {
             contact: [false; 4],
             disagree: [0; 4],
             epaxial: 0.0,
+            start: None,
+            released: None,
+            t: 0.0,
         }
     }
 
@@ -581,12 +631,69 @@ impl Controller {
     /// The start's lead (coupling amendment §4.2 step 1): the least mean n̂ over the last `LEAD_WINDOW_S`,
     /// an exact tie broken by `LEAD_ORDER`.
     fn lead(&self) -> usize {
-        let n = self.recent.len().max(1) as f64;
-        let mean = |l: usize| self.recent.iter().map(|r| r[l]).sum::<f64>() / n;
         LEAD_ORDER
             .into_iter()
-            .reduce(|best, l| if mean(l) < mean(best) { l } else { best })
+            .reduce(|best, l| {
+                if self.mean_load(l) < self.mean_load(best) {
+                    l
+                } else {
+                    best
+                }
+            })
             .expect("four legs")
+    }
+
+    /// `leg`'s mean n̂ over the last `LEAD_WINDOW_S`, BW.
+    fn mean_load(&self, leg: usize) -> f64 {
+        let n = self.recent.len().max(1) as f64;
+        self.recent.iter().map(|r| r[leg]).sum::<f64>() / n
+    }
+
+    /// The start (coupling amendment §4.2; design §4): with the scheduler able to start and every paw down,
+    /// choose the lead and shift (steps 1–2); release it to the scheduler once its n̂ is `RELEASE_BW` under
+    /// its standing load (step 3); hold the shift to the lead's first touchdown (step 4). A start no longer
+    /// wanted before its release, or a scheduler idle again, drops the shift.
+    fn postural_start(&mut self, sensed: &gait::Sensed, xcom: Vec2, paws: [Vec2; 4]) {
+        if let Some(start) = self.start
+            && start.released
+        {
+            let landed = self.gait.events().iter().any(|e| {
+                matches!(e.event, gait::Event::Touchdown { leg, .. } if leg == start.lead)
+            });
+            if landed || self.gait.idle() {
+                self.start = None;
+            }
+            return;
+        }
+        // The shift begins with every paw down; once begun, the lead's unloading doesn't end it.
+        if !self.gait.can_start() || (self.start.is_none() && !self.contact.iter().all(|c| *c)) {
+            self.start = None;
+            return;
+        }
+        let mut start = self.start.unwrap_or_else(|| {
+            let lead = self.lead();
+            Start {
+                lead,
+                standing: self.mean_load(lead),
+                since: self.t,
+                released: false,
+                margin: 0.0,
+            }
+        });
+        let tripod: Vec<Vec2> = (0..4)
+            .filter(|l| *l != start.lead)
+            .map(|l| paws[l])
+            .collect();
+        start.margin = triangle_margin(&tripod, xcom);
+        let now = self.filtered[start.lead];
+        if now < start.standing - RELEASE_BW
+            && start.margin >= RELEASE_MARGIN_M
+            && self.gait.start(start.lead, sensed)
+        {
+            start.released = true;
+            self.released = Some((start, now, self.t));
+        }
+        self.start = Some(start);
     }
 
     /// One step: commands for every segment's hinge (index by segment; `None` for the rear half).
@@ -631,11 +738,13 @@ impl Controller {
             contact: self.contact,
             load: self.filtered,
         };
+        self.t += dt;
         self.gait.step(f64::from(dt), &sensed_gait);
-        if self.gait.can_start() && self.contact.iter().all(|c| *c) {
-            let lead = self.lead();
-            self.gait.start(lead, &sensed_gait);
-        }
+        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
+        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
+        let omega = (G / self.standing_height.max(0.05)).sqrt();
+        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
+        self.postural_start(&sensed_gait, xcom, std::array::from_fn(|l| contact_of(l).xz()));
         for logged in self.gait.events() {
             if let gait::Event::Liftoff { leg, .. } = logged.event {
                 self.lift[leg] = paw_centre(body, s, leg).0;
@@ -704,7 +813,8 @@ impl Controller {
         // Control*, ISA 2006, §3.5): the gap between last step's F_x* and the QP's delivered force along
         // the heading feeds back at 1/T_t, with the tracking time T_t = T_i = K_v/K_x, their PI rule. A
         // force the paws can't give then winds nothing up to throw the cat when the load goes.
-        if self.contact.iter().any(|c| *c) {
+        let shifting = self.start;
+        if self.contact.iter().any(|c| *c) && shifting.is_none() {
             let tracking = if g.drive_i > 0.0 && g.drive_p > 0.0 {
                 let t_t = g.drive_p / g.drive_i;
                 (self.drive_delivered - self.drive) / (g.drive_i * t_t)
@@ -713,7 +823,12 @@ impl Controller {
             };
             self.drive_integral += (error + tracking) * dt;
         }
-        let drive = g.drive_p * error + g.drive_i * self.drive_integral;
+        // While the start shifts the centre of mass (§4.2 step 2), the fore–aft force is the shift's, below.
+        let drive = if shifting.is_some() {
+            0.0
+        } else {
+            g.drive_p * error + g.drive_i * self.drive_integral
+        };
         self.drive = drive;
 
         let mut out = vec![None; body.segments.len()];
@@ -802,11 +917,23 @@ impl Controller {
                 * (wp * wp * (pitch_plan - trunk.pitch)
                     + 2.0 * g.pitch_zeta * wp * (pitch_rate_plan - trunk.pitch_rate));
         let m_yaw = -trunk_inertia * 2.0 * g.pitch_zeta * wp * trunk.yaw_rate;
-        let push = drive * m * G;
-        // Lateral: the centre of mass held over the support: the stance paws standing, and the stride's
-        // planned contacts (each stance paw's, each swing paw's target) while stepping (design §6.1).
+        let mut push = drive * m * G;
+        // Lateral: the centre of mass held over the support: the stance paws standing, the tripod without
+        // the lead while the start shifts (§4.2 step 2, fore–aft too), and the stride's planned contacts
+        // (each stance paw's, each swing paw's target) while stepping (design §6.1).
         let right = heading.cross(Vec3::Y);
-        let support = if !self.gait.idle() {
+        let wl = TAU * g.lateral_hz;
+        let support = if let Some(start) = shifting {
+            let tripod = (0..4)
+                .filter(|l| *l != start.lead)
+                .map(contact_of)
+                .sum::<Vec3>()
+                / 3.0;
+            push = m
+                * (wl * wl * (tripod - trunk.com).dot(heading)
+                    - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
+            tripod
+        } else if !self.gait.idle() {
             self.planned.iter().sum::<Vec3>() / 4.0
         } else if stance.is_empty() {
             trunk.com
@@ -815,10 +942,9 @@ impl Controller {
         };
         let offset = (support - trunk.com).dot(right);
         // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as F_x*'s.
-        if self.contact.iter().any(|c| *c) {
+        if self.contact.iter().any(|c| *c) && shifting.is_none() {
             self.lateral_integral += offset * dt;
         }
-        let wl = TAU * g.lateral_hz;
         let lateral = m
             * (wl * wl * (offset + g.lateral_i * self.lateral_integral)
                 - 2.0 * g.lateral_zeta * wl * body_vel.dot(right));
@@ -853,7 +979,10 @@ impl Controller {
             if !matches!(legs[leg], Leg::Stance { .. }) && !self.contact[leg] {
                 return None;
             }
-            let support = self.gait.support(leg) as f32;
+            let support = match shifting {
+                Some(start) if start.lead == leg && !start.released => start.lead_support(),
+                _ => self.gait.support(leg) as f32,
+            };
             let contact = contact_of(leg);
             let hinges = body.legs[leg]
                 .iter()
@@ -969,7 +1098,7 @@ impl Controller {
             let t_stance = timing.stance_s[leg] as f32;
             let (target, aim) = self.swing_target(s, leg, trunk, intent, r, s01, t_stance);
             self.planned[leg] = aim - Vec3::Y * (r - TOUCHDOWN_SINK_M);
-            let set = leg_ik(body, s, leg, target);
+            let set = leg_ik(body, s, leg, target, !super::trunk_tilted(s));
             let (proximal, distal) = match LEGS[leg].1 {
                 Limb::Fore => (segs[2], segs[3]),
                 Limb::Hind => (segs[1], segs[3]),
@@ -1085,52 +1214,125 @@ impl Controller {
     }
 }
 
-/// Hinge set-points (in `body.legs[leg]` order) that put the paw centre of `leg` at `target`: the scapula
-/// and ankle held at rest, the ab/adduction from the target's side offset, and a two-link IK for the
-/// rest (humerus and forearm, or femur and tibia with the tarsus).
-fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3) -> Vec<f32> {
+/// The step the reach search widens its turn by, rad, before it bisects to the least one.
+const REACH_SCAN_RAD: f32 = 0.02;
+/// The reach search's bisections: to well under a micro-radian.
+const REACH_BISECT: usize = 24;
+
+/// The least turn within `lo..=hi`, scanned outward from 0 both ways and bisected, whose `shortfall` is at
+/// most 0; with none, the turn of the least shortfall.
+fn least_turn(lo: f32, hi: f32, shortfall: impl Fn(f32) -> f32) -> f32 {
+    if shortfall(0.0) <= 0.0 {
+        return 0.0;
+    }
+    let mut best = (shortfall(0.0), 0.0);
+    let n = (lo.abs().max(hi.abs()) / REACH_SCAN_RAD).ceil() as usize;
+    for k in 1..=n {
+        for dir in [1.0, -1.0] {
+            let (near, far) = (
+                (dir * (k - 1) as f32 * REACH_SCAN_RAD).clamp(lo, hi),
+                (dir * k as f32 * REACH_SCAN_RAD).clamp(lo, hi),
+            );
+            if near == far {
+                continue;
+            }
+            let f = shortfall(far);
+            if f <= 0.0 {
+                let (mut out, mut ok) = (near, far);
+                for _ in 0..REACH_BISECT {
+                    let mid = 0.5 * (out + ok);
+                    if shortfall(mid) <= 0.0 {
+                        ok = mid;
+                    } else {
+                        out = mid;
+                    }
+                }
+                return ok;
+            }
+            if f < best.0 {
+                best = (f, far);
+            }
+        }
+    }
+    best.1
+}
+
+/// Hinge set-points (in `body.legs[leg]` order) that put the paw centre of `leg` at `target`: the
+/// ab/adduction from the target's side offset and a two-link IK in the leg's plane (humerus and forearm, or
+/// femur and tibia with the tarsus). With `reach`, a target past the two links is reached by the least turn
+/// of one more hinge within its limits: the ankle opening the tarsus off the tibia (the hind), or the
+/// scapula carrying the shoulder (the fore). Without, both stay at rest: a fallen cat's legs reach for no
+/// ground (the reach's flailing broke avian's joint gap after a fall).
+fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3, reach: bool) -> Vec<f32> {
     let segs = &body.legs[leg];
-    let (carrier, upper, lower) = match LEGS[leg].1 {
-        Limb::Fore => (segs[1], segs[2], segs[3]),
-        Limb::Hind => (segs[0], segs[1], segs[2]),
+    let fore = LEGS[leg].1 == Limb::Fore;
+    // The extra hinge: the scapula above the shoulder, or the ankle below the knee.
+    let (carrier, upper, lower, extra) = if fore {
+        (segs[1], segs[2], segs[3], segs[0])
+    } else {
+        (segs[0], segs[1], segs[2], segs[3])
     };
-    let trunk = body.segments[carrier].parent.expect("carrier parent");
+    let trunk = body.segments[segs[0]].parent.expect("leg parent");
     let paw_seg = *segs.last().expect("leg");
     let (paw_rest, _) = body.segments[paw_seg].paw.expect("paw");
     let joint = body.segments[upper].origin;
     let knee = body.segments[lower].origin;
-    // The target in the trunk segment's rest frame. For the fore leg the scapula is held at rest, so
-    // the shoulder sits at its rest place in the front half's frame.
+    let extra_hinge = body.segments[extra].hinge.expect("extra hinge");
+    let pivot = body.segments[extra].origin;
+    // The target in the trunk segment's rest frame.
     let local = body.segments[trunk].origin + s[trunk].rot.inverse() * (target - s[trunk].pos);
-    let d = local - joint;
+    // With the extra hinge at `a`: the target in the shoulder's or hip's rest frame (the scapula's turn
+    // moves the shoulder, so the target turns back about its pivot), and the paw in the lower link's (the
+    // ankle's turn moves the paw about the hock).
+    let at = |a: f32| -> (Vec3, Vec3) {
+        let turn = Quat::from_axis_angle(extra_hinge.axis, a);
+        if fore {
+            (pivot + turn.inverse() * (local - pivot), paw_rest)
+        } else {
+            (local, pivot + turn * (paw_rest - pivot))
+        }
+    };
     // Ab/adduction about the carrier's axis (±Z): the leg's plane through the joint tips to the target,
     // from the rest paw's own side angle (its centre stands over the pad, off the leg's plane).
-    let axis = body.segments[carrier].hinge.expect("carrier hinge").axis;
     let side = |v: Vec3| v.x.atan2(-v.y);
-    let beta = side(d) - side(paw_rest - joint);
-    let abd = beta * axis.z;
-    let unturned = Quat::from_rotation_z(-beta) * d;
-    // Sagittal two-link IK in (y, z): angle of a vector is atan2(z, y), + about +X.
     let ang = |v: Vec3| v.z.atan2(v.y);
     let l1 = knee - joint;
-    let l2 = paw_rest - knee;
-    let (n1, n2) = (l1.yz().length(), l2.yz().length());
+    let n1 = l1.yz().length();
+    let plane = |a: f32| {
+        let (local, paw) = at(a);
+        let beta = side(local - joint) - side(paw - joint);
+        let unturned = Quat::from_rotation_z(-beta) * (local - joint);
+        let l2 = paw - knee;
+        (beta, unturned, l2)
+    };
+    let shortfall = |a: f32| {
+        let (_, unturned, l2) = plane(a);
+        unturned.yz().length() - (n1 + l2.yz().length() - 1e-3)
+    };
+    let a = if reach {
+        least_turn(extra_hinge.lo, extra_hinge.hi, shortfall)
+    } else {
+        0.0
+    };
+    let (beta, unturned, l2) = plane(a);
+    let abd = beta * body.segments[carrier].hinge.expect("carrier hinge").axis.z;
+    // Sagittal two-link IK in (y, z): angle of a vector is atan2(z, y), + about +X.
+    let n2 = l2.yz().length();
     let dist = unturned
         .yz()
         .length()
         .clamp((n1 - n2).abs() + 1e-3, n1 + n2 - 1e-3);
     let cos_a = ((n1 * n1 + dist * dist - n2 * n2) / (2.0 * n1 * dist)).clamp(-1.0, 1.0);
-    let rest_bend = wrap(ang(l2) - ang(l1));
-    let base = ang(unturned);
     // The upper link turns off the line to the target to the side that keeps the rest bend's sign.
-    let sign = -rest_bend.signum();
+    let sign = -wrap(ang(paw_rest - knee) - ang(l1)).signum();
+    let base = ang(unturned);
     let a1 = base + sign * cos_a.acos();
     let elbow = Vec3::new(0.0, n1 * a1.cos(), n1 * a1.sin());
     let to_target =
         Vec3::new(0.0, unturned.y, unturned.z) / unturned.yz().length().max(1e-6) * dist;
     let a2 = ang(to_target - elbow);
     let theta_upper = wrap(a1 - ang(l1));
-    let theta_lower = wrap(wrap(a2 - a1) - rest_bend);
+    let theta_lower = wrap(wrap(a2 - a1) - wrap(ang(l2) - ang(l1)));
     segs.iter()
         .map(|seg| {
             if *seg == carrier {
@@ -1139,6 +1341,8 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3) -> Vec<f32>
                 theta_upper
             } else if *seg == lower {
                 theta_lower
+            } else if *seg == extra {
+                a
             } else {
                 0.0
             }
@@ -1228,8 +1432,10 @@ mod tests {
             segments: rest_state(),
             load: [0.0; 4],
         };
+        // Under the slowest row, so the grounded cat stands rather than starts (the start's shift holds
+        // the integral too).
         let intent = Intent {
-            speed: 1.0,
+            speed: 0.1,
             heading: 0.0,
         };
         let mut air = Controller::new(Gains::default(), 0.2);
@@ -1316,64 +1522,84 @@ mod tests {
         );
     }
 
-    /// R9: `leg_ik` reaches the swing and Search touchdown targets, the paw v·T_st/2 ahead of its standing
-    /// place on the ground, at 0.6, 1.5 and 2.5 m/s (design §9.2), from the rest pose. It reports each miss
-    /// with the target's distance from the leg's root against the chain's length. The hind misses ~30 mm in
-    /// reach (the ankle is held at rest, so hip to paw is a rigid 235 mm two-link); the fore targets are
-    /// beyond the shoulder's reach with the scapula at rest. Both are R9 follow-ups for gait-start/gait-walk.
+    /// Where `set` (in `body.legs[leg]` order, from `rest_state`) puts the paw centre of `leg`: each hinge
+    /// turned about its rest axis at its rest place, distal first, so no turn moves another's axis.
+    fn reached(leg: usize, set: &[f32]) -> Vec3 {
+        let mut moved = rest_state();
+        for (seg, theta) in BODY.legs[leg].iter().zip(set).rev() {
+            let turn = Quat::from_axis_angle(BODY.segments[*seg].hinge.unwrap().axis, *theta);
+            let pivot = moved[*seg].pos;
+            for (i, st) in moved.iter_mut().enumerate() {
+                if super::super::body::descends(&BODY, i, *seg) {
+                    st.pos = pivot + turn * (st.pos - pivot);
+                    st.rot = turn * st.rot;
+                }
+            }
+        }
+        paw_centre(&BODY, &moved, leg).0
+    }
+
+    /// R9 (design §9.2): `leg_ik` reaches the swing and Search touchdown targets, the paw v·T_st/2 ahead of
+    /// its standing place on the ground, at 0.6, 1.5 and 2.5 m/s, from the rest pose. The hind is gated:
+    /// the ankle opens by the least angle within its limit. The fore is reported (scapular reach).
     #[test]
-    #[ignore = "a measurement, not a gate: R9 reports leg_ik's touchdown misses"]
     fn leg_ik_reaches_touchdown_targets() {
         let s = rest_state();
-        let mut misses = Vec::new();
+        let mut hind = Vec::new();
         for (graph, v) in [(Graph::Walk, 0.6), (Graph::Trot, 1.5), (Graph::Gallop, 2.5)] {
             let timing = gait::TABLE.timing(graph, v);
             for (leg, segs) in BODY.legs.iter().enumerate() {
                 let (paw, _) = paw_centre(&BODY, &s, leg);
                 let ahead = (v * timing.stance_s[leg] / 2.0) as f32;
                 let target = paw + Vec3::NEG_Z * ahead - Vec3::Y * TOUCHDOWN_SINK_M;
-                let set = leg_ik(&BODY, &s, leg, target);
-                let mut moved = s.clone();
-                for (seg, theta) in segs.iter().zip(&set) {
-                    let turn =
-                        Quat::from_axis_angle(BODY.segments[*seg].hinge.unwrap().axis, *theta);
-                    let pivot = moved[*seg].pos;
-                    for (i, st) in moved.iter_mut().enumerate() {
-                        if super::super::body::descends(&BODY, i, *seg) {
-                            st.pos = pivot + turn * (st.pos - pivot);
-                            st.rot = turn * st.rot;
-                        }
-                    }
+                let set = leg_ik(&BODY, &s, leg, target, true);
+                // The extra hinge (the scapula, or the ankle) stays within its limits.
+                let extra = if LEGS[leg].1 == Limb::Fore { 0 } else { 3 };
+                for (seg, theta) in segs.iter().zip(&set).skip(extra).take(1) {
+                    let h = BODY.segments[*seg].hinge.unwrap();
+                    assert!(
+                        (h.lo - 1e-6..=h.hi + 1e-6).contains(theta),
+                        "{} {seg}: {theta} outside {}..{}",
+                        LEGS[leg].0,
+                        h.lo,
+                        h.hi
+                    );
                 }
-                let (reached, _) = paw_centre(&BODY, &moved, leg);
-                let miss = reached.distance(target);
-                let root = s[segs[0]].pos;
-                let chain: f32 = segs
-                    .windows(2)
-                    .map(|w| s[w[0]].pos.distance(s[w[1]].pos))
-                    .sum::<f32>()
-                    + s[*segs.last().unwrap()].pos.distance(paw);
+                let miss = reached(leg, &set).distance(target);
+                let over: Vec<usize> = segs
+                    .iter()
+                    .zip(&set)
+                    .filter(|(seg, t)| {
+                        let h = BODY.segments[**seg].hinge.unwrap();
+                        !(h.lo..=h.hi).contains(*t)
+                    })
+                    .map(|(seg, _)| *seg)
+                    .collect();
+                eprintln!("  past their limits: {over:?}");
                 eprintln!(
-                    "  root→target {:.1} mm, chain {:.1} mm, angles {set:.3?}",
-                    root.distance(target) * 1e3,
-                    chain * 1e3
-                );
-                eprintln!(
-                    "{graph:?} {v} m/s, {} {:.0} mm ahead: miss {:.1} mm",
+                    "{graph:?} {v} m/s, {} {:.0} mm ahead: miss {:.1} mm, angles {set:.3?}",
                     LEGS[leg].0,
                     ahead * 1e3,
                     miss * 1e3
                 );
-                if miss > 2e-3 {
-                    misses.push(format!(
-                        "{graph:?} {v} {}: {:.1} mm",
-                        LEGS[leg].0,
-                        miss * 1e3
-                    ));
+                if LEGS[leg].1 == Limb::Hind && miss > 1e-3 {
+                    hind.push(format!("{graph:?} {v} {}: {:.1} mm", LEGS[leg].0, miss * 1e3));
                 }
             }
         }
-        eprintln!("leg_ik misses over 2 mm: {misses:?}");
+        assert!(hind.is_empty(), "hind misses: {hind:?}");
+    }
+
+    #[test]
+    fn least_turn_is_least() {
+        // Reached past ±0.3 rad: the least turn is +0.3 (bisected), not the limit or −0.3's side.
+        let turn = least_turn(-0.5, 1.0, |a| 0.3 - a.abs());
+        assert!((turn - 0.3).abs() < 1e-5, "{turn}");
+        assert_eq!(least_turn(-0.5, 1.0, |_| -1.0), 0.0);
+        // Never reached: the least shortfall, at a limit.
+        assert!((least_turn(-0.5, 1.0, |a| 1.0 - a) - 1.0).abs() < 1e-6);
+        let turn = least_turn(-0.5, 1.0, |a| 0.3 + a);
+        assert!((turn + 0.3).abs() < 1e-5, "{turn}");
     }
 
     #[test]
@@ -1398,31 +1624,16 @@ mod tests {
     #[test]
     fn ik_at_the_rest_paw_gives_the_rest_pose() {
         let s = rest_state();
-        for (leg, segs) in BODY.legs.iter().enumerate() {
+        for leg in 0..4 {
             let (paw, _) = paw_centre(&BODY, &s, leg);
-            for theta in leg_ik(&BODY, &s, leg, paw) {
+            for theta in leg_ik(&BODY, &s, leg, paw, true) {
                 assert!(theta.abs() < 1e-3, "leg {leg}: {theta}");
             }
             // A target lifted and moved forward is reached: forward kinematics agree.
             let target = paw + Vec3::new(0.0, 0.03, -0.02);
-            let set = leg_ik(&BODY, &s, leg, target);
-            let mut moved = s.clone();
-            for (seg, theta) in segs.iter().zip(&set) {
-                let h = BODY.segments[*seg].hinge.unwrap();
-                let turn = Quat::from_axis_angle(h.axis, *theta);
-                let pivot = moved[*seg].pos;
-                for (i, st) in moved.iter_mut().enumerate() {
-                    if super::super::body::descends(&BODY, i, *seg) {
-                        st.pos = pivot + turn * (st.pos - pivot);
-                        st.rot = turn * st.rot;
-                    }
-                }
-            }
-            let (reached, _) = paw_centre(&BODY, &moved, leg);
-            assert!(
-                reached.distance(target) < 2e-3,
-                "leg {leg}: {reached} vs {target}"
-            );
+            let set = leg_ik(&BODY, &s, leg, target, true);
+            let at = reached(leg, &set);
+            assert!(at.distance(target) < 2e-3, "leg {leg}: {at} vs {target}");
         }
     }
 

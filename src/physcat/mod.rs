@@ -142,6 +142,9 @@ pub const PLATFORM_PEAK_MPS: f32 = 0.15;
 /// `p-walk`'s speed, m/s: where the reference's walk bands are measured (`walk_*_at_0.6`).
 pub const WALK_MPS: f32 = 0.6;
 
+/// When `p-start`'s v* leaves 0, s.
+pub const START_S: f32 = 3.0;
+
 /// The ground's long axis, +X, as a yaw (0 faces −Z, as the game's): a scene that travels heads this way,
 /// its ψ* = 0 (design §6), and the cat starts facing it.
 pub const COURSE_YAW: f32 = -std::f32::consts::FRAC_PI_2;
@@ -228,6 +231,14 @@ pub fn scene(name: &str) -> Scene {
             ],
             speed: Vec::new(),
             yaw: 0.0,
+        },
+        // The start (coupling amendment §8): 3 s standing, then v* ramps 0 → 0.6 m/s over 1 s, held to 15 s.
+        "p-start" => Scene {
+            name: "p-start",
+            seconds: 15.0,
+            perturbations: Vec::new(),
+            speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 1.0, WALK_MPS)],
+            yaw: COURSE_YAW,
         },
         // A steady walk: 0.6 m/s along the course for 40 s, from the drop.
         "p-walk" => Scene {
@@ -369,6 +380,11 @@ pub struct Trace {
     pub gravity_limited: bool,
     /// Per segment: (Jᵀ F + g, the cap that way) for the QP's hinges, N·m.
     pub held: Vec<(f32, f32)>,
+    /// Each paw's filtered load n̂, BW (design §3.2).
+    pub filtered: [f64; 4],
+    /// The start's shift while it runs, and the last release (lead, n̂ at it, s) (coupling amendment §4.2).
+    pub start: Option<control::Start>,
+    pub released: Option<(control::Start, f64, f32)>,
     /// What the controller sensed of the segments, and the commands it gave.
     pub segments: Vec<SegmentState>,
     pub commands: Vec<Option<Command>>,
@@ -752,6 +768,9 @@ impl Harness {
             drive_integral: c.drive_integral,
             gravity_limited: c.gravity_limited,
             held: c.held.clone(),
+            filtered: c.filtered,
+            start: c.start,
+            released: c.released,
             commands: self.commands.clone(),
             segments,
         });
