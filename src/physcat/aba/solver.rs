@@ -364,20 +364,29 @@ struct FvBox {
 }
 
 impl FvBox {
-    /// The impulse bounds at end rate `rate`.
-    fn bounds(&self, caps: &dyn CapModel, rate: f64) -> (f64, f64) {
-        let [down, up] = caps.caps(self.link, self.group, self.angle, rate, 1.0);
+    /// The impulse bounds at end rate `rate`, the plant's other hinges at `rates`.
+    fn bounds(&self, caps: &dyn CapModel, rate: f64, rates: &[f64]) -> (f64, f64) {
+        let [down, up] = caps.caps_moving(self.link, self.group, self.angle, rate, 1.0, rates);
         (-self.h * down, self.h * up)
     }
 
     /// The impulse `free` (the row's unclamped one) clamped to the bound at the rate the clamped impulse
     /// gives: the rate is `rate` at impulse `lambda` and moves `rigid` per unit impulse. The bound is the
     /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method.
-    fn clamp(&self, caps: &dyn CapModel, free: f64, lambda: f64, rate: f64, rigid: f64) -> f64 {
+    #[allow(clippy::too_many_arguments)]
+    fn clamp(
+        &self,
+        caps: &dyn CapModel,
+        free: f64,
+        lambda: f64,
+        rate: f64,
+        rigid: f64,
+        rates: &[f64],
+    ) -> f64 {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
-            let [down, up] = caps.caps(self.link, self.group, self.angle, at, 1.0);
+            let [down, up] = caps.caps_moving(self.link, self.group, self.angle, at, 1.0, rates);
             if pulls_up {
                 l - self.h * up
             } else {
@@ -486,6 +495,8 @@ pub struct Aba {
     pub springs: Vec<Spring>,
     /// What each muscle-driven hinge can pull each way: `Settings::caps`' model for this tree.
     pub caps: Arc<dyn CapModel>,
+    /// The hinges' rates at the substep's start, which a cap crossing two hinges reads the other's from.
+    cap_rates: Vec<f64>,
     pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
@@ -583,6 +594,7 @@ impl Aba {
         let n = tree.links.len();
         Self {
             caps: settings.caps.model(&tree),
+            cap_rates: Vec::new(),
             tree,
             settings,
             root_at,
@@ -1121,6 +1133,7 @@ impl Aba {
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
         // can pass a cap the explicit law is under, or pull against a cap of 0.
         let (root_start, qd_start) = (self.root_vel, self.qd.clone());
+        self.cap_rates.clone_from(&qd_start);
         let mut boxed = vec![false; n];
         let mut muscles = Vec::new();
         let contacts = loop {
@@ -1191,7 +1204,9 @@ impl Aba {
             {
                 let th = self.q[i];
                 let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
-                let [down, up] = self.caps.caps(i, g, th, self.qd[i], 1.0);
+                let [down, up] = self
+                    .caps
+                    .caps_moving(i, g, th, self.qd[i], 1.0, &self.cap_rates);
                 if end.abs() > if end >= 0.0 { up } else { down } {
                     boxed[i] = true;
                     crossed = true;
@@ -1397,6 +1412,7 @@ impl Aba {
             return;
         }
         let model = self.caps.clone();
+        let rates = std::mem::take(&mut self.cap_rates);
         let mut w = self.delassus(&rows);
         for (r, kind) in kinds.iter().enumerate() {
             if let Some(gamma) = kind.soft() {
@@ -1434,7 +1450,7 @@ impl Aba {
                 }
                 Kind::Motor { joint, caps, .. } => {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
-                        let (lo, hi) = caps.bounds(&*model, free[r]);
+                        let (lo, hi) = caps.bounds(&*model, free[r], &rates);
                         lambda[r] = l.clamp(lo, hi);
                     }
                     continue;
@@ -1545,7 +1561,7 @@ impl Aba {
                         // fall short.
                         Kind::Motor { caps, gamma, .. } => {
                             let short = target[r] - v;
-                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r]);
+                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
                             let tol = 1e-12 * caps.h;
                             // An impulse past its bound at the rate the others leave it, as a rate.
                             let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
@@ -1604,7 +1620,7 @@ impl Aba {
                             let wrr = w[r * m + r];
                             let free = lambda[r] + (target[r] - vel[r]) / wrr;
                             let rate = vel[r] - gamma * lambda[r];
-                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma);
+                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma, &rates);
                             set(r, l, lambda, vel);
                             r += 1;
                         }
@@ -1778,7 +1794,7 @@ impl Aba {
             }
             if let Kind::Motor { joint, caps, gamma } = *kind {
                 self.warm_motors.push((joint, *l));
-                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l);
+                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l, &rates);
                 let tol = 1e-9 * h;
                 self.capped[joint] = *l >= hi - tol || *l <= lo + tol;
                 self.drive_torque[joint] = *l / h;
@@ -1796,6 +1812,7 @@ impl Aba {
                 self.paw_forces[leg] += (nrm * l[0] + t1 * l[1] + t2 * l[2]) / h;
             }
         }
+        self.cap_rates = rates;
     }
 
     /// Applies impulse `l` along each row: the velocity change through the articulated inertia.
@@ -1927,6 +1944,12 @@ impl Aba {
             }
         }
         out
+    }
+
+    /// The hinges' rates the last substep's caps read the other hinges' from (`CapModel::caps_moving`):
+    /// its starting ones.
+    pub fn cap_rates(&self) -> &[f64] {
+        &self.cap_rates
     }
 
     /// Keeps `bounds` matching `obstacles`: an obstacle's box is rebuilt only when it has moved, turned or
@@ -2422,7 +2445,7 @@ mod tests {
                 let slack = aba.residual + 1e-9;
                 let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
                     .map(|w| {
-                        let [down, up] = aba.caps.caps(i, g, q[i], w, 1.0);
+                        let [down, up] = aba.caps.caps_moving(i, g, q[i], w, 1.0, aba.cap_rates());
                         if tau >= 0.0 { up } else { down }
                     })
                     .into_iter()

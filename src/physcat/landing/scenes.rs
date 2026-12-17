@@ -437,7 +437,8 @@ pub const TRUNK_MEASURED: [(u32, Surface); 3] = [
 pub const MEASURED_UNTIL: &str = "until the slung scapula (#93, M6)";
 /// Single gates reported, not gated (cm, surface, gate): landing tuned on pre-#88 Hill units; reinstated by
 /// fall-e2e's landing retune.
-pub const PRE_HILL88_MEASURED: [(u32, Surface, &str); 2] = [
+pub const PRE_HILL88_MEASURED: [(u32, Surface, &str); 3] = [
+    (30, Surface::Flat, "fore share"),
     (70, Surface::Flat, "total"),
     (90, Surface::Flat, "fore share"),
 ];
