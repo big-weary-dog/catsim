@@ -223,7 +223,7 @@ impl Default for RollPlan {
                 opp_hind_kn: 1.0,
             },
             k3: RollKey {
-                spine_roll: 0.392,
+                spine_roll: 0.150,
                 spine_pitch: -0.136,
                 spine_yaw: -0.882,
                 tgt_fore_abd: 1.0,
