@@ -832,6 +832,11 @@ fn measure(
             last,
         );
         record.state = "Physcat".into();
+        for (leg, (name, ..)) in LEGS.iter().enumerate() {
+            if let Some(paw) = record.paws.get_mut(*name) {
+                paw.in_contact = Some(h.load[leg] > LOADED);
+            }
+        }
         telemetry.records.push(record);
     }
 }

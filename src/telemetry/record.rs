@@ -131,6 +131,28 @@ pub struct PawRecord {
     pub height_m: Option<f32>,
     /// Horizontal velocity of `contact` (x, z) since the previous record of the same kind, m/s.
     pub velocity: Vec2,
+    /// The physics engine's debounced contact of the paw with the ground; `None` where the run did not
+    /// measure it. Not a threshold on `height_m`.
+    #[serde(default)]
+    pub in_contact: Option<bool>,
+}
+
+/// What a rhythm source commanded at one moment, by leg (LF, RF, LH, RH) and girdle (fore, hind). Names
+/// are neutral to the source: a table, a network or a hand-written clock fills them alike.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct GaitRecord {
+    /// Commanded touchdown phase of each leg in the stride, LH = 0, cycles.
+    pub touchdown_phase: [f64; 4],
+    /// Commanded duty factor of each girdle.
+    pub duty: [f64; 2],
+    /// Commanded stride frequency, Hz.
+    pub frequency_hz: f64,
+    /// Commanded speed v*, m/s.
+    pub speed_mps: f64,
+    /// Name of the commanded phase graph.
+    pub graph: String,
+    /// How long each leg's lift-off has been held by the load gate, s.
+    pub load_wait_s: [f32; 4],
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
@@ -175,6 +197,9 @@ pub struct Record {
     /// Centre of mass from the bones and `joints::MASSES`.
     pub centre_of_mass: Option<Vec3>,
     pub camera: Option<CameraRecord>,
+    /// The commanded rhythm, when the run has one.
+    #[serde(default)]
+    pub gait: Option<GaitRecord>,
 }
 
 /// The trunk's skin, read once from the cat's `DqSkinnedMesh`: rest positions in the cat root's space,
@@ -422,6 +447,7 @@ impl Record {
                     contact,
                     height_m: ground.height_above(contact),
                     velocity,
+                    in_contact: None,
                 },
             );
         }
@@ -473,6 +499,7 @@ impl Record {
             trunk: None,
             centre_of_mass: skeleton.centre_of_mass(),
             camera: None,
+            gait: None,
         }
     }
 }
@@ -580,6 +607,7 @@ mod tests {
                         contact: Vec3::new(0.1, 0.0, 0.2),
                         height_m: None,
                         velocity: Vec2::new(0.5, 0.0),
+                        in_contact: Some(true),
                     },
                 )]),
                 trunk: Some(TrunkRecord {
@@ -592,6 +620,14 @@ mod tests {
                     aim: Vec3::NEG_Z,
                     fov_deg: 62.0,
                     distance_m: 0.9,
+                }),
+                gait: Some(GaitRecord {
+                    touchdown_phase: [0.5, 0.0, 0.0, 0.5],
+                    duty: [0.6, 0.6],
+                    frequency_hz: 2.0,
+                    speed_mps: 1.0,
+                    graph: "walk".into(),
+                    load_wait_s: [0.0, 0.01, 0.0, 0.0],
                 }),
             }],
         }
