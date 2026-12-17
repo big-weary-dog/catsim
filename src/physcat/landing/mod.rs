@@ -68,8 +68,8 @@ pub struct Tuning {
     pub reach: Pose,
     pub crouch: Pose,
     /// The stance hold, per N·m of the hinge group's mean strength (N·m/rad), and its damping time
-    /// (c = k × this, s): the engine bench's stiffness (`aba::harness::HOLD_STIFFNESS`), but over three times
-    /// its damping, which leaves the landed cat rocking fore and aft for over a second [E].
+    /// (c = k × this, s): the engine bench's stiffness (`aba::harness::HOLD_STIFFNESS`), but five times its
+    /// damping: with less, the landed cat rocks fore and aft for over a second [E].
     pub hold: f64,
     pub hold_damping_s: f64,
     /// In flight and preactivated, the stiffness as a share of the hold's.
@@ -106,7 +106,7 @@ impl Default for Tuning {
                 ankle: 0.7,
             },
             hold: 7.9,
-            hold_damping_s: 0.1,
+            hold_damping_s: 0.15,
             reach_share: 0.5,
             preactive_share: 1.5,
             absorb: 2.0,
