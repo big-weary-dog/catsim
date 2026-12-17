@@ -31,7 +31,8 @@
 //!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no
 //!    moment there, so it is exactly conserved.
 
-use avian3d::prelude::{ContactManifold, SimpleCollider};
+use avian3d::parry::shape::SharedShape;
+use avian3d::prelude::{ColliderAabb, ContactManifold, SimpleCollider};
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
 use std::sync::Arc;
@@ -39,7 +40,7 @@ use std::sync::Arc;
 use super::caps::{CapModel, Caps};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
-use super::world::{Obstacle, Touch, touches};
+use super::world::{Obstacle, Touch, overlap, shape_bounds, touches_near};
 use crate::physcat::muscle::Group;
 
 /// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
@@ -465,6 +466,15 @@ fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec
 /// The ground's push on each paw over the last substep, world, N.
 pub type PawForces = [DVec3; 4];
 
+/// An obstacle's bounds and the pose and shape they were built for.
+#[derive(Clone)]
+struct Bounds {
+    at: DVec3,
+    rot: DQuat,
+    shape: SharedShape,
+    aabb: ColliderAabb,
+}
+
 /// The solver and the cat's state: the root's pose and spatial velocity, and each hinge's angle and rate.
 #[derive(Clone)]
 pub struct Aba {
@@ -532,6 +542,8 @@ pub struct Aba {
     acc: Vec<Motion>,
     manifolds: Vec<ContactManifold>,
     found: Vec<Touch>,
+    /// Each obstacle's bounds, kept while it stays put (the broad phase).
+    bounds: Vec<Bounds>,
 }
 
 /// A muscle-driven hinge's drive as a soft joint row: the target rate, the compliance, and the impulse
@@ -620,6 +632,7 @@ impl Aba {
             acc: vec![Motion::ZERO; n],
             manifolds: Vec::new(),
             found: Vec::new(),
+            bounds: Vec::new(),
         }
     }
 
@@ -1855,8 +1868,14 @@ impl Aba {
     /// move in the substep (its centre's speed and its spin times its reach, at the free motion's velocities),
     /// so a fast tail tip cannot sink before its contact exists. Contacts are found after the free motion,
     /// from the substep's starting pose.
+    ///
+    /// Broad phase: each shape's box is built once, the obstacles' bounds are kept while they stay put,
+    /// and only the obstacles meeting the box around all the shapes are tested shape by shape; the
+    /// pairs, and so the contacts and their order, are those of testing every pair.
     fn contacts(&mut self, h: f64) -> Vec<Contact> {
-        let mut out = Vec::new();
+        self.refresh_bounds();
+        let mut shapes = Vec::new();
+        let mut all: Option<ColliderAabb> = None;
         for (i, l) in self.tree.links.iter().enumerate() {
             for (si, shape) in l.shapes.iter().enumerate() {
                 let at = self.at[i] + self.rot[i] * shape.offset;
@@ -1869,37 +1888,53 @@ impl Aba {
                 let travel =
                     self.vel[i].at(at).length() + self.vel[i].w.length() * f64::from(reach);
                 let margin = self.settings.margin + travel * h;
-                for (oi, o) in self.obstacles.iter().enumerate() {
-                    touches(
-                        &shape.collider,
-                        at,
-                        self.rot[i],
-                        o,
-                        margin,
-                        &mut self.manifolds,
-                        &mut self.found,
-                    );
-                    // parry clips a whole face, so a capsule can bring points far past the margin.
-                    for (pi, t) in self
-                        .found
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, t)| t.gap <= margin)
-                    {
-                        out.push(Contact {
-                            body: i,
-                            touch: *t,
-                            obstacle_vel: o.vel,
-                            friction: f64::from(
-                                shape.friction.combine(o.friction).dynamic_coefficient,
-                            ),
-                            restitution: f64::from(
-                                shape.restitution.combine(o.restitution).coefficient,
-                            ),
-                            key: (i, si, oi, pi),
-                            paw: shape.paw,
-                        });
-                    }
+                let b = shape_bounds(&shape.collider, at, self.rot[i], margin);
+                all = Some(all.map_or(b, |a| a.merged(b)));
+                shapes.push((i, si, at, margin, b));
+            }
+        }
+        let Some(all) = all else {
+            return Vec::new();
+        };
+        let near: Vec<usize> = (0..self.obstacles.len())
+            .filter(|&oi| overlap(&all, &self.bounds[oi].aabb))
+            .collect();
+        let mut out = Vec::new();
+        for (i, si, at, margin, b) in shapes {
+            let shape = &self.tree.links[i].shapes[si];
+            for &oi in &near {
+                if !overlap(&b, &self.bounds[oi].aabb) {
+                    continue;
+                }
+                let o = &self.obstacles[oi];
+                touches_near(
+                    &shape.collider,
+                    at,
+                    self.rot[i],
+                    &b,
+                    o,
+                    margin,
+                    &mut self.manifolds,
+                    &mut self.found,
+                );
+                // parry clips a whole face, so a capsule can bring points far past the margin.
+                for (pi, t) in self
+                    .found
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.gap <= margin)
+                {
+                    out.push(Contact {
+                        body: i,
+                        touch: *t,
+                        obstacle_vel: o.vel,
+                        friction: f64::from(shape.friction.combine(o.friction).dynamic_coefficient),
+                        restitution: f64::from(
+                            shape.restitution.combine(o.restitution).coefficient,
+                        ),
+                        key: (i, si, oi, pi),
+                        paw: shape.paw,
+                    });
                 }
             }
         }
@@ -1910,6 +1945,32 @@ impl Aba {
     /// its starting ones.
     pub fn cap_rates(&self) -> &[f64] {
         &self.cap_rates
+    }
+
+    /// Keeps `bounds` matching `obstacles`: an obstacle's box is rebuilt only when it has moved, turned or
+    /// been given another shape.
+    fn refresh_bounds(&mut self) {
+        self.bounds.truncate(self.obstacles.len());
+        for (oi, o) in self.obstacles.iter().enumerate() {
+            let kept = self.bounds.get(oi).is_some_and(|b| {
+                b.at == o.at
+                    && b.rot == o.rot
+                    && Arc::ptr_eq(&b.shape.0, &o.collider.shape_scaled().0)
+            });
+            if kept {
+                continue;
+            }
+            let b = Bounds {
+                at: o.at,
+                rot: o.rot,
+                shape: o.collider.shape_scaled().clone(),
+                aabb: o.bounds(),
+            };
+            match self.bounds.get_mut(oi) {
+                Some(slot) => *slot = b,
+                None => self.bounds.push(b),
+            }
+        }
     }
 
     /// Each link's origin, rotation, centre-of-mass velocity and angular velocity.
@@ -2070,6 +2131,90 @@ mod tests {
         aba.step(0.5);
         let (_, _, v, _) = aba.states()[0];
         assert!((v.y + 9.81 * 0.5).abs() < 1e-9, "{v}");
+    }
+
+    /// The broad phase finds the contacts testing every shape against every obstacle finds, in the same
+    /// order: the cat tumbling down through 64 boxes, some turned, every substep of 1 s.
+    #[test]
+    fn the_broad_phase_misses_no_contact() {
+        use crate::physcat::aba::world::touches;
+        let mut obstacles = vec![Obstacle::cuboid(
+            DVec3::new(0.0, -0.5, 0.0),
+            DVec3::new(20.0, 1.0, 20.0),
+            DQuat::IDENTITY,
+        )];
+        for k in 0..63 {
+            let f = f64::from(k);
+            let at = DVec3::new(
+                (f * 0.37).sin() * 0.6,
+                0.05 + (f * 0.11).fract() * 0.5,
+                (f * 0.53).cos() * 0.6,
+            );
+            let size = DVec3::new(0.08 + (f * 0.07).fract() * 0.2, 0.05, 0.1);
+            obstacles.push(Obstacle::cuboid(
+                at,
+                size,
+                DQuat::from_rotation_y(f) * DQuat::from_rotation_x(0.3 * f.sin()),
+            ));
+        }
+        let tree = Tree::cat();
+        let n = tree.links.len();
+        let mut aba = Aba::new(
+            tree,
+            Settings::default(),
+            DVec3::new(0.0, 0.9, 0.0),
+            DQuat::from_rotation_x(0.4),
+            &vec![0.0; n],
+        );
+        aba.obstacles = obstacles;
+        aba.root_vel = Motion {
+            w: DVec3::new(1.0, 2.0, -0.5),
+            v: DVec3::new(0.3, 0.0, 0.2),
+        };
+        let h = 1.0 / 240.0 / f64::from(aba.settings.substeps);
+        let (mut found, mut pairs) = (0, 0);
+        for _ in 0..240 * aba.settings.substeps {
+            aba.states();
+            let got: Vec<_> = aba.contacts(h).iter().map(|c| (c.key, c.touch)).collect();
+            let mut want = Vec::new();
+            let (mut scratch, mut out) = (Vec::new(), Vec::new());
+            for (i, l) in aba.tree.links.iter().enumerate() {
+                for (si, shape) in l.shapes.iter().enumerate() {
+                    let at = aba.at[i] + aba.rot[i] * shape.offset;
+                    let reach = shape
+                        .collider
+                        .aabb(Vec3::ZERO, Quat::IDENTITY, 0.0)
+                        .size()
+                        .length()
+                        / 2.0;
+                    let travel =
+                        aba.vel[i].at(at).length() + aba.vel[i].w.length() * f64::from(reach);
+                    let margin = aba.settings.margin + travel * h;
+                    for (oi, o) in aba.obstacles.iter().enumerate() {
+                        touches(
+                            &shape.collider,
+                            at,
+                            aba.rot[i],
+                            o,
+                            margin,
+                            &mut scratch,
+                            &mut out,
+                        );
+                        pairs += usize::from(!out.is_empty());
+                        for (pi, t) in out.iter().enumerate().filter(|(_, t)| t.gap <= margin) {
+                            want.push(((i, si, oi, pi), *t));
+                        }
+                    }
+                }
+            }
+            assert_eq!(got, want);
+            found += got.len();
+            aba.step(h);
+        }
+        assert!(
+            found > 1000 && pairs > 1000,
+            "{found} contacts, {pairs} pairs"
+        );
     }
 
     /// The cat tumbling free: no gravity, drive, limit or contact, its root turning and every hinge

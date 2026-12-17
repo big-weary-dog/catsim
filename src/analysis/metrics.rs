@@ -870,7 +870,7 @@ fn joint_height(records: &[&Record], joint: &str) -> f64 {
     }))
 }
 
-fn stance(standing: &[&Record]) -> Vec<(&'static str, f64, &'static str)> {
+pub(crate) fn stance(standing: &[&Record]) -> Vec<(&'static str, f64, &'static str)> {
     let fore = ["LF", "RF"];
     let hind = ["LH", "RH"];
     vec![
