@@ -1,6 +1,6 @@
 //! The landing's drops and gates, on the engine at physcat's rate (240 Hz × 2 substeps): the 31-body cat,
 //! its paws on the pad, released at rest nose down (`PITCH_RAD`) with its lowest paw `height` over flat
-//! ground or over a ledge whose edge is `LEDGE_EDGE_M` ahead of its fore paws.
+//! ground or over a ledge whose edge is `LEDGE_EDGE_M` ahead of where its fore paws touch down in the flat drop.
 //!
 //! `landing_gates` runs every drop and asserts the gates; `landing_report` (ignored, with
 //! `PHYSCAT_LANDING_OUT` set) writes the table and the side-view clips:
@@ -501,7 +501,6 @@ fn landing_report() {
 
 /// The gates, on every drop.
 #[test]
-#[ignore = "slow: 9 drops of the 31-body cat; run in release"]
 fn landing_gates() {
     let mut failed = Vec::new();
     for (height, surface) in scenes() {
