@@ -1272,10 +1272,12 @@ mod tests {
     }
 
     /// R9: `leg_ik` reaches the swing and Search touchdown targets, the paw v·T_st/2 ahead of its standing
-    /// place on the ground, at 0.6, 1.5 and 2.5 m/s (design §9.2), from the rest pose. A measurement: it
-    /// reports each miss with the target's distance from the leg's root against the chain's length.
+    /// place on the ground, at 0.6, 1.5 and 2.5 m/s (design §9.2), from the rest pose. It reports each miss
+    /// with the target's distance from the leg's root against the chain's length. The hind misses ~30 mm in
+    /// reach (the ankle is held at rest, so hip to paw is a rigid 235 mm two-link); the fore targets are
+    /// beyond the shoulder's reach with the scapula at rest. Both are R9 follow-ups for gait-start/gait-walk.
     #[test]
-    #[ignore = "measurement (R9): the hind misses ~30 mm in reach, the fore walk target is out of reach"]
+    #[ignore = "a measurement, not a gate: R9 reports leg_ik's touchdown misses"]
     fn leg_ik_reaches_touchdown_targets() {
         let s = rest_state();
         let mut misses = Vec::new();
