@@ -22,7 +22,7 @@ use crate::physcat::control::{SegmentState, hinge_angle};
 use crate::physcat::{self, PHYSICS_HZ, Perturbation, SUBSTEPS, Scene, gains, muscle, scene};
 use crate::reference::CatReference;
 use crate::telemetry::joints::{LEGS, Limb, bone_of};
-use crate::telemetry::record::{Record, Telemetry};
+use crate::telemetry::record::{LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry};
 
 /// G1's harness measures (`gate.rs`, private there): joint gap, how far and how soon the pelvis is back.
 const MAX_JOINT_GAP_M: f32 = 0.001;
@@ -970,7 +970,6 @@ fn energy() {
 #[test]
 #[ignore = "a measurement"]
 fn cost() {
-    let g = gains();
     let mut text = String::from(
         "| bodies | substeps | PGS sweeps | ms/frame (median of 3) | stood | max paw depth (mm) |\n|---|---|---|---|---|---|\n",
     );
@@ -984,13 +983,8 @@ fn cost() {
                     substeps,
                     ..Settings::default()
                 };
-                let mut aba = harness::stance(
-                    tree.clone(),
-                    settings,
-                    &g,
-                    vec![harness::ground()],
-                    Vec3::ZERO,
-                );
+                let mut aba =
+                    harness::stance(tree.clone(), settings, vec![harness::ground()], Vec3::ZERO);
                 let y0 = aba.root_at.y;
                 let t = Instant::now();
                 let steps = (4.0 * PHYSICS_HZ) as usize;
@@ -1065,7 +1059,6 @@ fn landing() {
                     let mut aba = harness::stance(
                         tree.clone(),
                         settings,
-                        &gains(),
                         vec![harness::ground()],
                         Vec3::Y * cm as f32 / 100.0,
                     );
@@ -1107,68 +1100,204 @@ fn landing() {
     write("landing", &text);
 }
 
+/// The limp drop: the cat held by the stance law at 0.3 m over a box edge (a 10 cm box turned 0.4 rad on
+/// the ground), every hinge then only damped, so contacts and limits pile up on its light head, tail and
+/// limb chains.
+fn limp_drop(tree: Tree, settings: Settings) -> Aba {
+    let obstacles = vec![
+        harness::ground(),
+        Obstacle::cuboid(
+            DVec3::new(0.0, 0.05, -0.6),
+            DVec3::new(1.0, 0.1, 1.0),
+            DQuat::from_rotation_y(0.4),
+        ),
+    ];
+    let mut aba = harness::stance(tree, settings, obstacles, Vec3::Y * 0.3);
+    for d in aba.drives.iter_mut().skip(1) {
+        *d = Drive::Law {
+            k: 0.0,
+            c: 0.005,
+            theta_eq: 0.0,
+            group: None,
+        };
+    }
+    aba
+}
+
+/// The solve's variants: stage 2's plain PGS, then limits warm-started, then the limits' block solve every
+/// few sweeps.
+fn solve_variants() -> Vec<(&'static str, Settings)> {
+    let plain = Settings {
+        warm_limits: false,
+        limit_block_every: 0,
+        ..Settings::default()
+    };
+    vec![
+        ("PGS (stage 2)", plain),
+        (
+            "+ warm limits",
+            Settings {
+                warm_limits: true,
+                ..plain
+            },
+        ),
+        (
+            "+ limit block every 5",
+            Settings {
+                limit_block_every: 5,
+                ..Settings::default()
+            },
+        ),
+        (
+            "+ limit block every 3 (default)",
+            Settings {
+                limit_block_every: 3,
+                ..Settings::default()
+            },
+        ),
+        (
+            "+ limit block every sweep",
+            Settings {
+                limit_block_every: 1,
+                ..Settings::default()
+            },
+        ),
+    ]
+}
+
+/// The median, 90th percentile and worst of `res`.
+fn spread(res: &mut [f64]) -> (f64, f64, f64) {
+    res.sort_by(f64::total_cmp);
+    let n = res.len();
+    (res[n / 2], res[n * 9 / 10], res[n - 1])
+}
+
 /// PGS sweeps against the constraint error left (`residual`, m/s or rad/s): standing (stance law, 1 s) and
-/// a limp drop across a box edge (damped joints, the first 1.5 s, where contacts and limits pile up), at 18
-/// and 31 bodies. The worst and median residual of the substeps with any rows, and the cost.
+/// the limp drop (the first 1.5 s, where contacts and limits pile up), at 18 and 31 bodies, for each of the
+/// solve's variants. Each run follows its own trajectory. The median and worst residual of the substeps
+/// with any rows, the mean sweeps and kept block solves per substep, and the cost.
 #[test]
 #[ignore = "a measurement"]
 fn sweeps() {
     let mut text = String::from(
-        "| bodies | scene | sweeps | median residual | worst residual | most rows | ms/frame |\n|---|---|---|---|---|---|---|\n",
+        "| bodies | scene | solve | sweeps at most | median residual | worst residual | mean sweeps | mean block solves | most rows | ms/frame |\n|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
         for limp in [false, true] {
-            for iterations in [10, 20, 30, 60, 120] {
-                let settings = Settings {
-                    iterations,
-                    ..Settings::default()
-                };
-                let (obstacles, offset) = if limp {
-                    (
-                        vec![
-                            harness::ground(),
-                            Obstacle::cuboid(
-                                DVec3::new(0.0, 0.05, -0.6),
-                                DVec3::new(1.0, 0.1, 1.0),
-                                DQuat::from_rotation_y(0.4),
-                            ),
-                        ],
-                        Vec3::Y * 0.3,
-                    )
-                } else {
-                    (vec![harness::ground()], Vec3::ZERO)
-                };
-                let mut aba = harness::stance(tree.clone(), settings, &gains(), obstacles, offset);
-                if limp {
-                    for d in aba.drives.iter_mut().skip(1) {
-                        *d = Drive::Law {
-                            k: 0.0,
-                            c: 0.005,
-                            theta_eq: 0.0,
-                            group: None,
-                        };
+            for (name, variant) in solve_variants() {
+                for iterations in [10, 20, 30, 60, 120] {
+                    let settings = Settings {
+                        iterations,
+                        ..variant
+                    };
+                    let mut aba = if limp {
+                        limp_drop(tree.clone(), settings)
+                    } else {
+                        harness::stance(tree.clone(), settings, vec![harness::ground()], Vec3::ZERO)
+                    };
+                    let (mut res, mut rows, mut sweeps, mut solves) =
+                        (Vec::new(), 0, 0usize, 0usize);
+                    let t = Instant::now();
+                    let steps = (1.5 * PHYSICS_HZ) as usize;
+                    for _ in 0..steps {
+                        aba.step(1.0 / PHYSICS_HZ);
+                        if aba.rows > 0 {
+                            res.push(aba.residual);
+                            rows = rows.max(aba.rows);
+                            sweeps += aba.sweeps;
+                            solves += aba.solves;
+                        }
                     }
+                    let ms = t.elapsed().as_secs_f64() / steps as f64 * 4e3;
+                    let k = res.len().max(1) as f64;
+                    let (median, _, worst) = spread(&mut res);
+                    text += &format!(
+                        "| {bodies} | {} | {name} | {iterations} | {median:.4} | {worst:.3} | {:.1} | {:.2} | {rows} | {ms:.3} |\n",
+                        if limp { "limp drop" } else { "standing" },
+                        sweeps as f64 / k,
+                        solves as f64 / k,
+                    );
                 }
-                let (mut res, mut rows) = (Vec::new(), 0);
-                let t = Instant::now();
-                let steps = (1.5 * PHYSICS_HZ) as usize;
-                for _ in 0..steps {
-                    aba.step(1.0 / PHYSICS_HZ);
-                    if aba.rows > 0 {
-                        res.push(aba.residual);
-                        rows = rows.max(aba.rows);
-                    }
-                }
-                let ms = t.elapsed().as_secs_f64() / steps as f64 * 4e3;
-                res.sort_by(f64::total_cmp);
-                text += &format!(
-                    "| {bodies} | {} | {iterations} | {:.4} | {:.3} | {rows} | {ms:.3} |\n",
-                    if limp { "limp drop" } else { "standing" },
-                    res[res.len() / 2],
-                    res[res.len() - 1],
-                );
             }
         }
     }
     write("sweeps", &text);
+}
+
+/// The solve's variants on the same problems: the limp drop stepped by the default solve for 1.5 s, and at
+/// each step every variant steps a copy of the cat once, at 30 sweeps at most. A run that follows its own
+/// trajectory meets different pile-ups, so this is the fair comparison of residuals.
+#[test]
+#[ignore = "a measurement"]
+fn same_problems() {
+    let mut text = String::from(
+        "| bodies | solve | median residual | 90th percentile | worst residual | mean sweeps | ms/frame |\n|---|---|---|---|---|---|---|\n",
+    );
+    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
+        let variants = solve_variants();
+        let mut aba = limp_drop(tree, Settings::default());
+        let mut res = vec![Vec::new(); variants.len()];
+        let mut sweeps = vec![0usize; variants.len()];
+        let mut times = vec![0.0; variants.len()];
+        let steps = (1.5 * PHYSICS_HZ) as usize;
+        for _ in 0..steps {
+            for (k, (_, settings)) in variants.iter().enumerate() {
+                let mut copy = aba.clone();
+                copy.settings = *settings;
+                let t = Instant::now();
+                copy.step(1.0 / PHYSICS_HZ);
+                times[k] += t.elapsed().as_secs_f64();
+                if copy.rows > 0 {
+                    res[k].push(copy.residual);
+                    sweeps[k] += copy.sweeps;
+                }
+            }
+            aba.step(1.0 / PHYSICS_HZ);
+        }
+        for (k, (name, _)) in variants.iter().enumerate() {
+            let n = res[k].len().max(1) as f64;
+            let (median, p90, worst) = spread(&mut res[k]);
+            text += &format!(
+                "| {bodies} | {name} | {median:.4} | {p90:.4} | {worst:.3} | {:.1} | {:.3} |\n",
+                sweeps[k] as f64 / n,
+                times[k] / steps as f64 * 4e3
+            );
+        }
+    }
+    write("same-problems", &text);
+}
+
+/// Clips of the 31-body limp drop, 2 s, under stage 2's plain PGS and under the default solve.
+#[test]
+#[ignore = "a measurement"]
+fn limp_clips() {
+    let variants = solve_variants();
+    for (tag, settings) in [("pgs", variants[0].1), ("block", Settings::default())] {
+        let mut aba = limp_drop(Tree::anatomy31(), settings);
+        let mut telemetry = Telemetry {
+            version: SCHEMA_VERSION,
+            scene: format!("limp-drop-31-{tag}"),
+            course: "physcat".into(),
+            render_hz: PHYSICS_HZ as f32,
+            fixed_hz: PHYSICS_HZ as f32,
+            records: Vec::new(),
+        };
+        let mut last: LastPaws = None;
+        for step in 0..(2.0 * PHYSICS_HZ) as usize {
+            aba.step(1.0 / PHYSICS_HZ);
+            let (bones, root) = harness::tree_bones(&mut aba);
+            let mut record = Record::from_bones(
+                RecordKind::Fixed,
+                (step + 1) as f32 / PHYSICS_HZ as f32,
+                &bones,
+                root,
+                None,
+                &harness::BoxGround(&aba.obstacles),
+                &mut last,
+            );
+            record.state = "Physcat".into();
+            telemetry.records.push(record);
+        }
+        clips(&telemetry, &telemetry.scene.clone(), 0.0, 2.1);
+    }
 }

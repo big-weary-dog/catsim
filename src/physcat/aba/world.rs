@@ -71,6 +71,9 @@ pub struct Touch {
     pub gap: f64,
 }
 
+/// How far past a shape and its margin the part of a box it meets reaches (m).
+const CLIP_PAD_M: f64 = 0.05;
+
 /// The touches between `collider` at `at`, `rot` and `obstacle`, within `margin`, into `out` (cleared).
 /// `scratch` is reused between calls.
 pub fn touches(
@@ -88,12 +91,29 @@ pub fn touches(
     if !obstacle.near(b.min, b.max) {
         return;
     }
+    // parry works in f32, and against a box far larger than the shape (the 500 m ground) its answers drift
+    // by millimetres, both the manifold and the distance: a sunk capsule end goes missing, or a point is
+    // found 4 mm off. So a box meets the shape as the part of it near the shape: clipped, in the box's own
+    // frame, to a cube about the shape's centre that reaches past the shape and the margin by `CLIP_PAD_M`.
+    // The faces near the shape are the box's own; the cut faces are out of reach.
+    let (o_at, o_collider) = match obstacle.collider.shape_scaled().as_cuboid() {
+        Some(cuboid) => {
+            let half = cuboid.half_extents.as_dvec3();
+            let reach = f64::from((b.max - b.min).length()) / 2.0 + CLIP_PAD_M;
+            let centre = obstacle.rot.inverse() * (DVec3::from(b.center()) - obstacle.at);
+            let (lo, hi) = ((centre - reach).max(-half), (centre + reach).min(half));
+            let size = hi - lo;
+            let part = Collider::cuboid(size.x as f32, size.y as f32, size.z as f32);
+            (obstacle.at + obstacle.rot * ((lo + hi) / 2.0), part)
+        }
+        None => (obstacle.at, obstacle.collider.clone()),
+    };
     contact_manifolds(
         collider,
         p,
         r,
-        &obstacle.collider,
-        obstacle.at.as_vec3(),
+        &o_collider,
+        o_at.as_vec3(),
         obstacle.rot.as_quat(),
         margin as f32,
         scratch,
@@ -193,6 +213,27 @@ mod tests {
                 "{t:?}"
             );
             assert!(t.point.y.abs() < 1e-5, "{t:?}");
+        }
+    }
+
+    /// A femur's capsule sunk 4 mm into the 500 m ground at a slant, a pose where parry, given the whole
+    /// ground, finds no touch: it touches 4 mm deep, along the ground's normal, on the ground's top.
+    #[test]
+    fn a_capsule_sunk_into_the_long_ground() {
+        let ground = crate::physcat::aba::harness::ground();
+        let rod =
+            Collider::capsule_endpoints(0.024, Vec3::ZERO, Vec3::new(0.0, -0.097_437, -0.022_495));
+        let at = DVec3::new(-0.039_06, 0.112_39, 0.219_88);
+        let rot = DQuat::from_array([0.003_995, -0.022_088, -0.161_002, 0.986_699]).normalize();
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        touches(&rod, at, rot, &ground, 0.02, &mut scratch, &mut out);
+        let deepest = out.iter().map(|t| t.gap).fold(f64::MAX, f64::min);
+        assert!((deepest + 0.004).abs() < 2e-4, "{out:?}");
+        for t in &out {
+            assert!(
+                t.normal.distance(DVec3::Y) < 1e-5 && t.point.y.abs() < 1e-5,
+                "{t:?}"
+            );
         }
     }
 }

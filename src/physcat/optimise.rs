@@ -13,11 +13,22 @@
 //!
 //! **Score (§6.2).** A candidate's score is (V, J): V the constraint violation in max form, J the effort,
 //! ranked V first. Neither reads `Run::objective`. Terms whose signals do not exist yet are 0:
-//! - J's k/k_max (the trace has no commanded stiffness);
 //! - V's walking slip per metre (no rolling allowance is measured in p-stand yet);
 //! - the 1.25× margin: `platform_velocity` keeps its peak at any displacement, so at 1.25 × 5 cm its ramp
 //!   is negative; the margin rollouts use the gated magnitude in the three directions;
 //! - the second seed: the harness has no noise, so a second seed reruns the first.
+//!
+//! Standing V also holds the stand gates' clauses beyond §6.2, measured as they measure them, so no optimum
+//! sits outside them (resting on the joint limits is free of work and activation): the hips' height
+//! against `stance_hip_height` and the paw track's pin (G1), the stance hinges' limit margin (item 2's
+//! `LIMIT_MARGIN_DEG`) and the load split (item 8's `SPLIT_BAND`). A standing objective also scores
+//! `run_still`, the 30 s stand from contact the quiet-stand gates measure (`score_still`), and takes the
+//! hinge-rate gate's check as a precondition at the candidate's stance setting. The log prints each new
+//! best's V terms.
+//!
+//! **Margin (§6.2).** The rollouts turn the pushes and platform translations ±45°, not the tows: a turned
+//! tow is a side load, and a feet-in-place stance isn't asked to hold one (cats step to it; the side tow is
+//! `p-stand-tow-lateral`, reported).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,8 +38,13 @@ use serde::{Deserialize, Serialize};
 
 use super::body::BODY;
 use super::cma::{Cma, Score};
-use super::control::Gains;
-use super::{GAINS_PATH, Perturbation, Run, Scene, gains, muscle, run, scene};
+use super::control::{Gains, MAX_STIFFNESS_PER_RAD};
+use super::rates::hinge_rates_are_quiet;
+use super::{
+    DRIFT_DEG, GAINS_PATH, LIMIT_MARGIN_DEG, LOAD_SUM_BW, Perturbation, Run, SPLIT_BAND, STILL_S,
+    Scene, TRACK_PIN_M, Trace, fore_shares, gains, hip_height, muscle, paw_track, run, run_still,
+    scene, stance_ranges, worst_load_sum,
+};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
@@ -40,8 +56,10 @@ const GENERATIONS: usize = 100;
 /// Initial step, in log units: a factor of about 1.5 either way.
 const STEP: f64 = 0.4;
 const SEED: u64 = 1;
+/// The start's height and pitch loops' slowest decay, 1/s [E]: `TRUNK_DECAY_MIN` with a quarter's margin.
+const START_TRUNK_DECAY: f32 = 2.5;
 /// The number of gains searched.
-const DIMENSIONS: usize = 20;
+const DIMENSIONS: usize = 22;
 
 /// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
 /// perturbation; footfalls half of 4 per reference stride.
@@ -68,7 +86,9 @@ fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     }
 }
 
-/// A scene's rollouts (§6.2 margin): with perturbations, one per direction in `MARGIN_YAWS_DEG`.
+/// A scene's rollouts (§6.2 margin): with perturbations, one per direction in `MARGIN_YAWS_DEG`. The pushes
+/// and platform translations turn; the tows don't, since a tow turned 45° has a 0.07 BW side part, the side
+/// load the feet-in-place stance isn't asked to hold (cats step to it).
 fn rollouts(base: &Scene) -> Vec<Scene> {
     if base.perturbations.is_empty() {
         return vec![base.clone()];
@@ -82,6 +102,9 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
                 *p = match *p {
                     Perturbation::Push(v) => Perturbation::Push(turn * v),
                     Perturbation::Platform(d) => Perturbation::Platform(turn * d),
+                    // Unturned: a turned tow is a side load, which the feet-in-place stance isn't asked to
+                    // hold (`p-stand-tow-lateral` is reported, not gated).
+                    Perturbation::Tow(f) => Perturbation::Tow(f),
                 };
             }
             s
@@ -108,9 +131,11 @@ fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
         g.roll_zeta,
         g.lateral_hz,
         g.lateral_zeta,
+        g.lateral_i,
         g.capture,
         g.heading,
         g.clearance_m,
+        g.posture,
     ]
 }
 
@@ -133,9 +158,11 @@ fn from_array(a: [f32; DIMENSIONS]) -> Gains {
         roll_zeta: a[14],
         lateral_hz: a[15],
         lateral_zeta: a[16],
-        capture: a[17],
-        heading: a[18],
-        clearance_m: a[19],
+        lateral_i: a[17],
+        capture: a[18],
+        heading: a[19],
+        clearance_m: a[20],
+        posture: a[21],
     }
 }
 
@@ -159,8 +186,40 @@ fn wrap(a: f32) -> f32 {
     (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
-/// V and J of one finished rollout (§6.2).
-fn score(scene: &Scene, run: &Run) -> Score {
+/// V's terms by name, summed over rollouts in the optimiser's log.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Terms(Vec<(&'static str, f32)>);
+
+impl Terms {
+    fn add(&mut self, name: &'static str, v: f32) {
+        match self.0.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, sum)) => *sum += v,
+            None => self.0.push((name, v)),
+        }
+    }
+
+    fn merge(&mut self, other: &Terms) {
+        for &(name, v) in &other.0 {
+            self.add(name, v);
+        }
+    }
+
+    fn sum(&self) -> f32 {
+        self.0.iter().map(|(_, v)| v).sum()
+    }
+}
+
+impl std::fmt::Display for Terms {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        for (name, v) in self.0.iter().filter(|(_, v)| *v != 0.0) {
+            write!(f, " {name} {v:.4}")?;
+        }
+        Ok(())
+    }
+}
+
+/// V and J of one finished rollout (§6.2), and V's terms.
+fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
     let records: Vec<&Record> = run
         .telemetry
         .as_ref()
@@ -185,7 +244,7 @@ fn score(scene: &Scene, run: &Run) -> Score {
         .collect();
     let standing = settled.iter().sum::<f32>() / settled.len().max(1) as f32;
 
-    let mut v = 0.0;
+    let mut v = Terms::default();
     let fall = run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t);
     // Distance along the heading over [t₀, T], and its target ∫v*.
     let mut d = 0.0;
@@ -200,13 +259,13 @@ fn score(scene: &Scene, run: &Run) -> Score {
         }
         let (lo, hi) = (DISTANCE_BAND.0 * wanted, DISTANCE_BAND.1 * wanted);
         short = (1.0 - d / lo).max(0.0);
-        v += (d / hi - 1.0).max(0.0);
+        v.add("distance", (d / hi - 1.0).max(0.0));
         // Footfalls after t₀, against half of 4 per reference stride over the distance covered.
         let after: Vec<&Record> = records.iter().copied().filter(|r| r.t >= t0).collect();
         let n_foot: usize = footfalls(&after).stances.iter().map(Vec::len).sum();
         let n_lo = FOOTFALL_SHARE * 4.0 * d.max(0.0) / stride_length(target(t0));
         if n_lo > 0.0 {
-            v += (1.0 - n_foot as f32 / n_lo).max(0.0);
+            v.add("footfalls", (1.0 - n_foot as f32 / n_lo).max(0.0));
         }
         // Stance slip per metre walked: stubbed (no rolling allowance from p-stand yet).
     } else {
@@ -220,9 +279,50 @@ fn score(scene: &Scene, run: &Run) -> Score {
             .into_iter()
             .fold(0.0, f64::max) as f32;
         let s_hi = CatReference::get().check("foot_slip_stance").max as f32;
-        v += (slip / s_hi - 1.0).max(0.0);
+        v.add("slip", (slip / s_hi - 1.0).max(0.0));
+        // Standing height (G1): the hips over the settled second against `stance_hip_height`'s band.
+        let hips: Vec<f32> = records
+            .iter()
+            .filter(|r| (quiet_end - 1.0..quiet_end).contains(&r.t))
+            .map(|r| hip_height(r))
+            .collect();
+        let hip = hips.iter().sum::<f32>() / hips.len().max(1) as f32;
+        let band = CatReference::get().check("stance_hip_height");
+        v.add(
+            "hip height",
+            (band.min as f32 / hip.max(1e-3) - 1.0).max(0.0)
+                + (hip / band.max as f32 - 1.0).max(0.0),
+        );
+        // Limit margin (item 2): the stance hinge nearest a joint limit over the quiet window after 1 s,
+        // 0 at `LIMIT_MARGIN_DEG` or more, 1 on the limit.
+        let rows: Vec<&Trace> = run
+            .trace
+            .iter()
+            .filter(|t| (1.0..quiet_end).contains(&t.t))
+            .collect();
+        let nearest = stance_ranges(&rows)
+            .iter()
+            .map(|r| r.margin.to_degrees())
+            .fold(f32::INFINITY, f32::min);
+        v.add("limit margin", (1.0 - nearest / LIMIT_MARGIN_DEG).max(0.0));
+        // Paw track (G1's pin) and load split (item 8's band), over the same window.
+        let reference = CatReference::get();
+        for (limb, legs) in [("fore", [0, 1]), ("hind", [2, 3])] {
+            let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
+            v.add(
+                "track",
+                ((paw_track(&rows, legs) - want).abs() / TRACK_PIN_M - 1.0).max(0.0),
+            );
+        }
+        let loads = BODY.standing_loads();
+        let standing = loads[0] + loads[1];
+        let split = fore_shares(&rows)
+            .iter()
+            .map(|s| (s - standing).abs())
+            .fold(0.0, f32::max);
+        v.add("split", (split / SPLIT_BAND - 1.0).max(0.0));
     }
-    v += fall.max(short);
+    v.add("fall", fall.max(short));
 
     // Mean heading error of the rear half, over [t₀, T] when travelling.
     let from = onset.map_or(0.0, |t| t + DISTANCE_AFTER_ONSET_S);
@@ -233,33 +333,108 @@ fn score(scene: &Scene, run: &Run) -> Score {
         .map(|b| wrap(yaw(b.rotation) - scene.yaw))
         .collect();
     let mean_error = errors.iter().sum::<f32>() / errors.len().max(1) as f32;
-    v += (mean_error.abs() / HEADING_DEG.to_radians() - 1.0).max(0.0);
+    v.add(
+        "heading",
+        (mean_error.abs() / HEADING_DEG.to_radians() - 1.0).max(0.0),
+    );
 
-    // Recovery: the last time after each perturbation the pelvis is off standing height; never back by
-    // the end counts the time left.
+    // Recovery (G1): the last time after each platform translation, before the next perturbation, the
+    // pelvis is off standing height; never back by then counts the whole window.
     let end = records.last().map_or(big_t, |r| r.t);
-    for (at, _) in &scene.perturbations {
+    for (at, _) in scene
+        .perturbations
+        .iter()
+        .filter(|(_, p)| matches!(p, Perturbation::Platform(_)))
+    {
+        let next = scene.next_perturbation(*at);
         let last_off = records
             .iter()
             .rev()
+            .skip_while(|r| r.t >= next)
             .take_while(|r| r.t > *at)
             .find(|r| (pelvis(r) - standing).abs() > HEIGHT_BACK_M)
             .map_or(*at, |r| r.t);
-        let t_recover = if last_off < end - 0.5 {
+        let t_recover = if last_off < next.min(end) - 0.5 {
             last_off - at
         } else {
-            big_t - at
+            next - at
         };
-        v += (t_recover / RECOVER_S - 1.0).max(0.0);
+        v.add("recovery", (t_recover / RECOVER_S - 1.0).max(0.0));
     }
 
     // J: positive hinge work per weight and distance (standing: the standing hip height), plus the mean
-    // of Σ a_j², a_j = |τ_j|/τmax_j + k_j/k_max,j (k_j stubbed to 0).
+    // of Σ a_j².
     let body = &*BODY;
+    let (work, effort) = work_and_effort(&run.trace, dt);
+    let length = if onset.is_some() { d } else { standing };
+    let j = work / (body.total_mass * 9.81 * length.max(1e-3)) + effort / big_t;
+    (
+        Score {
+            violation: f64::from(v.sum()),
+            effort: f64::from(j),
+        },
+        v,
+    )
+}
+
+/// V's terms on `run_still`: the clauses the quiet-stand gates hold there, measured as they measure them,
+/// from 1 s on: a fall, the stance hinges' limit margin and drift (item 2's `LIMIT_MARGIN_DEG` and
+/// `DRIFT_DEG`), the loads' sum (item 4's `LOAD_SUM_BW`) and the load split (item 7's `SPLIT_BAND`).
+fn score_still(run: &Run) -> Terms {
+    let mut v = Terms::default();
+    v.add(
+        "still fall",
+        run.fell_at
+            .map_or(0.0, |t| (STILL_S - t).max(0.0) / STILL_S),
+    );
+    let rows: Vec<&Trace> = run.trace.iter().filter(|t| t.t >= 1.0).collect();
+    let ranges = stance_ranges(&rows);
+    let nearest = ranges
+        .iter()
+        .map(|r| r.margin.to_degrees())
+        .fold(f32::INFINITY, f32::min);
+    v.add("still margin", (1.0 - nearest / LIMIT_MARGIN_DEG).max(0.0));
+    let drift = ranges
+        .iter()
+        .map(|r| (r.hi - r.lo).to_degrees())
+        .fold(0.0, f32::max);
+    v.add("still drift", (drift / DRIFT_DEG - 1.0).max(0.0));
+    let (_, sum) = worst_load_sum(&rows);
+    v.add(
+        "still load sum",
+        ((sum - 1.0).abs() / LOAD_SUM_BW - 1.0).max(0.0),
+    );
+    let all: Vec<&Trace> = run.trace.iter().collect();
+    let loads = BODY.standing_loads();
+    let split = fore_shares(&all)
+        .iter()
+        .skip(1)
+        .map(|s| (s - (loads[0] + loads[1])).abs())
+        .fold(0.0, f32::max);
+    v.add("still split", (split / SPLIT_BAND - 1.0).max(0.0));
+    v
+}
+
+/// A hinge's activation a_j = |τ_j|/τmax_j + k_j/k_max,j (design §9.1 item 6), with `applied` its torque
+/// after the cap and `k` its commanded stiffness; k_max,j = `MAX_STIFFNESS_PER_RAD` × its strength (the
+/// controller's: the mean of its two directions' τmax).
+fn activation(group: muscle::Group, applied: f32, k: f32) -> f32 {
+    let strength = muscle::strength(group);
+    let tau_max = if applied >= 0.0 {
+        strength.plus.tau_max
+    } else {
+        strength.minus.tau_max
+    };
+    let k_max = MAX_STIFFNESS_PER_RAD * 0.5 * (strength.plus.tau_max + strength.minus.tau_max);
+    applied.abs() / tau_max + k / k_max
+}
+
+/// Over `trace`: the positive hinge work, J, and ∫ Σ a_j² dt.
+fn work_and_effort(trace: &[Trace], dt: f32) -> (f32, f32) {
     let mut work = 0.0;
     let mut effort = 0.0;
-    for (s, next) in run.trace.iter().zip(run.trace.iter().skip(1)) {
-        for (i, seg) in body.segments.iter().enumerate() {
+    for (s, next) in trace.iter().zip(trace.iter().skip(1)) {
+        for (i, seg) in BODY.segments.iter().enumerate() {
             let Some(hinge) = seg.hinge else {
                 continue;
             };
@@ -267,38 +442,35 @@ fn score(scene: &Scene, run: &Run) -> Score {
             let applied = tau.signum() * tau.abs().min(cap);
             let rate = (next.angles[i] - s.angles[i]) / dt;
             work += (applied * rate).max(0.0) * dt;
-            let strength = muscle::strength(hinge.group);
-            let tau_max = if applied >= 0.0 {
-                strength.plus.tau_max
-            } else {
-                strength.minus.tau_max
-            };
-            let stiffness_share = 0.0;
-            let a = applied.abs() / tau_max + stiffness_share;
+            let a = activation(hinge.group, applied, s.stiffness[i]);
             effort += a * a * dt;
         }
     }
-    let length = if onset.is_some() { d } else { standing };
-    let j = work / (body.total_mass * 9.81 * length.max(1e-3)) + effort / big_t;
-    Score {
-        violation: f64::from(v),
-        effort: f64::from(j),
-    }
+    (work, effort)
 }
 
 /// A candidate's score: V summed over every rollout, J summed over scenes of the mean over each scene's
-/// rollouts.
-fn evaluate(gains: Gains, scenes: &[&'static str]) -> Score {
-    if !gains.feasible() {
-        return Score {
-            violation: UNSCORABLE,
-            effort: UNSCORABLE,
-        };
+/// rollouts, and V's terms. A standing objective adds `run_still`'s terms to V. Gains no cat could have, or
+/// whose stance setting rings the hinge rates (`hinge_rates_are_quiet`, the gate's own check), are
+/// unscorable.
+fn evaluate(gains: Gains, scenes: &[&'static str]) -> (Score, Terms) {
+    let unscorable = || {
+        (
+            Score {
+                violation: UNSCORABLE,
+                effort: UNSCORABLE,
+            },
+            Terms::default(),
+        )
+    };
+    if !gains.feasible() || hinge_rates_are_quiet(&gains).is_err() {
+        return unscorable();
     }
     let mut total = Score {
         violation: 0.0,
         effort: 0.0,
     };
+    let mut terms = Terms::default();
     for name in scenes {
         let variants = rollouts(&scene(name));
         for s in &variants {
@@ -307,15 +479,24 @@ fn evaluate(gains: Gains, scenes: &[&'static str]) -> Score {
                 // A hinge too stiff for the substep panics in `motor_setting`: unscorable, not fatal.
                 std::panic::catch_unwind(|| score(s, &run(s, gains, true)))
             };
-            let one = one.unwrap_or(Score {
-                violation: UNSCORABLE,
-                effort: UNSCORABLE,
-            });
+            let (one, t) = one.unwrap_or_else(|_| unscorable());
             total.violation += one.violation;
             total.effort += one.effort / variants.len() as f64;
+            terms.merge(&t);
         }
     }
-    total
+    if scenes.contains(&"p-stand") {
+        let still = {
+            let _slot = Slot::take();
+            std::panic::catch_unwind(|| score_still(&run_still(gains)))
+        };
+        let Ok(t) = still else {
+            return unscorable();
+        };
+        total.violation += f64::from(t.sum());
+        terms.merge(&t);
+    }
+    (total, terms)
 }
 
 /// What `--resume` reads: the search, and what it searches about.
@@ -394,7 +575,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
         }
         _ => Saved {
             objective: args.name.clone(),
-            start: gains(),
+            // The trunk-loop bounds (design §7) at a margin, so the search starts inside them.
+            start: gains().with_trunk_decay(START_TRUNK_DECAY),
             cma: Cma::new(vec![0.0; DIMENSIONS], STEP, POPULATION, SEED),
         },
     };
@@ -425,7 +607,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         let population = saved.cma.ask().to_vec();
         save(&path, &saved)?;
         let start = saved.start;
-        let scores: Vec<Score> = std::thread::scope(|s| {
+        let results: Vec<(Score, Terms)> = std::thread::scope(|s| {
             let jobs: Vec<_> = population
                 .iter()
                 .map(|x| {
@@ -437,6 +619,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 .map(|j| j.join().expect("a scoring thread"))
                 .collect()
         });
+        let scores: Vec<Score> = results.iter().map(|r| r.0).collect();
         let before = saved.cma.best.as_ref().map(|b| b.1);
         saved.cma.tell(&scores);
         save(&path, &saved)?;
@@ -454,6 +637,11 @@ pub fn main(args: &[String]) -> Result<(), String> {
             saved.cma.sigma,
             started.elapsed().as_secs_f64()
         );
+        if before != Some(best)
+            && let Some((_, terms)) = results.iter().find(|r| r.0 == best)
+        {
+            println!("  new best's V terms:{terms}");
+        }
     }
     let _ = std::panic::take_hook();
     let best = saved
@@ -477,6 +665,30 @@ fn write_gains(g: &Gains) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stiffness_counts_in_the_effort() {
+        let group = muscle::Group::Knee;
+        let st = muscle::strength(group);
+        let k_max = MAX_STIFFNESS_PER_RAD * 0.5 * (st.plus.tau_max + st.minus.tau_max);
+        assert!((activation(group, 0.0, k_max) - 1.0).abs() < 1e-6);
+        let n = BODY.segments.len();
+        let trace = |k: f32| -> Vec<Trace> {
+            (0..3)
+                .map(|step| Trace {
+                    t: step as f32 / 240.0,
+                    angles: vec![0.01 * step as f32; n],
+                    hinges: vec![(0.2, 1.0); n],
+                    stiffness: vec![k; n],
+                    ..default()
+                })
+                .collect()
+        };
+        let (work_soft, soft) = work_and_effort(&trace(1.0), 1.0 / 240.0);
+        let (work_stiff, stiff) = work_and_effort(&trace(4.0), 1.0 / 240.0);
+        assert_eq!(work_soft, work_stiff);
+        assert!(stiff > soft, "{stiff} vs {soft}");
+    }
 
     #[test]
     fn gains_round_trip() {
@@ -504,6 +716,29 @@ mod tests {
         };
         assert!((d.length() - super::super::PLATFORM_M).abs() < 1e-6);
         assert_eq!(rollouts(&scene("p-walk")).len(), 1);
+    }
+
+    #[test]
+    fn margin_rollouts_leave_the_tows_unturned() {
+        let base = Scene {
+            name: "margin",
+            seconds: 4.0,
+            perturbations: vec![
+                (1.0, Perturbation::Push(Vec3::X)),
+                (2.0, Perturbation::Platform(Vec3::NEG_X)),
+                (3.0, Perturbation::Tow(Vec3::NEG_Z)),
+            ],
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        for turned in &rollouts(&base)[1..] {
+            let p: Vec<Perturbation> = turned.perturbations.iter().map(|(_, p)| *p).collect();
+            let (Perturbation::Push(push), Perturbation::Platform(platform)) = (p[0], p[1]) else {
+                panic!("{p:?}");
+            };
+            assert!(push.z.abs() > 0.5 && platform.z.abs() > 0.5, "{p:?}");
+            assert_eq!(p[2], Perturbation::Tow(Vec3::NEG_Z));
+        }
     }
 
     #[test]

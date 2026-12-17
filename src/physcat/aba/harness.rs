@@ -125,17 +125,18 @@ impl Plant for AbaCat {
     }
 }
 
+/// The bench's own stance hold, per radian per N·m of the hinge group's mean strength [E: the shipped
+/// avian gains when the bench was built]. The bench's, not the shipped gains, so retuning those for avian does
+/// not move the solver's tests; fitting the hold to the ABA cat will replace it.
+pub const HOLD_STIFFNESS: f64 = 7.9;
+/// The stance hold's damping time, c = k × this (s) [E: as `HOLD_STIFFNESS`].
+pub const HOLD_DAMPING_S: f64 = 0.03;
+
 /// `tree` standing on `obstacles` facing `yaw`, moved by `offset`: its root where `AbaCat::new` puts the
 /// 18-body cat's, the limb hinges at `BODY`'s standing angles (by name) and the rest at rest, and every hinge
-/// held there by the stance law, as the scale bench holds it: k = `stance_stiffness` × the hinge group's
-/// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `stance_damping_s`.
-pub fn stance(
-    tree: Tree,
-    settings: Settings,
-    gains: &Gains,
-    obstacles: Vec<Obstacle>,
-    offset: Vec3,
-) -> Aba {
+/// held there by the stance law, as the scale bench holds it: k = `HOLD_STIFFNESS` × the hinge group's
+/// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `HOLD_DAMPING_S`.
+pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: Vec3) -> Aba {
     let cat = AbaCat::new(settings, 0.0, 0.0, offset);
     let standing = BODY.standing_angles();
     let n = tree.links.len();
@@ -161,10 +162,10 @@ pub fn stance(
             let s = muscle::strength(g);
             0.5 * (s.plus.tau_max + s.minus.tau_max)
         });
-        let k = f64::from(gains.stance_stiffness * strength);
+        let k = HOLD_STIFFNESS * f64::from(strength);
         aba.drives[i] = Drive::Law {
             k,
-            c: k * f64::from(gains.stance_damping_s),
+            c: k * HOLD_DAMPING_S,
             theta_eq: angles[i],
             group: None,
         };
@@ -391,6 +392,86 @@ pub fn bones(s: &[SegmentState]) -> (Bones, Transform) {
         if let Some((_, leg)) = tips.iter().find(|(n, _)| *n == def.name) {
             let (c, radius) = control::paw_centre(body, s, *leg);
             t.translation = c - Vec3::Y * radius;
+        }
+        let parent = def.parent.map_or(root, |p| world[p]);
+        local.push((def.name, parent.rotation.inverse() * t.rotation));
+        world.insert(def.name.to_string(), t);
+    }
+    (Bones { world, local }, root)
+}
+
+/// The skeleton's bones on any tree's links (the 31-body cat's too), and the root, for a record of a run
+/// that has no `BODY` segments: each bone rides the body link named as its `BODY` segment (the limbs), or
+/// else the nearest axial body link to its rest place (the 31-body cat's spine, neck, head and tail, each
+/// link spanning its origin to twice its centre of mass). Toe tips sit at their paw sphere's lowest point.
+pub fn tree_bones(aba: &mut Aba) -> (Bones, Transform) {
+    let states = aba.states();
+    let tree = &aba.tree;
+    let rest = rest_root_space();
+    let named: Vec<&str> = BODY.segments.iter().map(|s| s.name).collect();
+    let axial: Vec<usize> = (0..tree.links.len())
+        .filter(|&i| tree.links[i].is_body() && !named.contains(&tree.links[i].name.as_str()))
+        .collect();
+    let link_of = |bone: &str, at: DVec3| -> usize {
+        let seg = BODY.segments[BODY.bone_segment[bone]].name;
+        tree.links
+            .iter()
+            .position(|l| l.name == seg)
+            .unwrap_or_else(|| {
+                let off = |i: &usize| {
+                    let l = &tree.links[*i];
+                    let (a, b) = (l.origin, 2.0 * l.com - l.origin);
+                    let t =
+                        ((at - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+                    at.distance(a.lerp(b, t))
+                };
+                *axial
+                    .iter()
+                    .min_by(|x, y| off(x).total_cmp(&off(y)))
+                    .expect("an axial link")
+            })
+    };
+    let pose = |i: usize| (states[i].0.as_vec3(), states[i].1.as_quat());
+    let (root_at, root_rot) = pose(0);
+    let f = root_rot * Vec3::NEG_Z;
+    let root = Transform::from_translation(root_at.with_y(0.0))
+        .with_rotation(Quat::from_rotation_y((-f.x).atan2(-f.z)));
+    let tips: Vec<(&str, usize)> = LEGS
+        .iter()
+        .enumerate()
+        .map(|(leg, (_, limb, side))| {
+            let joint = match limb {
+                Limb::Fore => "fore_contact",
+                Limb::Hind => "hind_contact",
+            };
+            (bone_of(joint, *side).expect("contact bone").0, leg)
+        })
+        .collect();
+    let mut world: BTreeMap<String, Transform> = BTreeMap::new();
+    let mut local = Vec::new();
+    for def in BONES.iter() {
+        let r = rest[def.name];
+        let i = link_of(def.name, d3(r.translation));
+        let (at, rot) = pose(i);
+        let origin = tree.links[i].origin.as_vec3();
+        let mut t = Transform::from_translation(at + rot * (r.translation - origin))
+            .with_rotation(rot * r.rotation);
+        if let Some((_, leg)) = tips.iter().find(|(n, _)| *n == def.name) {
+            let paw = tree.links.iter().enumerate().find_map(|(k, l)| {
+                l.shapes
+                    .iter()
+                    .find(|s| s.paw == Some(*leg))
+                    .map(|s| (k, s))
+            });
+            if let Some((k, shape)) = paw {
+                let (at, rot) = pose(k);
+                let radius = shape
+                    .collider
+                    .shape_scaled()
+                    .as_ball()
+                    .map_or(0.0, |b| b.radius);
+                t.translation = at + rot * shape.offset.as_vec3() - Vec3::Y * radius;
+            }
         }
         let parent = def.parent.map_or(root, |p| world[p]);
         local.push((def.name, parent.rotation.inverse() * t.rotation));

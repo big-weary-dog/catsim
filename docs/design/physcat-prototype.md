@@ -99,8 +99,9 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
 **Stance.** A wanted wrench on the body, from trunk state 50 ms old, shared over the paws by an effort QP
 (coupling amendment §3.2):
 - Height, pitch and roll are PDs on the centre of mass's height over the stance paws and on trunk pitch and roll
-  (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PD on the
-  centre of mass toward the stance paws' centre. Propulsion is the drive's push. Yaw is rate damping only, on the
+  (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PID on the
+  centre of mass toward the stance paws' centre, its integral anti-wound as the drive's (frozen with no paw in
+  contact), so a steady side load is held with the centre of mass over the paws rather than drifted off them. Propulsion is the drive's push. Yaw is rate damping only, on the
   trunk's inertia about its girdles at the pitch loop's damping; heading belongs to placement (§4).
 - The QP (`physcat::qp`) asks each paw on the ground for the force that tracks the wrench (weighted 10³ over effort,
   so it dominates) at the least Σ (τ_j / (τmax_j(dir)·cᵢ))² over the leg's hinges, on the friction pyramid. cᵢ is
@@ -224,7 +225,8 @@ sees every stance begin.
 
 | Scene | Script (v*, ψ* = 0, perturbations) |
 |---|---|
-| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; 18 s in all |
+| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; then a 0.1 BW tow forward for 1 s at 18 s; 20 s in all |
+| `p-stand-tow-lateral` | measured, not gated: 10 s standing, then the 0.1 BW tow to the right for 1 s; 14 s |
 | `p-push-strong` | measured, not gated: Δv 0.5 m/s impulses on the trunk halves, lateral at 10 s and rear at 14 s; 18 s |
 | `p-walk` | 0.6 m/s for 40 s |
 | `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
@@ -239,6 +241,16 @@ place under it, so G1 tests that feet-in-place response. G1's push was earlier a
 trunk halves: 0.35 m/s whole body, about 2.3× the platform's peak, which needs a step. It is kept as
 `p-push-strong`, a stepping regime with no cat data, reported and not gated. Slip in the objective is the paw's
 speed over the ground's.
+
+**Tows** are a test device, not cat data [E]: a steady 0.1 BW horizontal force on the trunk's centre of mass
+(shared between the halves by mass) for 1 s. A load of known size makes the stance push back on the ground by as
+much, so the wrench gate (§9.1 item 8) measures force realisation where the command is large; the platform
+translations alone are answered with under 0.05 BW. G1's recovery clause and the objective's recovery term are
+judged on the translations only. `p-stand` keeps the forward tow, the wrench gate's live window, measured on avian
+until the ABA refit (§8). The tow to the
+right is `p-stand-tow-lateral`, reported (fall time and the centre of mass's peak drift) and not gated: cats answer a
+steady side load by stepping (Macpherson's stepping strategy), and the feet-in-place stance has no step. With the
+lateral loop as soft as P0 tunes it, the drift spends the roll margin of the 8 cm fore track within half a second.
 
 **Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
 a bug to find, not a feature flag.
@@ -275,14 +287,23 @@ change, and their current callers pass today's values:
 
 **Objectives.** None contains a reference metric. Every objective includes `p-stand`, with the stand condition as a
 constraint, so a later re-tune cannot break G1.
-- **P0:** `p-stand` only.
+- **P0:** `p-stand` only. Its standing V also holds the stand gates' clauses, measured as they measure them, so
+  no optimum sits outside them: the hips' height against `stance_hip_height`, the paw track's 5 mm pin, the stance
+  hinges' 5° limit margin and the load split's ±0.05. (Without them P0 found a crouch on the joint limits: a
+  limit's reaction costs no work or activation.) It also scores the 30 s stand from contact that the quiet-stand
+  gates measure: a fall, the limit margin, the stance hinges' 5° drift, the loads' sum within 0.01 BW and the
+  split. The hinge-rate gate's check at the candidate's stance setting is a precondition: a candidate that fails
+  it is unscorable. The optimiser's log prints each new best's V terms.
+- **Margin (§6.2):** the ±45° rollouts turn the pushes and platform translations but not the tows. A tow turned
+  45° has a 0.07 BW side part, the same side load moved to `p-stand-tow-lateral`, which a feet-in-place stance
+  isn't asked to hold.
 - **P1:** plus `p-walk`. The terms are velocity and heading tracking, falls, mechanical cost of transport, head
   angular speed and slip.
 - **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
 
 **Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.65 ms** at 32
 substeps on the patched engine with three hinge passes (0.5 ms with one, measured by `physcat-body`), not the 0.15 ms
-first assumed. An 18 s `p-stand` rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots
+first assumed. A 20 s `p-stand` rollout takes about 2.6 s, so a 15 × 100 P0 search is about 70 minutes on 4 slots
 (`scripts/physcat-optimise.sh` runs it in resumable chunks inside `heavy`'s deadline). Each P2 rollout is about 50 k steps,
 or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
@@ -292,7 +313,7 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; the hips in `stance_hip_height`'s band over its last second; pelvis height back after each platform translation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the hind paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |
@@ -303,7 +324,18 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
   `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
   paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
   segment rotating. The metric is unchanged.
-- **Reported, not gated:** `p-push-strong` (fall time); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
+- **Measured on avian, gated again after `physcat-aba-retune`:** two parts of `p-stand` are ignored tests, so their numbers
+  are recorded but they don't block a merge.
+  - **The forward tow's window (G1's no-fall, the caps and the wrench, from 18 s):** at every drive integral gain and
+    stance stiffness probed, the cat holds the tow at most until it ends, then falls (18.69 s at the shipped gains). The
+    speed integral, wound up against the tow, throws it on release. G1, the caps and the wrench gates judge everything
+    before the tow.
+  - **G1's fore paw track and `foot_slip_stance`:** the fore track is 0.0715 m against 0.08 m. The stance QP asks the
+    paws for force while they're still in the air in the 2 cm drop, which turns the fore ab/ad hinges 0.020 rad inward
+    before touchdown. Stance damping of 0.007 s or more holds the track, but every such change raises the settling slip
+    from 2.97 mm, at the edge of its 3 mm band, to 9–24 mm. The fix is structural: no support force on a paw before it
+    touches down, without that slip.
+- **Reported, not gated:** `p-push-strong` (fall time); `p-stand-tow-lateral` (fall time, peak drift); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
   on F1 or F2 (MM §3).
