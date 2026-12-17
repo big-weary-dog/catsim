@@ -6,18 +6,20 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use bevy::math::DVec3;
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
 use super::model::{Tree, d3};
-use super::solver::{Aabb, Aba, Drive, Settings};
+use super::solver::{Aba, Drive, Settings};
+use super::world::Obstacle;
+use avian3d::prelude::Friction;
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::physcat::body::{BODY, FRONT, REAR};
 use crate::physcat::control::{self, Controller, Gains, SegmentState, Sensed};
 use crate::physcat::muscle::{self, Command};
 use crate::physcat::{
-    DROP_M, GROUND_WIDTH_M, GROUND_X, PHYSICS_HZ, Perturbation, Scene, platform_velocity,
+    DROP_M, FRICTION, GROUND_WIDTH_M, GROUND_X, PHYSICS_HZ, Perturbation, Scene, platform_velocity,
 };
 use crate::telemetry::joints::{LEGS, Limb, bone_of};
 use crate::telemetry::record::{
@@ -40,13 +42,16 @@ pub struct AbaCat {
 /// The ground's thickness, as the harness's.
 const GROUND_DEPTH_M: f64 = 1.0;
 
-/// The harness's ground: a box from `GROUND_X`, `GROUND_WIDTH_M` wide, its top at y = 0.
-pub fn ground() -> Aabb {
+/// The harness's ground: a box from `GROUND_X`, `GROUND_WIDTH_M` wide, its top at y = 0, with physcat's
+/// friction.
+pub fn ground() -> Obstacle {
     let (a, b) = (f64::from(GROUND_X.0), f64::from(GROUND_X.1));
-    Aabb::new(
+    Obstacle::cuboid(
         DVec3::new((a + b) / 2.0, -GROUND_DEPTH_M / 2.0, 0.0),
         DVec3::new(b - a, GROUND_DEPTH_M, f64::from(GROUND_WIDTH_M)),
+        DQuat::IDENTITY,
     )
+    .with_friction(Friction::new(FRICTION))
 }
 
 impl AbaCat {
@@ -120,32 +125,62 @@ impl Plant for AbaCat {
     }
 }
 
-/// The ground under a point among the world's boxes: the highest top below it.
-pub struct BoxGround<'a>(pub &'a [Aabb]);
+/// `tree` standing on `obstacles` facing `yaw`, moved by `offset`: its root where `AbaCat::new` puts the
+/// 18-body cat's, the limb hinges at `BODY`'s standing angles (by name) and the rest at rest, and every hinge
+/// held there by the stance law, as the scale bench holds it: k = `stance_stiffness` × the hinge group's
+/// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `stance_damping_s`.
+pub fn stance(tree: Tree, settings: Settings, gains: &Gains, obstacles: Vec<Obstacle>, offset: Vec3) -> Aba {
+    let cat = AbaCat::new(settings, 0.0, 0.0, offset);
+    let standing = BODY.standing_angles();
+    let n = tree.links.len();
+    let of = |name: &str| BODY.segments.iter().position(|s| s.name == name);
+    let angles: Vec<f64> = tree
+        .links
+        .iter()
+        .map(|l| of(&l.name).map_or(0.0, |i| f64::from(standing[i])))
+        .collect();
+    let groups: Vec<_> = tree
+        .links
+        .iter()
+        .map(|l| of(&l.name).and_then(|i| BODY.segments[i].hinge).map(|h| h.group))
+        .collect();
+    let mut aba = Aba::new(tree, settings, cat.aba.root_at, cat.aba.root_rot, &angles);
+    aba.obstacles = obstacles;
+    for i in 1..n {
+        let strength = groups[i].map_or(2.3, |g| {
+            let s = muscle::strength(g);
+            0.5 * (s.plus.tau_max + s.minus.tau_max)
+        });
+        let k = f64::from(gains.stance_stiffness * strength);
+        aba.drives[i] = Drive::Law {
+            k,
+            c: k * f64::from(gains.stance_damping_s),
+            theta_eq: angles[i],
+            group: None,
+        };
+    }
+    aba
+}
+
+/// The ground under a point among the world's obstacles: the highest top below it (within 0.5 m above).
+pub struct BoxGround<'a>(pub &'a [Obstacle]);
 
 impl GroundProbe for BoxGround<'_> {
     fn height_above(&self, at: Vec3) -> Option<f32> {
         let p = d3(at);
         self.0
             .iter()
-            .filter(|b| {
-                (b.min.x..=b.max.x).contains(&p.x)
-                    && (b.min.z..=b.max.z).contains(&p.z)
-                    && b.max.y <= p.y + 0.5
-            })
-            .map(|b| b.max.y)
-            .fold(None, |best: Option<f64>, top| {
-                Some(best.map_or(top, |t| t.max(top)))
-            })
+            .filter_map(|o| o.top_below(p, 0.5))
+            .filter(|top| *top <= p.y + 0.5)
+            .reduce(f64::max)
             .map(|top| (p.y - top) as f32)
     }
 }
 
-/// Where a scene puts the cat and what it stands on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Layout {
     /// The boxes; the first is the platform the scene's translations move.
-    pub boxes: Vec<Aabb>,
+    pub boxes: Vec<Obstacle>,
     /// The cat's spawn offset, and the height its paws start over.
     pub offset: Vec3,
     pub floor: f32,
@@ -189,7 +224,7 @@ pub struct Step {
 pub fn run(scene: &Scene, gains: Gains, settings: Settings, layout: &Layout) -> AbaRun {
     let body = &*BODY;
     let mut cat = AbaCat::new(settings, scene.yaw, layout.floor, layout.offset);
-    cat.aba.boxes = layout.boxes.clone();
+    cat.aba.obstacles = layout.boxes.clone();
     let standing_height = {
         let lowest: Vec<f32> = body
             .standing_paws()
@@ -227,7 +262,7 @@ pub fn run(scene: &Scene, gains: Gains, settings: Settings, layout: &Layout) -> 
         let t = step as f32 / PHYSICS_HZ as f32;
         // Perturb: the platform's velocity, and pushes.
         let v = d3(platform_velocity(scene, t));
-        if let Some(platform) = cat.aba.boxes.first_mut() {
+        if let Some(platform) = cat.aba.obstacles.first_mut() {
             platform.vel = v;
         }
         for (at, p) in &scene.perturbations {
@@ -258,9 +293,8 @@ pub fn run(scene: &Scene, gains: Gains, settings: Settings, layout: &Layout) -> 
         cat.step(&commands, dt);
         solver += tick.elapsed().as_secs_f64();
         let dv = v * f64::from(dt);
-        if let Some(platform) = cat.aba.boxes.first_mut() {
-            platform.min += dv;
-            platform.max += dv;
+        if let Some(platform) = cat.aba.obstacles.first_mut() {
+            platform.at += dv;
         }
 
         // Measure, as the harness's `measure`.
@@ -293,7 +327,7 @@ pub fn run(scene: &Scene, gains: Gains, settings: Settings, layout: &Layout) -> 
                 rotation: s[REAR].rot,
                 velocity: s[REAR].vel,
             }),
-            &BoxGround(&cat.aba.boxes),
+            &BoxGround(&cat.aba.obstacles),
             &mut last,
         );
         record.state = "Physcat".into();

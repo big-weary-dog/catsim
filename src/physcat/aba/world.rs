@@ -1,0 +1,153 @@
+//! The world as the solver meets it: obstacles with avian colliders at any pose (rotated boxes, platforms),
+//! and the narrowphase between them and the cat's shapes, avian's own (`contact_manifolds`, parry's
+//! shape-pair dispatch).
+
+use avian3d::collision::collider::contact_query::contact_manifolds;
+use avian3d::prelude::{Collider, ContactManifold, Friction, Restitution, SimpleCollider};
+use bevy::math::{DQuat, DVec3};
+use bevy::prelude::*;
+
+/// One shape of the world, moving at `vel` (a platform) or still.
+#[derive(Debug, Clone)]
+pub struct Obstacle {
+    pub collider: Collider,
+    pub at: DVec3,
+    pub rot: DQuat,
+    pub vel: DVec3,
+    pub friction: Friction,
+    pub restitution: Restitution,
+}
+
+impl Obstacle {
+    /// A box of `size` centred at `centre`, turned `rot`, with avian's default material (as physcat's
+    /// world blocks, which carry none).
+    pub fn cuboid(centre: DVec3, size: DVec3, rot: DQuat) -> Self {
+        let s = size.as_vec3();
+        Self {
+            collider: Collider::cuboid(s.x, s.y, s.z),
+            at: centre,
+            rot,
+            vel: DVec3::ZERO,
+            friction: Friction::default(),
+            restitution: Restitution::default(),
+        }
+    }
+
+    pub fn with_friction(mut self, friction: Friction) -> Self {
+        self.friction = friction;
+        self
+    }
+
+    /// The height of the obstacle's top under `at` (along a vertical line from `reach` above it), if any.
+    pub fn top_below(&self, at: DVec3, reach: f64) -> Option<f64> {
+        let from = (at + DVec3::Y * reach).as_vec3();
+        self.collider
+            .cast_ray(
+                self.at.as_vec3(),
+                self.rot.as_quat(),
+                from,
+                Vec3::NEG_Y,
+                f32::MAX,
+                false,
+            )
+            .map(|(t, _)| at.y + reach - f64::from(t))
+    }
+
+    /// Whether the box `lo`..`hi` meets the obstacle's bounds (the broad phase).
+    fn near(&self, lo: Vec3, hi: Vec3) -> bool {
+        let b = self.collider.aabb(self.at.as_vec3(), self.rot.as_quat(), 0.0);
+        b.min.cmple(hi).all() && lo.cmple(b.max).all()
+    }
+}
+
+/// A contact point between a cat shape and an obstacle: on the obstacle's surface, its outward normal there,
+/// and the gap along it (negative when they overlap).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touch {
+    pub point: DVec3,
+    pub normal: DVec3,
+    pub gap: f64,
+}
+
+/// The touches between `collider` at `at`, `rot` and `obstacle`, within `margin`, into `out` (cleared).
+/// `scratch` is reused between calls.
+pub fn touches(
+    collider: &Collider,
+    at: DVec3,
+    rot: DQuat,
+    obstacle: &Obstacle,
+    margin: f64,
+    scratch: &mut Vec<ContactManifold>,
+    out: &mut Vec<Touch>,
+) {
+    out.clear();
+    let (p, r) = (at.as_vec3(), rot.as_quat());
+    let b = collider.aabb(p, r, margin as f32);
+    if !obstacle.near(b.min, b.max) {
+        return;
+    }
+    contact_manifolds(
+        collider,
+        p,
+        r,
+        &obstacle.collider,
+        obstacle.at.as_vec3(),
+        obstacle.rot.as_quat(),
+        margin as f32,
+        scratch,
+    );
+    for manifold in scratch.iter() {
+        // avian's normal points from the first shape (the cat's) into the second; ours out of the obstacle.
+        let normal = -manifold.normal.as_dvec3();
+        for c in &manifold.points {
+            let gap = -f64::from(c.penetration);
+            // `point` is midway between the two surfaces: step back to the obstacle's.
+            let point = c.point.as_dvec3() - normal * gap / 2.0;
+            out.push(Touch { point, normal, gap });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sphere over a box turned 30° about z meets its sloped top along the slope's normal, at the right gap.
+    #[test]
+    fn a_sphere_on_a_turned_box() {
+        let rot = DQuat::from_rotation_z(30f64.to_radians());
+        let slab = Obstacle::cuboid(DVec3::ZERO, DVec3::new(2.0, 0.2, 2.0), rot);
+        let normal = rot * DVec3::Y;
+        let ball = Collider::sphere(0.05);
+        let centre = normal * (0.1 + 0.05 + 0.004);
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        touches(&ball, centre, DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let t = out[0];
+        assert!((t.gap - 0.004).abs() < 1e-5, "{t:?}");
+        assert!(t.normal.distance(normal) < 1e-5, "{t:?}");
+        assert!(t.point.distance(normal * 0.1) < 1e-5, "{t:?}");
+        // Out of reach: nothing.
+        touches(&ball, centre * 2.0, DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        assert!(out.is_empty());
+        // Sunk 3 mm: a negative gap.
+        touches(&ball, normal * (0.15 - 0.003), DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        assert!((out[0].gap + 0.003).abs() < 1e-5, "{out:?}");
+        assert!((slab.top_below(DVec3::new(0.0, 1.0, 0.0), 0.5).unwrap() - 0.1 / 30f64.to_radians().cos()).abs() < 1e-5);
+    }
+
+    /// A capsule lying on a box touches it at both ends (and parry may add points between).
+    #[test]
+    fn a_capsule_lying_on_a_box() {
+        let floor = Obstacle::cuboid(DVec3::NEG_Y * 0.5, DVec3::ONE, DQuat::IDENTITY);
+        let rod = Collider::capsule_endpoints(0.02, Vec3::NEG_X * 0.1, Vec3::X * 0.1);
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        touches(&rod, DVec3::Y * 0.021, DQuat::IDENTITY, &floor, 0.01, &mut scratch, &mut out);
+        let xs: Vec<f64> = out.iter().map(|t| t.point.x).collect();
+        assert!(xs.iter().any(|x| (x + 0.1).abs() < 1e-5) && xs.iter().any(|x| (x - 0.1).abs() < 1e-5), "{out:?}");
+        for t in &out {
+            assert!((t.gap - 0.001).abs() < 1e-5 && t.normal.distance(DVec3::Y) < 1e-5, "{t:?}");
+            assert!(t.point.y.abs() < 1e-5, "{t:?}");
+        }
+    }
+}

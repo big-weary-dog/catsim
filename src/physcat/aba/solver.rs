@@ -2,68 +2,71 @@
 //! Body Dynamics Algorithms*, Table 7.1 and §9.2 for the floating base), in world coordinates (§2.4) with
 //! one coordinate per hinge, so the joints cannot open. Each substep:
 //!
-//! 1. **Free motion.** ABA with gravity, the bias forces and each hinge's drive. A hinge's spring-damper
-//!    τ = k·(θ_eq − θ) − c·θ̇ acts with its spring at the substep's start and its damper at its end
-//!    (implicit): the ABA's joint inertia D gains h·c as an armature, so the step solves
-//!    (M + h·C)·q̇⁺ = M·q̇ + h·(τ − C·q̇ − bias), exactly the commanded law with no engine-side spring.
-//!    It is stable whenever c ≥ k·h/2. A drive over its muscle cap acts as the capped constant torque.
-//! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): paw spheres
-//!    (and the trunk capsules) against boxes with Coulomb friction and restitution, and hinge angle limits.
-//!    Each row's response through the articulated inertia (the test-impulse method, O(n) a row: the ABA's
-//!    second and third passes with the inertias kept) builds the Delassus matrix J·(M + h·C)⁻¹·Jᵀ, and
-//!    projected Gauss–Seidel solves it, warm-started per contact.
-//! 3. **Integration**, semi-implicit Euler: q̇ then q; the root's spatial velocity then its pose.
+//! 1. **Free motion.** ABA with gravity, the velocity-product (bias and gyroscopic) terms and each hinge's
+//!    drive. A hinge's spring-damper τ = k·(θ_eq − θ) − c·θ̇ acts implicitly, spring and damper both at the
+//!    substep's end: with θ⁺ = θ + h·θ̇⁺ it is k·(θ_eq − θ) − (c + h·k)·θ̇⁺, so the ABA's joint inertia D
+//!    gains h·(c + h·k) as an armature and the step solves (M + h·(C + h·K))·q̇⁺ = M·q̇ + h·(τ − bias), with
+//!    τ = K·(θ_eq − θ) − (C + h·K)·q̇: stable for any k, c ≥ 0 (backward Euler on the drive). A drive over its
+//!    muscle cap acts as the capped constant torque. The velocity-product terms are taken at the substep's
+//!    mean velocity (implicit midpoint in velocity, by fixed-point passes, `Settings::midpoint_passes`);
+//!    one pass is the explicit semi-implicit Euler the prototype used, which gains energy in free tumble.
+//! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): every body's
+//!    shapes against the world's obstacles (avian's narrowphase, `world::touches`) with Coulomb friction and
+//!    restitution from the shapes' materials, and hinge angle limits. Paws may instead meet the ground
+//!    through a compliant pad (`Pad`), a Hunt–Crossley force solved implicitly in the same sweep. Each row's
+//!    response through the articulated inertia (the test-impulse method, O(n) a row) builds the Delassus
+//!    matrix J·(M + h·D)⁻¹·Jᵀ, and projected Gauss–Seidel solves it, warm-started per contact.
+//! 3. **Integration**: q̇ then q; the root's pose along its twist's screw (the exponential map on SE(3)).
+//!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
+//!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no moment there, so it is exactly conserved.
 
+use avian3d::prelude::ContactManifold;
 use bevy::math::{DMat3, DQuat, DVec3};
 
 use super::model::Tree;
-use super::spatial::{Force, Inertia, Motion};
+use super::spatial::{Force, Inertia, Motion, skew};
+use super::world::{Obstacle, Touch, touches};
 use crate::physcat::muscle::{self, Group};
 
-/// An axis-aligned box of the world, moving at `vel` (a platform) or still.
+/// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
+/// *J. Appl. Mech.* 42:440), δ the pad's compression.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Aabb {
-    pub min: DVec3,
-    pub max: DVec3,
-    pub vel: DVec3,
+pub struct Pad {
+    /// N/mⁿ.
+    pub k: f64,
+    pub n: f64,
+    /// s/m.
+    pub alpha: f64,
 }
 
-impl Aabb {
-    pub fn new(centre: DVec3, size: DVec3) -> Self {
+/// The cat's metacarpal pad (Wu et al. 2019, *BioMed Res. Int.* 2019:2183712, Table 2 and §2.4): tested
+/// as 7 mm cylinders 5.2–5.9 mm high, modulus 7.96 MPa at 50 N (1.1 Hz), losing 29–31% of a loading
+/// cycle's work at every rate. Stiffness grows with strain there, so n = 1.5 (Hertz's exponent, as Hunt
+/// and Crossley) [E]. A paw meets the ground with the pads of all its digits and its palm [E: 2.5 cm²],
+/// over a pad 5.5 mm deep, so its tangent stiffness at 50 N is E·A/t = 362 kN/m; with dF/dδ = n·F/δ that
+/// sets K. α takes 29% of the work as a restitution e = √(1 − 0.29) = 0.84 at the impact speed of a 0.5 m
+/// drop (Wang 2019's middle height, 3.1 m/s) through α = 3·(1 − e)/(2·v) (Hunt & Crossley 1975) [E].
+impl Pad {
+    pub fn cat() -> Self {
+        let n = 1.5;
+        let tangent = 7.96e6 * 2.5e-4 / 5.5e-3;
+        let delta = n * 50.0 / tangent;
+        let k = 50.0 / f64::powf(delta, n);
+        let e = (1.0f64 - 0.29).sqrt();
+        let v = (2.0 * 9.81 * 0.5f64).sqrt();
         Self {
-            min: centre - size / 2.0,
-            max: centre + size / 2.0,
-            vel: DVec3::ZERO,
+            k,
+            n,
+            alpha: 3.0 * (1.0 - e) / (2.0 * v),
         }
     }
 
-    /// The closest point of the box to `p`, the outward normal there, and `p`'s signed distance (negative
-    /// inside, along the nearest face).
-    pub fn closest(&self, p: DVec3) -> (DVec3, DVec3, f64) {
-        let q = p.clamp(self.min, self.max);
-        let d = p - q;
-        if d.length_squared() > 1e-18 {
-            let l = d.length();
-            return (q, d / l, l);
+    /// The pad's force at compression `delta` closing at `rate`, N (never pulling).
+    pub fn force(&self, delta: f64, rate: f64) -> f64 {
+        if delta <= 0.0 {
+            return 0.0;
         }
-        // Inside: out through the nearest face.
-        let to_min = p - self.min;
-        let to_max = self.max - p;
-        let mut best = (f64::INFINITY, DVec3::Y, p);
-        for axis in 0..3 {
-            let e = DVec3::AXES[axis];
-            if to_min[axis] < best.0 {
-                let mut q = p;
-                q[axis] = self.min[axis];
-                best = (to_min[axis], -e, q);
-            }
-            if to_max[axis] < best.0 {
-                let mut q = p;
-                q[axis] = self.max[axis];
-                best = (to_max[axis], e, q);
-            }
-        }
-        (best.2, best.1, -best.0)
+        (self.k * delta.powf(self.n) * (1.0 + 1.5 * self.alpha * rate)).max(0.0)
     }
 }
 
@@ -75,9 +78,6 @@ pub struct Settings {
     /// Projected Gauss–Seidel sweeps per substep.
     pub iterations: usize,
     pub gravity: f64,
-    /// Coulomb friction and restitution, paw on box (physcat's `FRICTION` and avian's default restitution).
-    pub friction: f64,
-    pub restitution: f64,
     /// Whether hinge angle limits act.
     pub limits: bool,
     /// Share of a penetration pushed out per substep, and the depth left alone, m [E].
@@ -87,6 +87,16 @@ pub struct Settings {
     /// pass through in a substep.
     pub margin: f64,
     pub angle_margin: f64,
+    /// Below this closing speed a contact does not bounce, m/s (avian's default restitution threshold
+    /// is 1 m/s in 2D units of 100 px; this is the prototype's) [E].
+    pub bounce_threshold: f64,
+    /// Fixed-point passes of the velocity-product terms at the substep's mean velocity; 1 takes them at
+    /// its start (semi-implicit Euler).
+    pub midpoint_passes: usize,
+    /// Whether flight keeps the cat's momentum about its centre of mass exactly.
+    pub keep_momentum: bool,
+    /// The paws' pad, or rigid paws.
+    pub pad: Option<Pad>,
 }
 
 impl Default for Settings {
@@ -95,13 +105,15 @@ impl Default for Settings {
             substeps: 2,
             iterations: 30,
             gravity: 9.81,
-            friction: f64::from(crate::physcat::FRICTION),
-            restitution: 0.0,
             limits: true,
             erp: 0.2,
             slop: 2e-4,
             margin: 0.01,
             angle_margin: 0.05,
+            bounce_threshold: 0.1,
+            midpoint_passes: 2,
+            keep_momentum: true,
+            pad: None,
         }
     }
 }
@@ -124,16 +136,16 @@ pub enum Drive {
 #[derive(Debug, Clone, Copy)]
 struct Contact {
     body: usize,
-    point: DVec3,
-    normal: DVec3,
-    gap: f64,
-    box_vel: DVec3,
-    /// (body, shape, box): the warm start's key.
-    key: (usize, usize, usize),
+    touch: Touch,
+    obstacle_vel: DVec3,
+    friction: f64,
+    restitution: f64,
+    /// (body, shape, obstacle, point): the warm start's key.
+    key: (usize, usize, usize, usize),
     paw: Option<usize>,
 }
 
-/// One constraint row: a spatial force on a body (minus the box's velocity along it), or a hinge.
+/// One constraint row: a spatial force on a body (minus the obstacle's velocity along it), or a hinge.
 #[derive(Debug, Clone, Copy)]
 enum Row {
     Body {
@@ -145,6 +157,16 @@ enum Row {
         joint: usize,
         sign: f64,
     },
+}
+
+/// What a row is: a contact's normal (rigid, or a pad at compression `delta`), one of its tangents, or a
+/// limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Normal { contact: usize },
+    PadNormal { contact: usize, delta: f64 },
+    Tangent { contact: usize, part: usize },
+    Limit,
 }
 
 /// The ground's push on each paw over the last substep, world, N.
@@ -160,16 +182,22 @@ pub struct Aba {
     pub q: Vec<f64>,
     pub qd: Vec<f64>,
     pub drives: Vec<Drive>,
-    pub boxes: Vec<Aabb>,
+    pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
-    /// Over the last substep: the ground's force on each paw, and the deepest penetration, m.
+    /// Over the last substep: the ground's force on each paw, the deepest overlap of a rigid shape and the
+    /// deepest pad compression, m.
     pub paw_forces: PawForces,
     pub max_penetration: f64,
+    pub max_pad: f64,
     /// Whether the last substep's torque on each hinge was its law (`true`) or the cap.
     pub capped: Vec<bool>,
-    warm: Vec<((usize, usize, usize), [f64; 3])>,
-    // Per-substep scratch, by body.
+    /// Over the last substep: the constraint rows and their largest velocity error after the sweeps, m/s
+    /// or rad/s (the measure of `iterations`).
+    pub rows: usize,
+    pub residual: f64,
+    warm: Vec<((usize, usize, usize, usize), [f64; 3])>,
+    // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
     s: Vec<Motion>,
@@ -182,6 +210,8 @@ pub struct Aba {
     d: Vec<f64>,
     u: Vec<f64>,
     acc: Vec<Motion>,
+    manifolds: Vec<ContactManifold>,
+    found: Vec<Touch>,
 }
 
 /// The ABA's down pass result: the root's motion and each hinge's.
@@ -191,8 +221,21 @@ struct Response {
     bodies: Vec<Motion>,
 }
 
+/// The displacement of a point moving at `u` now on a body turning at `w` (a constant twist), over `h`:
+/// ∫₀ʰ exp(s·[w]) ds · u, the exponential map's translation (Murray, Li & Sastry 1994, eq. 2.36).
+fn screw(w: DVec3, u: DVec3, h: f64) -> DVec3 {
+    let m = w.length();
+    if m * h < 1e-9 {
+        return u * h;
+    }
+    let th = m * h;
+    let k = skew(w);
+    let v = DMat3::IDENTITY * h + k * ((1.0 - th.cos()) / (m * m)) + k * k * ((h - th.sin() / m) / (m * m));
+    v * u
+}
+
 impl Aba {
-    /// The cat at `angles` (by body), its root at `root_at` turned `root_rot`, at rest.
+    /// The cat at `angles` (by link), its root at `root_at` turned `root_rot`, at rest.
     pub fn new(
         tree: Tree,
         settings: Settings,
@@ -210,11 +253,14 @@ impl Aba {
             q: angles.to_vec(),
             qd: vec![0.0; n],
             drives: vec![Drive::Free; n],
-            boxes: Vec::new(),
+            obstacles: Vec::new(),
             applied: vec![Force::ZERO; n],
             paw_forces: [DVec3::ZERO; 4],
             max_penetration: 0.0,
+            max_pad: 0.0,
             capped: vec![false; n],
+            rows: 0,
+            residual: 0.0,
             warm: Vec::new(),
             at: vec![DVec3::ZERO; n],
             rot: vec![DQuat::IDENTITY; n],
@@ -228,6 +274,8 @@ impl Aba {
             d: vec![0.0; n],
             u: vec![0.0; n],
             acc: vec![Motion::ZERO; n],
+            manifolds: Vec::new(),
+            found: Vec::new(),
         }
     }
 
@@ -390,11 +438,88 @@ impl Aba {
         self.applied.iter_mut().for_each(|f| *f = Force::ZERO);
     }
 
+    /// The cat's mass, centre of mass, and momentum about it (angular, linear), after `kinematics` and
+    /// `velocities`.
+    fn momentum(&self) -> (f64, DVec3, DVec3, DVec3) {
+        let mut mass = 0.0;
+        let mut c = DVec3::ZERO;
+        for (i, l) in self.tree.links.iter().enumerate() {
+            mass += l.mass;
+            c += self.com(i) * l.mass;
+        }
+        c /= mass;
+        let (mut ang, mut lin) = (DVec3::ZERO, DVec3::ZERO);
+        for i in 0..self.n() {
+            let h = self.inertia[i].mul(&self.vel[i]);
+            // About the centre of mass: n − c × f.
+            ang += h.n - c.cross(h.f);
+            lin += h.f;
+        }
+        (mass, c, ang, lin)
+    }
+
+    /// The cat's angular momentum about its centre of mass and its linear momentum, world.
+    pub fn momenta(&mut self) -> (DVec3, DVec3) {
+        self.kinematics();
+        self.velocities();
+        let (_, _, ang, lin) = self.momentum();
+        (ang, lin)
+    }
+
+    /// The cat's whole rotational inertia about its centre of mass `c`, after `kinematics`.
+    fn inertia_about(&self, c: DVec3) -> DMat3 {
+        let mut total = DMat3::ZERO;
+        for (i, l) in self.tree.links.iter().enumerate() {
+            if l.mass == 0.0 {
+                continue;
+            }
+            let r = DMat3::from_quat(self.rot[i]);
+            let d = self.com(i) - c;
+            total += r * l.inertia * r.transpose()
+                + (DMat3::IDENTITY * d.length_squared() - super::spatial::outer(d, d)) * l.mass;
+        }
+        total
+    }
+
+    /// The free motion's velocity change: `passes` evaluations of the ABA with the velocity-product terms
+    /// at the mean of the start and the latest end velocity.
+    fn free_motion(&mut self, h: f64, tau: &[f64], armature: &[f64]) {
+        let n = self.n();
+        let (root0, qd0) = (self.root_vel, self.qd.clone());
+        let (mut root1, mut qd1) = (root0, qd0.clone());
+        for _ in 0..self.settings.midpoint_passes.max(1) {
+            self.root_vel = (root0 + root1) * 0.5;
+            for i in 0..n {
+                self.qd[i] = 0.5 * (qd0[i] + qd1[i]);
+            }
+            self.velocities();
+            for i in 0..n {
+                let l = &self.tree.links[i];
+                let weight = Force::at(self.com(i), DVec3::NEG_Y * l.mass * self.settings.gravity);
+                let momentum = self.inertia[i].mul(&self.vel[i]);
+                self.pa[i] = self.vel[i].cross_force(&momentum) - weight - self.applied[i];
+            }
+            // The drive's −(c + h·k)·q̇ is at the start velocity: with the armature it makes the drive's
+            // velocity terms act at the end, whatever the bias terms' velocity.
+            self.articulate(tau, armature);
+            let (root_acc, qdd) = self.descend(true);
+            root1 = root0 + root_acc * h;
+            for i in 1..n {
+                qd1[i] = qd0[i] + h * qdd[i];
+            }
+        }
+        self.root_vel = root1;
+        self.qd = qd1;
+        self.velocities();
+    }
+
     fn substep(&mut self, h: f64) {
         let n = self.n();
         let cfg = self.settings;
         self.kinematics();
         self.velocities();
+        let (mass, _, ang0, lin0) = self.momentum();
+        let pushed = self.applied.iter().any(|f| *f != Force::ZERO);
 
         // 1. Free motion.
         let mut tau = vec![0.0; n];
@@ -417,57 +542,64 @@ impl Aba {
                     if self.capped[i] {
                         tau[i] = cap.copysign(law);
                     } else {
-                        tau[i] = law;
-                        armature[i] = h * c;
+                        let damping = c + h * k;
+                        tau[i] = k * (theta_eq - th) - damping * w;
+                        armature[i] = h * damping;
                     }
                 }
             }
         }
-        for i in 0..n {
-            let l = &self.tree.links[i];
-            let weight = Force::at(self.com(i), DVec3::NEG_Y * l.mass * cfg.gravity);
-            let momentum = self.inertia[i].mul(&self.vel[i]);
-            self.pa[i] = self.vel[i].cross_force(&momentum) - weight - self.applied[i];
-        }
-        self.articulate(&tau, &armature);
-        let (root_acc, qdd) = self.descend(true);
-        self.root_vel += root_acc * h;
-        for i in 1..n {
-            self.qd[i] += h * qdd[i];
-        }
-        self.velocities();
+        self.free_motion(h, &tau, &armature);
+        // The articulated inertias for the constraints: at the substep's configuration, as `free_motion` left them.
 
         // 2. Constraints.
         let contacts = self.contacts();
         let mut rows: Vec<Row> = Vec::new();
-        // Per row: target velocity, and the contact it belongs to (normal, tangent 1, tangent 2).
+        let mut kinds: Vec<Kind> = Vec::new();
         let mut target = Vec::new();
-        let mut of: Vec<Option<(usize, usize)>> = Vec::new();
         self.max_penetration = 0.0;
+        self.max_pad = 0.0;
         for (k, c) in contacts.iter().enumerate() {
-            self.max_penetration = self.max_penetration.max(-c.gap);
-            let t1 = c.normal.any_orthonormal_vector();
-            let t2 = c.normal.cross(t1);
-            for (m, dir) in [c.normal, t1, t2].into_iter().enumerate() {
+            let t = c.touch;
+            let pad = cfg.pad.filter(|_| c.paw.is_some());
+            if pad.is_some() {
+                self.max_pad = self.max_pad.max(-t.gap);
+            } else {
+                self.max_penetration = self.max_penetration.max(-t.gap);
+            }
+            let t1 = t.normal.any_orthonormal_vector();
+            let t2 = t.normal.cross(t1);
+            for (m, dir) in [t.normal, t1, t2].into_iter().enumerate() {
                 rows.push(Row::Body {
                     body: c.body,
-                    force: Force::at(c.point, dir),
-                    offset: dir.dot(c.box_vel),
+                    force: Force::at(t.point, dir),
+                    offset: dir.dot(c.obstacle_vel),
                 });
-                of.push(Some((k, m)));
+                kinds.push(match (m, pad) {
+                    (0, Some(_)) => Kind::PadNormal {
+                        contact: k,
+                        delta: -t.gap,
+                    },
+                    (0, None) => Kind::Normal { contact: k },
+                    _ => Kind::Tangent {
+                        contact: k,
+                        part: m,
+                    },
+                });
                 target.push(0.0);
             }
-            let vn =
-                Self::measure(&rows[rows.len() - 3], &self.vel, &self.qd) - c.normal.dot(c.box_vel);
-            let push_out = if c.gap > 0.0 {
-                -c.gap / h
+            let vn = Self::measure(&rows[rows.len() - 3], &self.vel, &self.qd)
+                - t.normal.dot(c.obstacle_vel);
+            let push_out = if t.gap > 0.0 {
+                -t.gap / h
             } else {
-                cfg.erp * (-c.gap - cfg.slop).max(0.0) / h
+                cfg.erp * (-t.gap - cfg.slop).max(0.0) / h
             };
-            let bounce = if vn < -0.1 {
-                -cfg.restitution * vn
+            // A bounce sets the separating speed once the shapes meet; until then the gap closes freely.
+            let bounce = if vn < -cfg.bounce_threshold && c.restitution > 0.0 {
+                -c.restitution * vn
             } else {
-                0.0
+                f64::NEG_INFINITY
             };
             let len = target.len();
             target[len - 3] = push_out.max(bounce);
@@ -481,38 +613,33 @@ impl Aba {
                 let (th, w) = (self.q[i], self.qd[i]);
                 // θ̇ ≥ (lo − θ)/h, and −θ̇ ≥ (θ − hi)/h, with violations pushed back at the erp.
                 let ahead = th + h * w;
-                if ahead < l.lo + cfg.angle_margin {
-                    rows.push(Row::Joint {
-                        joint: i,
-                        sign: 1.0,
-                    });
-                    let gap = th - l.lo;
-                    target.push(if gap > 0.0 {
-                        -gap / h
-                    } else {
-                        -cfg.erp * gap / h
-                    });
-                    of.push(None);
-                }
-                if ahead > l.hi - cfg.angle_margin {
-                    rows.push(Row::Joint {
-                        joint: i,
-                        sign: -1.0,
-                    });
-                    let gap = l.hi - th;
-                    target.push(if gap > 0.0 {
-                        -gap / h
-                    } else {
-                        -cfg.erp * gap / h
-                    });
-                    of.push(None);
+                for (sign, gap, near) in [
+                    (1.0, th - l.lo, ahead < l.lo + cfg.angle_margin),
+                    (-1.0, l.hi - th, ahead > l.hi - cfg.angle_margin),
+                ] {
+                    if near {
+                        rows.push(Row::Joint { joint: i, sign });
+                        target.push(if gap > 0.0 {
+                            -gap / h
+                        } else {
+                            -cfg.erp * gap / h
+                        });
+                        kinds.push(Kind::Limit);
+                    }
                 }
             }
         }
         let m = rows.len();
+        self.rows = m;
+        self.residual = 0.0;
         self.paw_forces = [DVec3::ZERO; 4];
+        // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
+        let flight = contacts.is_empty() && !pushed;
         if m == 0 {
             self.integrate(h);
+            if cfg.keep_momentum && flight {
+                self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
+            }
             return;
         }
         // The Delassus matrix, a column per row's test impulse.
@@ -536,28 +663,65 @@ impl Aba {
                 Self::measure(row, &self.vel, &self.qd) - off
             })
             .collect();
-        // Warm start from last substep's impulses of the same paw on the same box.
+        // Warm start from last substep's impulses of the same shape point on the same obstacle.
         let mut lambda = vec![0.0; m];
-        for (r, o) in of.iter().enumerate() {
-            if let Some((k, part)) = o
-                && let Some((_, l)) = self.warm.iter().find(|(key, _)| *key == contacts[*k].key)
-            {
-                lambda[r] = l[*part];
+        for (r, kind) in kinds.iter().enumerate() {
+            let (k, part) = match kind {
+                Kind::Normal { contact } | Kind::PadNormal { contact, .. } => (*contact, 0),
+                Kind::Tangent { contact, part } => (*contact, *part),
+                Kind::Limit => continue,
+            };
+            if let Some((_, l)) = self.warm.iter().find(|(key, _)| *key == contacts[k].key) {
+                lambda[r] = l[part];
             }
         }
         let vel_of = |r: usize, lambda: &[f64]| -> f64 {
             free[r] + (0..m).map(|c| w[r * m + c] * lambda[c]).sum::<f64>()
         };
+        let pad = cfg.pad.unwrap_or(Pad::cat());
+        // A pad row's impulse: λ = h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, by bisection (the right side
+        // falls as λ grows, so the root is unique and below h·F at λ = 0).
+        let pad_impulse = |delta: f64, v_other: f64, wrr: f64| -> f64 {
+            let at = |l: f64| {
+                let v = v_other + wrr * l;
+                h * pad.force(delta - h * v, -v)
+            };
+            let (mut lo, mut hi) = (0.0, at(0.0));
+            if hi <= 0.0 {
+                return 0.0;
+            }
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                if at(mid) > mid {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let friction_of = |r: usize| -> f64 {
+            match kinds[r] {
+                Kind::Normal { contact } | Kind::PadNormal { contact, .. } => {
+                    contacts[contact].friction
+                }
+                _ => 0.0,
+            }
+        };
         for _ in 0..cfg.iterations {
             let mut r = 0;
             while r < m {
-                match of[r] {
-                    Some((_, 0)) => {
-                        let n_row = r;
-                        let v = vel_of(n_row, &lambda);
-                        lambda[n_row] =
-                            (lambda[n_row] + (target[n_row] - v) / w[n_row * m + n_row]).max(0.0);
-                        let cone = cfg.friction * lambda[n_row];
+                match kinds[r] {
+                    Kind::Normal { .. } | Kind::PadNormal { .. } => {
+                        let v = vel_of(r, &lambda);
+                        let wrr = w[r * m + r];
+                        lambda[r] = match kinds[r] {
+                            Kind::PadNormal { delta, .. } => {
+                                pad_impulse(delta, v - wrr * lambda[r], wrr)
+                            }
+                            _ => (lambda[r] + (target[r] - v) / wrr).max(0.0),
+                        };
+                        let cone = friction_of(r) * lambda[r];
                         for t in [r + 1, r + 2] {
                             let v = vel_of(t, &lambda);
                             lambda[t] -= v / w[t * m + t];
@@ -579,6 +743,31 @@ impl Aba {
                 }
             }
         }
+        // The rigid rows' complementarity error: a normal or limit below its target with force, or above
+        // it with none, and a sticking tangent's slip.
+        for r in 0..m {
+            let v = vel_of(r, &lambda);
+            let err = match kinds[r] {
+                Kind::Normal { .. } | Kind::Limit => {
+                    if lambda[r] > 0.0 {
+                        (v - target[r]).abs()
+                    } else {
+                        (target[r] - v).max(0.0)
+                    }
+                }
+                Kind::Tangent { contact, .. } => {
+                    let n = r - match kinds[r] {
+                        Kind::Tangent { part, .. } => part,
+                        _ => 0,
+                    };
+                    let (a, b) = (lambda[n + 1], lambda[n + 2]);
+                    let inside = (a * a + b * b).sqrt() < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
+                    if inside { v.abs() } else { 0.0 }
+                }
+                Kind::PadNormal { .. } => 0.0,
+            };
+            self.residual = self.residual.max(err);
+        }
         // Apply.
         let mut bodies = Vec::new();
         let mut joints = Vec::new();
@@ -598,12 +787,30 @@ impl Aba {
             let l = [lambda[3 * k], lambda[3 * k + 1], lambda[3 * k + 2]];
             self.warm.push((c.key, l));
             if let Some(leg) = c.paw {
-                let t1 = c.normal.any_orthonormal_vector();
-                let t2 = c.normal.cross(t1);
-                self.paw_forces[leg] += (c.normal * l[0] + t1 * l[1] + t2 * l[2]) / h;
+                let nrm = c.touch.normal;
+                let t1 = nrm.any_orthonormal_vector();
+                let t2 = nrm.cross(t1);
+                self.paw_forces[leg] += (nrm * l[0] + t1 * l[1] + t2 * l[2]) / h;
             }
         }
         self.integrate(h);
+        if cfg.keep_momentum && flight {
+            self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
+        }
+    }
+
+    /// Sets the cat's momentum about its centre of mass to `ang`, `lin` by a uniform twist of the whole cat
+    /// (its root's velocity alone), at the configuration `integrate` left.
+    fn keep(&mut self, mass: f64, ang: DVec3, lin: DVec3) {
+        self.kinematics();
+        self.velocities();
+        let (_, c, ang1, lin1) = self.momentum();
+        let dw = self.inertia_about(c).inverse() * (ang - ang1);
+        let dv = (lin - lin1) / mass;
+        self.root_vel += Motion {
+            w: dw,
+            v: dv - dw.cross(c),
+        };
     }
 
     fn integrate(&mut self, h: f64) {
@@ -611,40 +818,37 @@ impl Aba {
             self.q[i] += h * self.qd[i];
         }
         let w = self.root_vel.w;
-        self.root_at += self.root_vel.at(self.root_at) * h;
+        self.root_at += screw(w, self.root_vel.at(self.root_at), h);
         self.root_rot = (DQuat::from_scaled_axis(w * h) * self.root_rot).normalize();
     }
 
-    /// Every shape of every body against every box, within the margin. Contacts are found after the free
+    /// Every shape of every body against every obstacle, within the margin. Contacts are found after the free
     /// motion, from the substep's starting pose.
-    fn contacts(&self) -> Vec<Contact> {
+    fn contacts(&mut self) -> Vec<Contact> {
         let mut out = Vec::new();
+        let margin = self.settings.margin;
         for (i, l) in self.tree.links.iter().enumerate() {
-            let r = self.rot[i];
-            let mut shapes: Vec<(DVec3, f64)> = l
-                .spheres
-                .iter()
-                .map(|(c, rad)| (self.at[i] + r * (*c - l.origin), *rad))
-                .collect();
-            if let Some((a, b, rad)) = l.capsule {
-                // The capsule as three spheres along its axis [E]: met only in a fall.
-                for t in [0.0, 0.5, 1.0] {
-                    shapes.push((self.at[i] + r * (a.lerp(b, t) - l.origin), rad));
-                }
-            }
-            for (si, (centre, rad)) in shapes.into_iter().enumerate() {
-                for (bi, b) in self.boxes.iter().enumerate() {
-                    let (q, normal, dist) = b.closest(centre);
-                    let gap = dist - rad;
-                    if gap < self.settings.margin {
+            for (si, shape) in l.shapes.iter().enumerate() {
+                let at = self.at[i] + self.rot[i] * shape.offset;
+                for (oi, o) in self.obstacles.iter().enumerate() {
+                    touches(
+                        &shape.collider,
+                        at,
+                        self.rot[i],
+                        o,
+                        margin,
+                        &mut self.manifolds,
+                        &mut self.found,
+                    );
+                    for (pi, t) in self.found.iter().enumerate() {
                         out.push(Contact {
                             body: i,
-                            point: q,
-                            normal,
-                            gap,
-                            box_vel: b.vel,
-                            key: (i, si, bi),
-                            paw: if si < l.spheres.len() { l.paw } else { None },
+                            touch: *t,
+                            obstacle_vel: o.vel,
+                            friction: f64::from(shape.friction.combine(o.friction).dynamic_coefficient),
+                            restitution: f64::from(shape.restitution.combine(o.restitution).coefficient),
+                            key: (i, si, oi, pi),
+                            paw: shape.paw,
                         });
                     }
                 }
@@ -653,7 +857,7 @@ impl Aba {
         out
     }
 
-    /// Each body's origin, rotation, centre-of-mass velocity and angular velocity.
+    /// Each link's origin, rotation, centre-of-mass velocity and angular velocity.
     pub fn states(&mut self) -> Vec<(DVec3, DQuat, DVec3, DVec3)> {
         self.kinematics();
         self.velocities();
@@ -794,7 +998,7 @@ mod tests {
         let tree = Tree::cat();
         let mut one = tree.clone();
         one.links.truncate(1);
-        one.links[0].capsule = None;
+        one.links[0].shapes.clear();
         let mut aba = Aba::new(
             one,
             Settings::default(),
@@ -807,30 +1011,93 @@ mod tests {
         assert!((v.y + 9.81 * 0.5).abs() < 1e-9, "{v}");
     }
 
-    /// With no gravity, drive or contact the cat's energy and momentum hold over a second of tumbling.
-    #[test]
-    fn free_tumbling_holds_its_energy() {
-        let tree = Tree::cat();
+    /// The cat tumbling free: no gravity, drive, limit or contact, its root turning and every hinge
+    /// swinging.
+    fn tumbling(tree: Tree, settings: Settings) -> Aba {
         let n = tree.links.len();
-        let settings = Settings {
-            gravity: 0.0,
-            limits: false,
-            substeps: 8,
-            ..Settings::default()
-        };
-        let mut aba = Aba::new(tree, settings, DVec3::ZERO, DQuat::IDENTITY, &vec![0.0; n]);
+        let origin = tree.links[0].origin;
+        let mut aba = Aba::new(tree, settings, origin, DQuat::IDENTITY, &vec![0.0; n]);
         aba.root_vel = Motion {
-            w: DVec3::new(0.5, 1.0, -0.3),
+            w: DVec3::new(1.0, 2.0, -0.5),
             v: DVec3::new(0.1, 0.0, 0.2),
         };
         for (i, qd) in aba.qd.iter_mut().enumerate().skip(1) {
-            *qd = if i % 2 == 0 { 1.0 } else { -0.7 };
+            *qd = if i % 2 == 0 { 1.5 } else { -1.0 };
         }
-        let (e0, _) = aba.energy();
+        aba
+    }
+
+    /// Free tumble at the standing substep count (240 Hz × `Settings::default().substeps`) keeps its
+    /// energy within 1% over 10 s, and its angular momentum about the centre of mass (the invariant aerial
+    /// righting turns on) and its linear momentum within 1e-9 of their size.
+    #[test]
+    fn free_tumbling_holds_its_energy_and_momentum() {
+        // The 31-body cat tumbles within its limits: its three-hinge joints lock at 90° of yaw, and its
+        // limit stops are inelastic, so only its momentum is held.
+        for (tree, limits) in [(Tree::cat(), false), (Tree::anatomy31(), true)] {
+            let settings = Settings {
+                gravity: 0.0,
+                limits,
+                ..Settings::default()
+            };
+            let mut aba = tumbling(tree, settings);
+            let (e0, _) = aba.energy();
+            let (l0, p0) = aba.momenta();
+            let mut worst = 0.0f64;
+            for _ in 0..2400 {
+                aba.step(1.0 / 240.0);
+                worst = worst.max((aba.energy().0 / e0 - 1.0).abs());
+            }
+            let (l1, p1) = aba.momenta();
+            if !limits {
+                assert!(worst < 0.01, "energy off by {worst}");
+            }
+            assert!(l1.distance(l0) < 1e-9 * l0.length(), "angular momentum {l0} → {l1}");
+            assert!(p1.distance(p0) < 1e-9 * p0.length().max(1e-3), "momentum {p0} → {p1}");
+        }
+    }
+
+    /// Falling under gravity the cat keeps its angular momentum about its centre of mass, and its linear
+    /// momentum grows by its weight's impulse.
+    #[test]
+    fn falling_keeps_angular_momentum() {
+        let mut aba = tumbling(Tree::cat(), Settings {
+            limits: false,
+            ..Settings::default()
+        });
+        let mass: f64 = aba.tree.links.iter().map(|l| l.mass).sum();
+        let (l0, p0) = aba.momenta();
         for _ in 0..240 {
             aba.step(1.0 / 240.0);
         }
-        let (e1, _) = aba.energy();
-        assert!((e1 / e0 - 1.0).abs() < 0.02, "energy {e0} → {e1}");
+        let (l1, p1) = aba.momenta();
+        assert!(l1.distance(l0) < 1e-9 * l0.length(), "{l0} → {l1}");
+        let want = p0 + DVec3::NEG_Y * mass * 9.81;
+        assert!(p1.distance(want) < 1e-9 * want.length(), "{p1} vs {want}");
+    }
+
+    /// A stiff drive is stable at any step: k far above the substep's explicit limit settles to its
+    /// set point instead of blowing up.
+    #[test]
+    fn a_stiff_drive_is_stable() {
+        let mut aba = tumbling(Tree::cat(), Settings {
+            gravity: 0.0,
+            limits: false,
+            ..Settings::default()
+        });
+        for i in 1..aba.n() {
+            aba.drives[i] = Drive::Law {
+                k: 1e5,
+                c: 0.0,
+                theta_eq: 0.2,
+                group: None,
+            };
+        }
+        for _ in 0..240 {
+            aba.step(1.0 / 240.0);
+        }
+        for i in 1..aba.n() {
+            assert!((aba.q[i] - 0.2).abs() < 0.01, "hinge {i} at {}", aba.q[i]);
+        }
     }
 }

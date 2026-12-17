@@ -10,7 +10,8 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
 use super::harness::{BoxGround, Step, bones};
-use super::solver::Aabb;
+use super::model::{TRUNK_RADIUS_M, trunk_span};
+use super::world::Obstacle;
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::physcat::body::{BODY, FRONT, REAR};
 use crate::physcat::control::{self, Controller, Gains, SegmentState, Sensed};
@@ -105,13 +106,13 @@ pub fn spawn_cat(
                     .id();
             }
             if i == REAR || i == FRONT {
-                let link = &super::model::Tree::cat().links[i];
-                let (a, b, r) = link.capsule.expect("trunk capsule");
+                let (a, b) = trunk_span(i);
+                let origin = seg.origin.as_dvec3();
                 world.spawn((
                     Collider::capsule_endpoints(
-                        r as f32,
-                        (a - link.origin).as_vec3(),
-                        (b - link.origin).as_vec3(),
+                        TRUNK_RADIUS_M as f32,
+                        (a - origin).as_vec3(),
+                        (b - origin).as_vec3(),
                     ),
                     ColliderDensity(0.0),
                     cat,
@@ -142,14 +143,15 @@ pub fn spawn_cat(
     }
 }
 
-pub fn spawn_box(world: &mut World, b: &Aabb) -> Entity {
-    let size = (b.max - b.min).as_vec3();
+pub fn spawn_box(world: &mut World, b: &Obstacle) -> Entity {
     world
         .spawn((
             RigidBody::Kinematic,
-            Collider::cuboid(size.x, size.y, size.z),
-            Position(((b.min + b.max) / 2.0).as_vec3()),
-            Friction::new(FRICTION),
+            b.collider.clone(),
+            Position(b.at.as_vec3()),
+            Rotation(b.rot.as_quat()),
+            b.friction,
+            b.restitution,
             CollisionLayers::new(Layer::Ground, Layer::Cat),
         ))
         .id()
@@ -199,7 +201,7 @@ pub struct AvianRun {
 }
 
 /// `scene` (pushes only) on `boxes`, as `physcat::run` does it.
-pub fn run(scene: &Scene, gains: Gains, boxes: &[Aabb], floor: f32, offset: Vec3) -> AvianRun {
+pub fn run(scene: &Scene, gains: Gains, boxes: &[Obstacle], floor: f32, offset: Vec3) -> AvianRun {
     let body = &*BODY;
     let mut app = app(9.81, SUBSTEPS, PHYSICS_HZ);
     let world = app.world_mut();

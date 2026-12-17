@@ -10,9 +10,10 @@ use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
 use super::avian;
-use super::harness::{self, AbaCat, Layout};
+use super::harness::{self, Layout};
 use super::model::{Tree, d3};
-use super::solver::{Aabb, Aba, Drive, Settings};
+use super::solver::{Aba, Drive, Settings};
+use super::world::{Obstacle, touches};
 use super::spatial::{Force, Motion};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
@@ -273,6 +274,20 @@ fn scenes() {
 }
 
 /// The paw sphere centres and radii from a record's toe tips (each at its sphere's lowest point).
+/// How deep a sphere at `c` of radius `rad` sits in the deepest of `obstacles`, m (0 when clear).
+fn depth(obstacles: &[Obstacle], c: Vec3, rad: f32) -> f32 {
+    let ball = Collider::sphere(rad);
+    let (mut scratch, mut found) = (Vec::new(), Vec::new());
+    let mut deepest = 0.0f64;
+    for o in obstacles {
+        touches(&ball, d3(c), DQuat::IDENTITY, o, 0.0, &mut scratch, &mut found);
+        for t in &found {
+            deepest = deepest.max(-t.gap);
+        }
+    }
+    deepest as f32
+}
+
 fn paws_of(r: &Record) -> [(Vec3, f32); 4] {
     std::array::from_fn(|leg| {
         let (_, limb, side) = LEGS[leg];
@@ -300,10 +315,12 @@ fn ledge() {
     for overhang in [-0.006f32, 0.003] {
         // The ledge's front face at the fore paws' centres, less the overhang (the cat faces −z).
         let edge = fore_z + overhang;
-        let ledge = Aabb::new(
+        let ledge = Obstacle::cuboid(
             DVec3::new(0.0, f64::from(top) / 2.0, f64::from(edge) + 1.0),
             DVec3::new(1.0, f64::from(top), 2.0),
-        );
+            DQuat::IDENTITY,
+        )
+        .with_friction(Friction::new(physcat::FRICTION));
         let boxes = vec![harness::ground(), ledge];
         let scene = Scene {
             name: "p-ledge",
@@ -316,11 +333,7 @@ fn ledge() {
             let deepest = records
                 .iter()
                 .flat_map(paws_of)
-                .map(|(c, rad)| {
-                    let (_, _, dist) = ledge.closest(d3(c));
-                    let (_, _, g) = boxes[0].closest(d3(c));
-                    (f64::from(rad) - dist.min(g)) as f32
-                })
+                .map(|(c, rad)| depth(&boxes, c, rad))
                 .fold(0.0, f32::max);
             let last = records.last().expect("records");
             let past = paws_of(last)[..2]
@@ -430,7 +443,7 @@ fn pair_aba(
     let full = Tree::cat();
     let mut root = full.links[parent].clone();
     root.parent = None;
-    root.capsule = None;
+    root.shapes.clear();
     let mut arm = full.links[child].clone();
     arm.parent = Some(0);
     let axis = arm.axis;
@@ -846,42 +859,70 @@ fn energy() {
     };
     let steps = (10.0 * PHYSICS_HZ) as usize;
     let mut text = String::from(
-        "| engine | setting | energy after 1 s | after 10 s | largest |ΔE|/E₀ | joint gap at 10 s (mm) | ms/frame |\n|---|---|---|---|---|---|---|\n",
+        "| engine | setting | energy after 1 s | after 10 s | largest |ΔE|/E₀ | largest |ΔL|/L₀ (ABA) or joint gap at 10 s, mm (avian) | ms/frame |\n|---|---|---|---|---|---|---|\n",
     );
-    for substeps in [2u32, 8] {
-        let mut aba = Aba::new(
-            Tree::cat(),
-            Settings {
-                substeps,
-                ..settings
-            },
-            d3(BODY.segments[0].origin),
-            DQuat::IDENTITY,
-            &vec![0.0; n],
-        );
-        aba.root_vel = Motion {
-            w: DVec3::new(1.0, 2.0, -0.5),
-            v: DVec3::ZERO,
-        };
-        for (i, qd) in aba.qd.iter_mut().enumerate().skip(1) {
-            *qd = if i % 2 == 0 { 1.5 } else { -1.0 };
-        }
-        let e0 = aba.energy().0;
-        let (mut at1, mut worst) = (0.0, 0.0f64);
-        let t = Instant::now();
-        for s in 0..steps {
-            aba.step(1.0 / PHYSICS_HZ);
-            let e = aba.energy().0 / e0;
-            worst = worst.max((e - 1.0).abs());
-            if s + 1 == PHYSICS_HZ as usize {
-                at1 = e;
+    // The integrators tried: velocity-product passes (1 = the prototype's semi-implicit Euler) and whether
+    // flight keeps the momentum about the centre of mass.
+    let variants = [
+        ("semi-implicit Euler (prototype)", 1, false),
+        ("midpoint velocity, 2 passes", 2, false),
+        ("midpoint velocity, 3 passes", 3, false),
+        ("midpoint velocity, 2 passes, momentum kept", 2, true),
+        ("midpoint velocity, 3 passes, momentum kept", 3, true),
+        ("semi-implicit Euler, momentum kept", 1, true),
+    ];
+    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
+        for (name, passes, keep) in variants {
+            for substeps in [1u32, 2, 4, 8] {
+                let links = tree.links.len();
+                let mut aba = Aba::new(
+                    tree.clone(),
+                    Settings {
+                        substeps,
+                        midpoint_passes: passes,
+                        keep_momentum: keep,
+                        // The 31-body cat's three-hinge joints lock (gimbal) at 90° of yaw: its limits,
+                        // ±10–60°, keep it from there.
+                        limits: bodies == 31,
+                        ..settings
+                    },
+                    tree.links[0].origin,
+                    DQuat::IDENTITY,
+                    &vec![0.0; links],
+                );
+                aba.root_vel = Motion {
+                    w: DVec3::new(1.0, 2.0, -0.5),
+                    v: DVec3::ZERO,
+                };
+                for (i, qd) in aba.qd.iter_mut().enumerate().skip(1) {
+                    *qd = if i % 2 == 0 { 1.5 } else { -1.0 };
+                }
+                let e0 = aba.energy().0;
+                let (l0, _) = aba.momenta();
+                let (mut at1, mut worst, mut drift) = (0.0, 0.0f64, 0.0f64);
+                let mut solver = 0.0;
+                for s in 0..steps {
+                    let t = Instant::now();
+                    aba.step(1.0 / PHYSICS_HZ);
+                    solver += t.elapsed().as_secs_f64();
+                    let e = aba.energy().0 / e0;
+                    if !e.is_finite() {
+                        worst = f64::INFINITY;
+                        break;
+                    }
+                    worst = worst.max((e - 1.0).abs());
+                    drift = drift.max(aba.momenta().0.distance(l0) / l0.length());
+                    if s + 1 == PHYSICS_HZ as usize {
+                        at1 = e;
+                    }
+                }
+                let ms = solver / steps as f64 * 4e3;
+                text += &format!(
+                    "| ABA {bodies} | {name}, 240 Hz × {substeps} | {at1:.4} | {:.4} | {worst:.4} | {drift:.1e} | {ms:.3} |\n",
+                    aba.energy().0 / e0
+                );
             }
         }
-        let ms = t.elapsed().as_secs_f64() / steps as f64 * 4e3;
-        text += &format!(
-            "| ABA | 240 Hz × {substeps} | {at1:.4} | {:.4} | {worst:.4} | 0 | {ms:.3} |\n",
-            aba.energy().0 / e0
-        );
     }
     let mut app = avian::app(0.0, SUBSTEPS, PHYSICS_HZ);
     let pose: Vec<(Vec3, Quat)> = start_vel.iter().map(|s| (s.pos, s.rot)).collect();
@@ -925,45 +966,23 @@ fn cost() {
     let mut text = String::from(
         "| bodies | substeps | PGS sweeps | ms/frame (median of 3) | stood | max paw depth (mm) |\n|---|---|---|---|---|---|\n",
     );
-    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::cat31())] {
+    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
         for substeps in [1u32, 2, 4] {
             let mut times = Vec::new();
             let mut stood = true;
             let mut depth = 0.0f64;
             for _ in 0..3 {
-                let n = tree.links.len();
-                let mut angles: Vec<f64> = BODY
-                    .standing_angles()
-                    .iter()
-                    .map(|a| f64::from(*a))
-                    .collect();
-                angles.resize(n, 0.0);
-                let cat = AbaCat::new(Settings::default(), 0.0, 0.0, Vec3::ZERO);
-                let mut aba = Aba::new(
+                let settings = Settings {
+                    substeps,
+                    ..Settings::default()
+                };
+                let mut aba = harness::stance(
                     tree.clone(),
-                    Settings {
-                        substeps,
-                        ..Settings::default()
-                    },
-                    cat.aba.root_at,
-                    cat.aba.root_rot,
-                    &angles,
+                    settings,
+                    &g,
+                    vec![harness::ground()],
+                    Vec3::ZERO,
                 );
-                aba.boxes = vec![harness::ground()];
-                for i in 1..n {
-                    let group = BODY.segments.get(i).and_then(|s| s.hinge).map(|h| h.group);
-                    let strength = group.map_or(2.3, |gr| {
-                        let s = muscle::strength(gr);
-                        0.5 * (s.plus.tau_max + s.minus.tau_max)
-                    });
-                    let k = f64::from(g.stance_stiffness * strength);
-                    aba.drives[i] = Drive::Law {
-                        k,
-                        c: k * f64::from(g.stance_damping_s),
-                        theta_eq: angles[i],
-                        group: None,
-                    };
-                }
                 let y0 = aba.root_at.y;
                 let t = Instant::now();
                 let steps = (4.0 * PHYSICS_HZ) as usize;
