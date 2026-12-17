@@ -431,6 +431,54 @@ impl FvBox {
     }
 }
 
+/// A row's place in the block solve: solved for, held at no impulse, or held at a motor's bound `b` that
+/// moves by `s` per unit of its rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BlockRow {
+    Solve,
+    Zero,
+    Bound(f64, f64),
+}
+
+/// Solves `a·x = rhs` (`a` row-major, `n` wide) by Gaussian elimination with partial pivoting. A column
+/// whose pivot falls under 1e-9 of the matrix's largest entry depends on the others and is left out: its `x`
+/// is 0.
+fn lu_solve(mut a: Vec<f64>, n: usize, mut rhs: Vec<f64>) -> Vec<f64> {
+    let scale = a.iter().fold(0.0f64, |s, v| s.max(v.abs()));
+    let mut pivot_of = vec![None; n];
+    let mut used = vec![false; n];
+    for col in 0..n {
+        let Some(p) = (0..n)
+            .filter(|&r| !used[r])
+            .max_by(|&x, &y| a[x * n + col].abs().total_cmp(&a[y * n + col].abs()))
+        else {
+            break;
+        };
+        if a[p * n + col].abs() <= 1e-9 * scale {
+            continue;
+        }
+        used[p] = true;
+        pivot_of[col] = Some(p);
+        for r in (0..n).filter(|&r| !used[r]) {
+            let f = a[r * n + col] / a[p * n + col];
+            if f != 0.0 {
+                for c in col..n {
+                    a[r * n + c] -= f * a[p * n + c];
+                }
+                rhs[r] -= f * rhs[p];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for col in (0..n).rev() {
+        if let Some(p) = pivot_of[col] {
+            let sum: f64 = (col + 1..n).map(|c| a[p * n + c] * x[c]).sum();
+            x[col] = (rhs[p] - sum) / a[p * n + col];
+        }
+    }
+    x
+}
+
 /// Solves `w[rows, rows]·x = rhs` (`w` row-major, `m` wide, symmetric positive semi-definite) by Cholesky.
 /// A row whose pivot falls under 1e-6 of its diagonal depends on the rows before it (two contacts holding
 /// the same motion) and is left out: its `x` is 0.
@@ -1595,18 +1643,13 @@ impl Aba {
                         // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
                         // fall short.
                         Kind::Motor { caps, gamma, .. } => {
-                            let short = target[r] - v;
+                            let wrr = w[r * m + r];
                             let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
-                            let tol = 1e-12 * caps.h;
-                            // An impulse past its bound at the rate the others leave it, as a rate.
-                            let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
-                            over.max(if lambda[r] >= hi - tol {
-                                (-short).max(0.0)
-                            } else if lambda[r] <= lo + tol {
-                                short.max(0.0)
-                            } else {
-                                short.abs()
-                            })
+                            // How far the row's own update would move its impulse, as a rate: its
+                            // shortfall inside the box, nothing at a bound it pushes on, and the
+                            // excess of an impulse past a bound at the rate the others leave it.
+                            let free = lambda[r] + (target[r] - v) / wrr;
+                            (free.clamp(lo, hi) - lambda[r]).abs() * wrr
                         }
                     };
                     worst = worst.max(err);
@@ -1679,7 +1722,7 @@ impl Aba {
             // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
             // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
             let limits: Vec<usize> = (0..m)
-                .filter(|&r| matches!(kinds[r], Kind::Limit { .. }))
+                .filter(|&r| matches!(kinds[r], Kind::Limit { .. } | Kind::Motor { .. }))
                 .collect();
             let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
                 for &r in &limits {
@@ -1691,46 +1734,109 @@ impl Aba {
                     }
                 }
             };
-            let short = |r: usize, lambda: &[f64], vel: &[f64]| {
-                lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged
+            // A row's place in the block: solved, or held: a limit that neither pushes nor is short at 0, a
+            // motor whose own update would pass a bound at that bound. A motor's bound moves with its own
+            // rate (force–velocity), steeply near rest on a light link, so it is held at the bound
+            // linearised in its rate: `Bound(b, s)`, b + s·Δrate.
+            let held = |r: usize, lambda: &[f64], vel: &[f64]| -> BlockRow {
+                match kinds[r] {
+                    Kind::Motor { caps, gamma, .. } => {
+                        let rate = vel[r] - gamma * lambda[r];
+                        let (lo, hi) = caps.bounds(&*model, rate, &rates);
+                        let free = lambda[r] + (target[r] - vel[r]) / w[r * m + r];
+                        let up = free >= hi;
+                        if !up && free > lo {
+                            return BlockRow::Solve;
+                        }
+                        let eps = 1e-6 * rate.abs().max(1.0);
+                        let (lo2, hi2) = caps.bounds(&*model, rate + eps, &rates);
+                        if up {
+                            BlockRow::Bound(hi, (hi2 - hi) / eps)
+                        } else {
+                            BlockRow::Bound(lo, (lo2 - lo) / eps)
+                        }
+                    }
+                    _ if lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged => BlockRow::Solve,
+                    _ => BlockRow::Zero,
+                }
             };
             let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
                 if limits.is_empty() {
                     return false;
                 }
                 let before = error(lambda, vel);
-                let mut active: Vec<bool> = limits.iter().map(|&r| short(r, lambda, vel)).collect();
+                let mut state: Vec<BlockRow> =
+                    limits.iter().map(|&r| held(r, lambda, vel)).collect();
                 let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
                 for _ in 0..cfg.active_set_passes {
                     let mut next = cur.clone();
                     for (k, &r) in limits.iter().enumerate() {
-                        if !active[k] {
+                        if state[k] == BlockRow::Zero {
                             next[r] = 0.0;
                         }
                     }
                     let mut nvel = cvel.clone();
                     moved(&cur, &next, &mut nvel);
-                    let set: Vec<usize> = (0..limits.len())
-                        .filter(|&k| active[k])
-                        .map(|k| limits[k])
+                    let ks: Vec<usize> = (0..limits.len())
+                        .filter(|&k| state[k] != BlockRow::Zero)
                         .collect();
-                    let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
-                    let step = cholesky_solve(&w, m, &set, rhs);
+                    let set: Vec<usize> = ks.iter().map(|&k| limits[k]).collect();
+                    let step = if ks.iter().all(|&k| state[k] == BlockRow::Solve) {
+                        let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
+                        cholesky_solve(&w, m, &set, rhs)
+                    } else {
+                        // A held motor's row: λ + Δλ = b + s·(Σ W·Δλ − γ·Δλ), its rate's change.
+                        let n = set.len();
+                        let mut a = vec![0.0; n * n];
+                        let mut rhs = vec![0.0; n];
+                        for (i, (&k, &r)) in ks.iter().zip(&set).enumerate() {
+                            match state[k] {
+                                BlockRow::Bound(b, slope) => {
+                                    let Kind::Motor { gamma, .. } = kinds[r] else {
+                                        unreachable!()
+                                    };
+                                    for (j, &c) in set.iter().enumerate() {
+                                        a[i * n + j] = -slope * w[r * m + c];
+                                    }
+                                    a[i * n + i] += 1.0 + slope * gamma;
+                                    rhs[i] = b - next[r];
+                                }
+                                _ => {
+                                    for (j, &c) in set.iter().enumerate() {
+                                        a[i * n + j] = w[r * m + c];
+                                    }
+                                    rhs[i] = target[r] - nvel[r];
+                                }
+                            }
+                        }
+                        lu_solve(a, n, rhs)
+                    };
                     let base = next.clone();
                     for (k, &r) in set.iter().enumerate() {
                         next[r] += step[k];
                     }
                     moved(&base, &next, &mut nvel);
-                    let now: Vec<bool> = limits.iter().map(|&r| short(r, &next, &nvel)).collect();
-                    let settled = now == active;
-                    (cur, cvel, active) = (next, nvel, now);
+                    let now: Vec<BlockRow> =
+                        limits.iter().map(|&r| held(r, &next, &nvel)).collect();
+                    let settled = now
+                        .iter()
+                        .zip(&state)
+                        .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+                    (cur, cvel, state) = (next, nvel, now);
                     if settled {
                         break;
                     }
                 }
+                // Limits only push; motors stay in their boxes at the rate reached.
                 let mut next = cur.clone();
                 for &r in &limits {
-                    next[r] = next[r].max(0.0);
+                    next[r] = match kinds[r] {
+                        Kind::Motor { caps, gamma, .. } => {
+                            let (lo, hi) = caps.bounds(&*model, cvel[r] - gamma * cur[r], &rates);
+                            cur[r].clamp(lo, hi)
+                        }
+                        _ => cur[r].max(0.0),
+                    };
                 }
                 let mut nvel = cvel;
                 moved(&cur, &next, &mut nvel);
@@ -1757,6 +1863,17 @@ impl Aba {
                     if error(&lambda, &vel) < cfg.converged {
                         break;
                     }
+                }
+            }
+            // The block step held its motors at their bounds linearised in the rate, and the stop test
+            // allows a bound's excess up to the tolerance as a rate: each motor is put in its box at the
+            // rate it reaches, as a sweep puts it.
+            for r in 0..m {
+                if let Kind::Motor { caps, gamma, .. } = kinds[r] {
+                    let rate = vel[r] - gamma * lambda[r];
+                    let rigid = w[r * m + r] - gamma;
+                    let l = caps.clamp(&*model, lambda[r], lambda[r], rate, rigid, &rates);
+                    set(r, l, &mut lambda, &mut vel);
                 }
             }
             exact = (0..m).map(|r| vel_of(r, &lambda)).collect();
@@ -2050,6 +2167,104 @@ impl Aba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The solver's cost and residual on a fallen cat, on its side or on its back, its limb drives pulling
+    /// hard (muscle-capped) and kicking, and standing for comparison: the steps after the first second
+    /// recorded, then each replayed on a copy, the best of four rounds less the copy's cost.
+    #[test]
+    #[ignore = "measurement: cargo test --release fallen_replay -- --ignored --nocapture"]
+    fn fallen_replay() {
+        use crate::physcat::aba::harness;
+        use crate::physcat::body::BODY;
+        let dt = 1.0 / 240.0;
+        for (name, tree) in [("18", Tree::cat()), ("31", Tree::anatomy31())] {
+            for (label, turn) in [("standing", 0.0f64), ("side", 90.0), ("back", 175.0)] {
+                let ground = vec![crate::physcat::plant::ground()];
+                let mut aba =
+                    harness::stance(tree.clone(), Settings::default(), ground, Vec3::ZERO);
+                let fallen = turn != 0.0;
+                for i in 1..aba.n() {
+                    let seg = BODY
+                        .segments
+                        .iter()
+                        .find(|s| s.name == aba.tree.links[i].name);
+                    if let (Some(h), Drive::Law { k, c, theta_eq, .. }) =
+                        (seg.and_then(|s| s.hinge), aba.drives[i])
+                    {
+                        let boost = if fallen { 4.0 } else { 1.0 };
+                        aba.drives[i] = Drive::Law {
+                            k: k * boost,
+                            c: c * boost,
+                            theta_eq,
+                            group: Some(h.group),
+                        };
+                    }
+                }
+                if fallen {
+                    let q = DQuat::from_rotation_z(turn.to_radians());
+                    aba.root_rot = (q * aba.root_rot).normalize();
+                    aba.root_at.y = 0.12;
+                }
+                let base = aba.drives.clone();
+                let mut tape = Vec::new();
+                for step in 0..600 {
+                    if fallen {
+                        let t = step as f64 * dt;
+                        for i in 1..aba.n() {
+                            if let Drive::Law {
+                                k,
+                                c,
+                                theta_eq,
+                                group: Some(g),
+                            } = base[i]
+                            {
+                                let kick = 0.7 * (std::f64::consts::TAU * 1.3 * t + i as f64).sin();
+                                aba.drives[i] = Drive::Law {
+                                    k,
+                                    c,
+                                    theta_eq: theta_eq + kick,
+                                    group: Some(g),
+                                };
+                            }
+                        }
+                    }
+                    if step >= 240 {
+                        tape.push(aba.clone());
+                    }
+                    aba.step(dt);
+                }
+                let mut best = f64::MAX;
+                let (mut sweeps, mut residuals) = (0, Vec::new());
+                for round in 0..4 {
+                    let t = std::time::Instant::now();
+                    for a in &tape {
+                        let mut a = a.clone();
+                        a.step(dt);
+                        if round == 0 {
+                            sweeps += a.sweeps;
+                            residuals.push(a.residual);
+                        }
+                    }
+                    best = best.min(t.elapsed().as_secs_f64());
+                }
+                let t = std::time::Instant::now();
+                for a in &tape {
+                    std::hint::black_box(a.clone());
+                }
+                let copy = t.elapsed().as_secs_f64();
+                residuals.sort_by(f64::total_cmp);
+                let (n, frames) = (residuals.len(), tape.len() as f64 / 4.0);
+                println!(
+                    "{name} {label}: {:.3} ms/frame | sweeps {:.1} | residual median {:.5} p90 {:.5} worst {:.4}",
+                    (best - copy) * 1e3 / frames,
+                    sweeps as f64 / n as f64,
+                    residuals[n / 2],
+                    residuals[n * 9 / 10],
+                    residuals[n - 1],
+                );
+            }
+        }
+    }
 
     /// Inverse dynamics (Featherstone 2008 Table 5.1, floating base) on the ABA's accelerations gives back
     /// the joint forces it was given, and no force on the free root: on the 18-body cat, and on the
