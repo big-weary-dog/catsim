@@ -231,6 +231,9 @@ pub const FORCE_THETA: f64 = 0.5;
 /// The row's force may differ from the state's at the reached length by this, in F0, before the solver
 /// re-linearises it there [E: half the 1% gate, so one pass lands within it].
 pub const ROW_TOL: f64 = 0.005;
+/// Nor may the length reached stray from the trial length the step was solved at by more than this, m [E:
+/// the coordinator's M6.0 gate, 0.2 mm].
+pub const ROW_LENGTH_TOL_M: f64 = 2e-4;
 /// Residual evaluations the backward-Euler root may take [E: false position reaches 1e-6 F0 in about 14].
 const IMPLICIT_EVALS: usize = 60;
 /// The root's force tolerance, in F0.
@@ -358,7 +361,8 @@ impl MtuState {
     }
 
     /// How far the row's end force at the reached length `l` is from the force the state would commit
-    /// there, N. Past `ROW_TOL`·F0 the solver re-linearises: `implicit` at `l`.
+    /// there, N. Past `ROW_TOL`·F0, or with `l` past `ROW_LENGTH_TOL_M` from the step's trial length, the solver
+    /// re-linearises: `implicit` at `l`.
     pub fn row_mismatch(&self, model: &Model, m: &Muscle, step: &Implicit, l: f64, h: f64) -> f64 {
         let mut after = *self;
         (step.row_force(l) - after.commit(model, m, step, l, h)).abs()

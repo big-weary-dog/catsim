@@ -277,6 +277,11 @@ pub trait Actuators: Send + Sync {
     fn relinearise(&mut self, _v_end: &[f64], _rows: &mut [MuscleRow], _h: f64) -> bool {
         false
     }
+    /// The controller's PD law at hinge `link`, (k, c, θ_eq) or none: whether these actuators drive that
+    /// hinge from it (then its plant leaves the hinge's own drive free, so its torque counts once).
+    fn take_law(&mut self, _link: usize, _law: Option<(f64, f64, f64)>) -> bool {
+        false
+    }
     /// A copy, for cloning the solver.
     fn clone_box(&self) -> Box<dyn Actuators>;
 }

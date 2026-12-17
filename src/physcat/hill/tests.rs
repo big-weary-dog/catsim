@@ -2,7 +2,7 @@
 //! not against a measurement; their reference checks are NOT_SCORED.
 
 use super::geometry::Joint;
-use super::mtu::{FORCE_THETA, MtuState, ROW_TOL};
+use super::mtu::{FORCE_THETA, MtuState, ROW_LENGTH_TOL_M, ROW_TOL};
 use super::params::Muscle;
 use super::{MUSCLES, joint_torques, model};
 use crate::reference::CatReference;
@@ -520,7 +520,8 @@ impl<'a> Rig<'a> {
             // Re-linearise at the reached length, as the solver does (at most `RELINEARISE` times).
             let reached = self.l + h * v;
             if passes == RELINEARISE
-                || self.s.row_mismatch(m, mu, &st, reached, h) <= ROW_TOL * mu.f0
+                || ((reached - st.l).abs() <= ROW_LENGTH_TOL_M
+                    && self.s.row_mismatch(m, mu, &st, reached, h) <= ROW_TOL * mu.f0)
             {
                 break v;
             }
@@ -780,7 +781,9 @@ fn measure_m6_schemes() {
     let mut acc = 0.0;
     for k in 0..reps {
         for (mu, l, s) in &states {
-            acc += s.implicit(m, mu, l + 1e-4 * (k % 3) as f64, 1.0, SUBSTEP).force;
+            acc += s
+                .implicit(m, mu, l + 1e-4 * (k % 3) as f64, 1.0, SUBSTEP)
+                .force;
         }
     }
     let ti = t0.elapsed().as_secs_f64() * 1e6 / (reps * states.len()) as f64;
