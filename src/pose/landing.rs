@@ -32,6 +32,7 @@ use crate::tuning::register_tuning;
 
 use super::math::{Clock, smoothstep, step_toward};
 use super::solve::{Shift, SourcePose, rest_local};
+use super::spine;
 
 /// Where the righting drop starts: 3 m over the 1 m tower's landing pad in row F.
 const RIGHTING_DROP_START: Vec3 = Vec3::new(-9.0, 3.0, 39.5);
@@ -48,9 +49,24 @@ impl Window {
         Self { start_s, end_s }
     }
 
-    /// 0 before the window, 1 after it, eased in between.
+    /// 0 before the window, 1 after it, with a C1-smooth ease-in/out ramp in between.
+    ///
+    /// Accelerates over the first 15% of the window, turns at steady angular velocity through the
+    /// middle 70%, and eases out over the last 15% (peak slope 1/0.85 ≈ 1.18× linear instead of
+    /// cubic smoothstep's 1.5× spike, keeping righting spine torsion smooth).
     fn progress(self, t: f32) -> f32 {
-        smoothstep(self.start_s, self.end_s, t)
+        let span = (self.end_s - self.start_s).max(1e-6);
+        let s = ((t - self.start_s) / span).clamp(0.0, 1.0);
+        const K: f32 = 0.15;
+        let denom = 1.0 - K;
+        if s < K {
+            (s * s) / (2.0 * K * denom)
+        } else if s <= 1.0 - K {
+            (s - 0.5 * K) / denom
+        } else {
+            let u = 1.0 - s;
+            1.0 - (u * u) / (2.0 * K * denom)
+        }
     }
 
     /// 0 outside the window, 1 through its middle third, eased up and down at the ends.
@@ -140,9 +156,13 @@ impl Default for LandingPoseTuning {
     fn default() -> Self {
         Self {
             righting_min_tilt_deg: 10.0,
-            head_turn: Window::new(0.0, 0.06),
-            front_turn: Window::new(0.04, 0.14),
-            rear_turn: Window::new(0.10, 0.20),
+            // Righting sequence from Marey 1894 [M] (head, then tucked low-inertia forepart, then
+            // extended higher-inertia hindpart) over the ~0.25-0.30 s completion window in
+            // `assets/reference/cat-reference.json` (`righting.righting_complete_s` [D], PR #65),
+            // with ~70 ms front-before-rear lag (`righting.front_before_rear_ms` [E] secondary).
+            head_turn: Window::new(0.0, 0.22),
+            front_turn: Window::new(0.01, 0.23),
+            rear_turn: Window::new(0.03, 0.31),
             front_turn_legs: LegBend {
                 humerus_deg: -30.0,
                 radius_deg: 90.0,
@@ -424,6 +444,12 @@ impl Turns {
 
 /// The righting's lead and lag: the head ahead of the shoulders, the hips behind, each turned past the
 /// body root about the righting's axis (body frame), with the legs tucking and stretching.
+///
+/// Spine torsion is distributed by per-segment roll ROM from `assets/reference/cat-reference.json`
+/// (thoracic T4–T11 takes the bulk `[M, MacphersonYe1998]`, lumbar stays small `[E]`), and head lead
+/// is distributed across `neck_1`, `neck_2` (C1–C2 atlanto-axial) and `head` `[E]`. Each bone turns
+/// about `righting.axis` transformed into its rest frame so pitched segments roll coherently about
+/// the body's righting axis.
 fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose {
     let t = righting.time_s;
     let root = tuning.root_turned(t);
@@ -431,15 +457,24 @@ fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose 
         .turned(t)
         .map(|turned| (turned - root) * righting.start_rad);
     let axis = righting.axis;
+    let rest = rest_root_space();
     let mut turns = Turns::default();
-    let waist = (front - rear) / SPINE.len() as f32;
-    for name in SPINE {
-        turns.add(name, Quat::from_axis_angle(axis, waist));
+
+    // Clamp spine and neck-head differential to their combined anatomical roll capacities.
+    let spine_cap = spine::spine_roll_capacity();
+    let spine_twist = (front - rear).clamp(-spine_cap, spine_cap);
+    for (name, angle) in spine::distribute_roll(&SPINE, spine_twist) {
+        let local_axis = rest[name].rotation.inverse() * axis;
+        turns.add(name, Quat::from_axis_angle(local_axis, angle));
     }
-    let neck = (head - front) / NECK.len() as f32;
-    for name in NECK {
-        turns.add(name, Quat::from_axis_angle(axis, neck));
+
+    let neck_cap = spine::neck_head_roll_capacity();
+    let neck_twist = (head - front).clamp(-neck_cap, neck_cap);
+    for (name, angle) in spine::distribute_roll(&spine::NECK_HEAD, neck_twist) {
+        let local_axis = rest[name].rotation.inverse() * axis;
+        turns.add(name, Quat::from_axis_angle(local_axis, angle));
     }
+
     // Legs: fold and stretch as hard as the turn is big.
     let size = (righting.start_rad / (PI / 2.0)).min(1.0);
     turns.bend_legs(&tuning.front_turn_legs, tuning.front_turn.bump(t) * size);
@@ -456,13 +491,38 @@ fn righting_pose(righting: &Righting, tuning: &LandingPoseTuning) -> SourcePose 
 }
 
 /// The body sunk by `fore_m` at the shoulders and `hind_m` at the hips, the head kept up.
+///
+/// Spine dip is distributed across `SPINE` weighted by `pitch_capacity * lever_arm_to_chest`
+/// (putting ventral flexion in the lumbar and thoracolumbar region, T11–L4 peak ventroflexion
+/// `[M, MacphersonYe1998]`, rather than wasting bend at `chest` with zero lever arm), and the
+/// counter-pitch is distributed across `neck_1`, `neck_2` and `head`.
 fn compress(turns: &mut Turns, fore_m: f32, hind_m: f32, tuning: &LandingPoseTuning) -> Shift {
     let rest = rest_root_space();
-    let span = rest["chest"].translation - rest["lumbar_1"].translation;
-    let dip = ((fore_m - hind_m) / span.length().max(1e-3)).clamp(-0.9, 0.9);
-    let spine_deg = -dip.asin().to_degrees();
-    turns.pitch("lumbar_1", spine_deg);
-    turns.pitch("neck_1", -spine_deg * tuning.head_level);
+    let chest_pos = rest["chest"].translation;
+    let drop_diff = fore_m - hind_m;
+    let levers: Vec<(&'static str, f32)> = SPINE
+        .iter()
+        .map(|&name| (name, (rest[name].translation.z - chest_pos.z).max(0.0)))
+        .collect();
+    let unit = spine::distribute_pitch_weighted(&levers, -drop_diff.signum());
+    // Effective horizontal lever arm: sum of `share_i * (z_i - z_chest)`.
+    let effective_span: f32 = unit
+        .iter()
+        .zip(&levers)
+        .map(|((_, share), (_, lever))| share.abs() * lever)
+        .sum();
+    let dip = (drop_diff / effective_span.max(1e-3)).clamp(-0.9, 0.9);
+    let spine_rad = -dip.asin();
+    let mut applied_rad = 0.0_f32;
+    for (name, angle) in spine::distribute_pitch_weighted(&levers, spine_rad) {
+        turns.pitch(name, angle.to_degrees());
+        applied_rad += angle;
+    }
+    for (name, angle) in
+        spine::distribute_pitch(&spine::NECK_HEAD, -applied_rad * tuning.head_level)
+    {
+        turns.pitch(name, angle.to_degrees());
+    }
     Shift {
         drop: hind_m,
         ..default()
@@ -582,13 +642,15 @@ mod tests {
     #[test]
     fn righting_turns_head_then_front_then_rear() {
         let tuning = LandingPoseTuning::default();
-        let [head, front, rear] = tuning.turned(0.07);
+        let [head, front, rear] = tuning.turned(0.025);
         assert!(head > front && front > rear, "{head} {front} {rear}");
         assert_eq!(rear, 0.0);
-        let [head, front, rear] = tuning.turned(0.25);
+        let [head, front, rear] = tuning.turned(0.15);
+        assert!(head > front && front > rear, "{head} {front} {rear}");
+        let [head, front, rear] = tuning.turned(tuning.rear_turn.end_s);
         assert_eq!((head, front, rear), (1.0, 1.0, 1.0));
         // The root sits between the two halves throughout, and is upright by the end of the rear's turn.
-        for i in 0..=30 {
+        for i in 0..=35 {
             let t = i as f32 / 100.0;
             let [_, front, rear] = tuning.turned(t);
             let root = tuning.root_turned(t);
@@ -745,7 +807,7 @@ mod tests {
             .world_mut()
             .spawn((Cat, Transform::from_xyz(0.0, 3.0, 0.0).with_rotation(start)))
             .id();
-        for _ in 0..20 {
+        for _ in 0..25 {
             app.update();
         }
         let rotation = app.world().get::<Transform>(cat).unwrap().rotation;

@@ -1,8 +1,8 @@
 (
     righting_min_tilt_deg: 10.0,
-    head_turn: (start_s: 0.0, end_s: 0.06),
-    front_turn: (start_s: 0.04, end_s: 0.14),
-    rear_turn: (start_s: 0.1, end_s: 0.2),
+    head_turn: (start_s: 0.0, end_s: 0.22),
+    front_turn: (start_s: 0.01, end_s: 0.23),
+    rear_turn: (start_s: 0.03, end_s: 0.31),
     front_turn_legs: (
         humerus_deg: -30.0,
         radius_deg: 90.0,

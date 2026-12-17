@@ -62,19 +62,31 @@ and crossings that the rest pose has are not counted.
 
 | measure | bound | today | |
 |---|---|---|---|
-| `skin_stretch_ratio` (every ring edge and edge between rings, posed / rest) | 0.7 .. 1.4 | 0.62 (`a-righting` `torso` s1) .. 2.41 (`a-righting` `torso` s5) | miss |
+| `skin_stretch_ratio` (every ring edge and edge between rings, posed / rest) | 0.7 .. 1.4 | 0.70 (`a-turn-gallop` `hind_leg_l` s3) .. 1.38 (`a-turn-gallop` `hind_leg_l` s1); `torso` max 1.37 (`a-righting` s5) | pass |
 | `skin_normal_cosine` (face or ring normal against bone-rotated rest) | 0 .. 1 | +0.19 (`a-jump-long` `foreleg_l` s2) | pass |
 | `skin_ring_crossings` (rings crossing themselves or a neighbour) | 0 | 0 | pass |
 | `skin_ring_area_ratio` (smallest ring, posed / rest) | 0.3 .. 3 | 1.00 | pass |
 
-`skin_ring_crossings`, `skin_ring_area_ratio`, and `skin_normal_cosine` pass across all 14 scenes and are
-active gates. Every limb, digit tube (including `hind_digits`), head, and tail also passes
-`skin_stretch_ratio` (0.70 .. 1.37 across all 14 scenes), and 9 of 14 scenes (`a-walk`, `a-trot`,
-`a-gallop`, `a-charge`, `a-jump-ledge`, `a-jump-long`, `a-drop-05`, `a-turn-walk`, `a-turn-trot`) pass all
-four bounds. The only remaining `skin_stretch_ratio` misses are on `torso`, dominated by `a-righting`
-(torso s5 2.41 from 53.5 deg thoracic torsion about the dorsal spine line above the deep ribcage; torso s7
-1.99 from 161.6 deg roll concentrated in the two neck bones, where a continuous cylinder of cat neck
-proportions is geometrically lower-bounded at >= 1.81, and >= 1.50 even at the narrowest legal rest-pose
-neck bounds; torso s1 0.62) plus minor torso stretch in `a-strafe` (1.53), `a-turn-gallop` (1.50),
-`a-prowl` (0.66), and `a-drop-10` (0.69). `skin_stretch_ratio` stays `#[ignore]`d with this baseline
-without widening its `[E]` target.
+All four posed skin integrity bounds (`skin_stretch_ratio`, `skin_normal_cosine`, `skin_ring_crossings`,
+and `skin_ring_area_ratio`) pass across all 14 scenes and are active gates.
+
+### Spine torsion and citation audit
+
+The pose solver distributes axial roll, lateral yaw, and sagittal pitch across the spine, neck, and head
+using the per-segment ranges in `assets/reference/cat-reference.json` (`anatomy31` and `joint_rom`):
+
+- **Macpherson & Ye 1998** (*Exp Brain Res* 119:324–332, verified `[M]`): thoracic torsion 180° total
+  (±90° each way) across T4–T11 (`thoracic_1`..`thoracic_4`) and lateral flexion ≤ 5° per intervertebral
+  joint. Per-joint sagittal ranges (10–20°) were read from figures (`[E]`).
+- **Graf et al. 1995** (*J Anat* 186:55–74, partially verified): atlanto-occipital (`head`, C0–C1) pitch
+  90–105° and cervicothoracic pitch 6–80° are `[M]`. Atlanto-axial (C1–C2) roll was **not read** in the
+  reference (`cat-reference.json` notes `"atlanto-axial roll not read"`), so cervical roll ranges
+  (`neck_1` ±45°, `neck_2` ±60° including C1–C2) and head roll/yaw (±10°) are tagged `[E]` (correcting
+  PR #70's PR-body citation of Graf et al. 1995 as `[M]` for C1–C2 roll).
+- **Marey 1894** (verified `[M]`, read in full in PR #65): righting sequence — head first, tucked
+  low-inertia forepart before extended higher-inertia hindpart.
+- **Higurashi et al. 2026** (*Anat Rec*, primary paper **not read**): `cat-reference.json` records the
+  primary text under `righting.not_read` (timings came from secondary press coverage). Its front-before-rear
+  lag (72–94 ms) and lumbar-vs-thoracic torsion stiffness ratios cannot be verified as `[M]` from the
+  primary text and are treated as `[E]`; lumbar roll (±12° total), transitional thoracolumbar/chest roll,
+  and passive stiffness remain `[E]`.

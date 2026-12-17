@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::math::{angle_diff, ease, smoothstep, step_toward};
 use super::solve::{Body, LEGS, Locomotion, Paw, SourcePose, pelvis, rest_local, root_of};
+use super::spine;
 use crate::capture::{AddCaptureScene, CAPTURE_HZ, CaptureScene, ScriptedInput};
 use crate::cat::skeleton::{CatBones, SPINE, rest_root_space, scapula_slid};
 use crate::movement::{CatBody, MoveState, Movement};
@@ -417,29 +418,71 @@ impl GaitState {
         // The pelvis is the solve's; it is here to keep the head level over it.
         let mut locals: HashMap<&'static str, Transform> = HashMap::new();
         locals.insert("pelvis", pelvis(&body));
-        let per_joint = SPINE.len() as f32;
-        for name in SPINE {
+        let yaws = spine::distribute_yaw(&SPINE, bend);
+        let pitches = spine::distribute_pitch(&SPINE, -flex);
+        let trunk_tilt = Quat::from_rotation_z(body.lean) * Quat::from_rotation_x(body.pitch);
+        for ((name, yaw), (_, pitch)) in yaws.into_iter().zip(pitches) {
             let rest = rest_local(name);
-            let bent =
-                Quat::from_rotation_y(bend / per_joint) * Quat::from_rotation_x(-flex / per_joint);
+            // Bend laterally about the root's vertical axis (transformed into each leaned bone's
+            // rest frame) so banked turns stay level rather than pitching the chest downward.
+            let local_up = (trunk_tilt * self.rest[name].rotation).inverse() * Vec3::Y;
+            let bent = Quat::from_axis_angle(local_up, yaw) * Quat::from_rotation_x(pitch);
             locals.insert(name, rest.with_rotation(rest.rotation * bent));
         }
-        // The head stays level and looks into the turn; in the prowl the neck reaches low and forward.
+        // In the prowl, lower the neck across the cervicothoracic junction and cervical spine
+        // (`thoracic_4`, `chest`, `neck_1`, `neck_2`, spanning T5-C1; Graf et al. 1995 [M] notes
+        // head raise/lower happens mainly at the cervicothoracic and atlanto-occipital junctions,
+        // and Macpherson & Ye 1998 [M] places peak sagittal ROM at C7-T3).
+        let prowl_pitch = t.prowl_neck_deg.to_radians() * crouch;
+        if prowl_pitch.abs() > 1e-6 {
+            for (name, pitch) in spine::distribute_pitch(&spine::PROWL_NECK, prowl_pitch) {
+                let current = locals
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| rest_local(name));
+                locals.insert(
+                    name,
+                    current.with_rotation(current.rotation * Quat::from_rotation_x(pitch)),
+                );
+            }
+        }
         let chest = root_of(&locals, "chest");
-        let neck_rest = rest_local("neck_1");
-        let neck = Quat::from_rotation_y(bend * 0.5)
-            * Quat::from_rotation_x(t.prowl_neck_deg.to_radians() * crouch)
-            * self.rest["neck_1"].rotation;
-        locals.insert(
-            "neck_1",
-            neck_rest.with_rotation(chest.rotation.inverse() * neck),
-        );
-        let neck_2 = root_of(&locals, "neck_2");
-        let head = Quat::from_rotation_y(bend) * self.rest["head"].rotation;
-        locals.insert(
-            "head",
-            rest_local("head").with_rotation(neck_2.rotation.inverse() * head),
-        );
+        // Counter-roll and counter-pitch chest motion (excluding prowl neck reach) smoothly across
+        // neck_1, neck_2 (C1-C2 atlanto-axial takes the largest roll share) and head.
+        let mut uncomp_head = chest.rotation;
+        for name in spine::NECK_HEAD {
+            let rot = locals
+                .get(name)
+                .map_or_else(|| rest_local(name).rotation, |t| t.rotation);
+            uncomp_head *= rot;
+        }
+        let target_head = Quat::from_rotation_y(bend) * self.rest["head"].rotation;
+        let delta_root = target_head * uncomp_head.inverse();
+        // When prowling, keep the neck lowered and level the head at the atlanto-occipital joint
+        // (`head`, ±48.5° [M, Graf1995]); otherwise distribute roll, pitch and yaw across neck+head.
+        if prowl_pitch.abs() > 1e-6 {
+            let (dyaw, _dpitch, droll) = delta_root.to_euler(EulerRot::YXZ);
+            let level_no_pitch = Quat::from_euler(EulerRot::YXZ, dyaw, 0.0, droll);
+            spine::distribute_root_rotation(
+                &mut locals,
+                chest.rotation,
+                &spine::NECK_HEAD,
+                level_no_pitch,
+            );
+            let neck_2 = root_of(&locals, "neck_2");
+            locals.insert(
+                "head",
+                rest_local("head")
+                    .with_rotation((neck_2.rotation.inverse() * target_head).normalize()),
+            );
+        } else {
+            spine::distribute_root_rotation(
+                &mut locals,
+                chest.rotation,
+                &spine::NECK_HEAD,
+                delta_root,
+            );
+        }
 
         // Paws.
         let heading = velocity
