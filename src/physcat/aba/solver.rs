@@ -253,6 +253,9 @@ pub struct MuscleRow {
     pub v_hat: f64,
 }
 
+/// The most times a substep's solve re-runs for its muscle rows' re-linearisation.
+const RELINEARISE_MAX: usize = 3;
+
 /// What drives the muscle rows: each substep, after the free motion and before the constraint solve,
 /// `rows` gives the units' rows (the same units, in the same order, every substep: the warm start is by
 /// index); after the substep, `after` gets each row's impulse, N·s, and end lengthening speed, m/s, in
@@ -267,6 +270,12 @@ pub trait Actuators: Send + Sync {
     /// The substep's end: angles `q_end` and rates `qd_end`, and each row's `impulses` and end
     /// lengthening speed `v_end`.
     fn after(&mut self, q_end: &[f64], qd_end: &[f64], impulses: &[f64], v_end: &[f64], h: f64);
+    /// After a solve: each row's lengthening speed reached, `v_end`. May re-linearise `rows` there (their
+    /// `force`, `slope` and `v_hat`, never their `joints`) and return whether any moved, to re-run the
+    /// solve from the impulses reached (at most `RELINEARISE_MAX` times a substep). No state advances.
+    fn relinearise(&mut self, _v_end: &[f64], _rows: &mut [MuscleRow], _h: f64) -> bool {
+        false
+    }
     /// A copy, for cloning the solver.
     fn clone_box(&self) -> Box<dyn Actuators>;
 }
@@ -308,6 +317,10 @@ enum Kind {
     Pull {
         pull: usize,
         gamma: f64,
+    },
+    /// A pull with no slope: its impulse fixed at its target, h·F̂, the row only reporting its speed.
+    Held {
+        pull: usize,
     },
 }
 
@@ -480,6 +493,9 @@ pub struct Aba {
     /// Over the last substep: the sweeps run and the limit block solves kept.
     pub sweeps: usize,
     pub solves: usize,
+    /// Over the last substep: the solve's re-runs for the muscle rows' re-linearisation (at most
+    /// `RELINEARISE_MAX`; at it, the last linearisation was kept unconverged).
+    pub relinearised: usize,
     warm: Vec<(ContactKey, [f64; 3])>,
     /// Last substep's limit impulses, by (hinge, the upper stop).
     warm_limits: Vec<((usize, bool), f64)>,
@@ -571,6 +587,7 @@ impl Aba {
             residual: 0.0,
             sweeps: 0,
             solves: 0,
+            relinearised: 0,
             warm: Vec::new(),
             warm_limits: Vec::new(),
             warm_motors: Vec::new(),
@@ -1225,29 +1242,13 @@ impl Aba {
     fn constrain(&mut self, h: f64, contacts: &[Contact], motors: &[Motor], muscles: &[MuscleRow]) {
         let n = self.n();
         let cfg = self.settings;
-        // The springs' and muscle rows' pulls; those with no slope act explicitly, h·F̂, before the solve.
+        // The springs' and muscle rows' pulls, the muscle rows last.
         let mut pulls = self.spring_pulls(h);
+        let first = pulls.len();
         pulls.extend(muscles.iter().map(Self::muscle_pull));
-        self.pull_impulse = pulls
-            .iter()
-            .map(|p| {
-                if p.slope <= 0.0 {
-                    h * p.force.max(0.0)
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        let explicit: Vec<(&Pull, f64)> = pulls
-            .iter()
-            .zip(&self.pull_impulse)
-            .filter(|(p, l)| p.slope <= 0.0 && **l > 0.0)
-            .map(|(p, l)| (p, *l))
-            .collect();
-        if !explicit.is_empty() {
-            self.apply_rows(explicit.iter().map(|(p, l)| (&p.row, *l)));
-            self.velocities();
-        }
+        let mut muscles = muscles.to_vec();
+        self.pull_impulse = vec![0.0; pulls.len()];
+        self.relinearised = 0;
         let mut rows: Vec<Row> = Vec::new();
         let mut kinds: Vec<Kind> = Vec::new();
         let mut target = Vec::new();
@@ -1345,17 +1346,19 @@ impl Aba {
         }
         // Pulls, implicit as the drives: with impulse λ = h·(F̂ + slope·(v⁺ − v̂)) ≥ 0 on the lengthening
         // speed v, the row on the shortening rate u = −v is u⁺ + γ·λ = F̂/slope − v̂, γ = 1/(h·slope),
-        // λ ≥ 0. With no slope the pull is explicit (already applied).
+        // λ ≥ 0. With no slope the pull is explicit: its impulse held at h·F̂.
         for (index, pull) in pulls.iter().enumerate() {
-            if pull.slope <= 0.0 {
-                continue;
-            }
             rows.push(pull.row.clone());
-            target.push(pull.force / pull.slope - pull.v_hat);
-            kinds.push(Kind::Pull {
-                pull: index,
-                gamma: 1.0 / (h * pull.slope),
-            });
+            if pull.slope <= 0.0 {
+                target.push(h * pull.force.max(0.0));
+                kinds.push(Kind::Held { pull: index });
+            } else {
+                target.push(pull.force / pull.slope - pull.v_hat);
+                kinds.push(Kind::Pull {
+                    pull: index,
+                    gamma: 1.0 / (h * pull.slope),
+                });
+            }
         }
         let m = rows.len();
         self.rows = m;
@@ -1416,264 +1419,334 @@ impl Aba {
                     lambda[r] = self.warm_pulls.get(*pull).copied().unwrap_or(0.0);
                     continue;
                 }
+                Kind::Held { .. } => {
+                    lambda[r] = target[r];
+                    continue;
+                }
             };
             if let Some((_, l)) = self.warm.iter().find(|(key, _)| *key == contacts[k].key) {
                 lambda[r] = l[part];
             }
         }
-        let vel_of = |r: usize, lambda: &[f64]| -> f64 {
-            free[r] + (0..m).map(|c| w[r * m + c] * lambda[c]).sum::<f64>()
-        };
-        let pad = cfg.pad.unwrap_or(Pad::cat());
-        // A pad row's impulse: λ = h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, by bisection (the right side
-        // falls as λ grows, so the root is unique and below h·F at λ = 0).
-        let pad_impulse = |delta: f64, v_other: f64, wrr: f64| -> f64 {
-            let at = |l: f64| {
-                let v = v_other + wrr * l;
-                h * pad.force(delta - h * v, -v)
-            };
-            let (mut lo, mut hi) = (0.0, at(0.0));
-            if hi <= 0.0 {
-                return 0.0;
-            }
-            for _ in 0..40 {
-                let mid = 0.5 * (lo + hi);
-                if at(mid) > mid {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            0.5 * (lo + hi)
-        };
-        let friction_of = |r: usize| -> f64 {
-            match kinds[r] {
-                Kind::Normal { contact } | Kind::PadNormal { contact, .. } => {
-                    contacts[contact].friction
-                }
-                _ => 0.0,
-            }
-        };
-        // Each row's velocity, kept as the impulses change (a changed impulse adds its column of `w`).
-        let mut vel: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
-        let mut columns = vec![0.0; m * m];
-        for r in 0..m {
-            for c in 0..m {
-                columns[c * m + r] = w[r * m + c];
-            }
-        }
-        // Sets row `r`'s impulse.
-        let set = |r: usize, l: f64, lambda: &mut [f64], vel: &mut [f64]| {
-            let d = l - lambda[r];
-            if d == 0.0 {
-                return;
-            }
-            lambda[r] = l;
-            for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
-                *v += c * d;
-            }
-        };
-        // The rigid rows' complementarity error: a normal or limit below its target with force, or above
-        // it with none, and a sticking tangent's slip.
-        let error = |lambda: &[f64], vel: &[f64]| -> f64 {
-            let mut worst = 0.0f64;
-            for r in 0..m {
-                let v = vel[r];
-                let err = match kinds[r] {
-                    Kind::Normal { .. } | Kind::Limit { .. } => {
-                        if lambda[r] > 0.0 {
-                            (v - target[r]).abs()
-                        } else {
-                            (target[r] - v).max(0.0)
-                        }
-                    }
-                    Kind::Tangent { contact, part } => {
-                        let n = r - part;
-                        let (a, b) = (lambda[n + 1], lambda[n + 2]);
-                        let inside = (a * a + b * b).sqrt()
-                            < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
-                        if inside { v.abs() } else { 0.0 }
-                    }
-                    Kind::PadNormal { .. } => 0.0,
-                    Kind::Pull { .. } => {
-                        let short = target[r] - v;
-                        if lambda[r] <= 0.0 {
-                            short.max(0.0)
-                        } else {
-                            short.abs()
-                        }
-                    }
-                    // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
-                    // fall short.
-                    Kind::Motor { caps, gamma, .. } => {
-                        let short = target[r] - v;
-                        let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r]);
-                        let tol = 1e-12 * caps.h;
-                        // An impulse past its bound at the rate the others leave it, as a rate.
-                        let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
-                        over.max(if lambda[r] >= hi - tol {
-                            (-short).max(0.0)
-                        } else if lambda[r] <= lo + tol {
-                            short.max(0.0)
-                        } else {
-                            short.abs()
-                        })
-                    }
-                };
-                worst = worst.max(err);
-            }
-            worst
-        };
-        // One projected Gauss–Seidel sweep: each contact's normal then its tangents, each limit and each
-        // capped drive.
-        let sweep = |lambda: &mut [f64], vel: &mut [f64]| {
-            let mut r = 0;
-            while r < m {
-                match kinds[r] {
-                    Kind::Normal { .. } | Kind::PadNormal { .. } => {
-                        let wrr = w[r * m + r];
-                        let l = match kinds[r] {
-                            Kind::PadNormal { delta, .. } => {
-                                pad_impulse(delta, vel[r] - wrr * lambda[r], wrr)
-                            }
-                            _ => (lambda[r] + (target[r] - vel[r]) / wrr).max(0.0),
-                        };
-                        set(r, l, lambda, vel);
-                        let cone = friction_of(r) * lambda[r];
-                        for t in [r + 1, r + 2] {
-                            let l = lambda[t] - vel[t] / w[t * m + t];
-                            set(t, l, lambda, vel);
-                        }
-                        let (a, b) = (lambda[r + 1], lambda[r + 2]);
-                        let mag = (a * a + b * b).sqrt();
-                        if mag > cone {
-                            let scale = if mag > 0.0 { cone / mag } else { 0.0 };
-                            set(r + 1, a * scale, lambda, vel);
-                            set(r + 2, b * scale, lambda, vel);
-                        }
-                        r += 3;
-                    }
-                    Kind::Pull { .. } => {
-                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
-                        set(r, l, lambda, vel);
-                        r += 1;
-                    }
-                    Kind::Motor { caps, gamma, .. } => {
-                        let wrr = w[r * m + r];
-                        let free = lambda[r] + (target[r] - vel[r]) / wrr;
-                        let rate = vel[r] - gamma * lambda[r];
-                        let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma);
-                        set(r, l, lambda, vel);
-                        r += 1;
-                    }
-                    _ => {
-                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
-                        set(r, l, lambda, vel);
-                        r += 1;
-                    }
-                }
-            }
-        };
-        // The limits' block solve. PGS converges slowly on limits along a chain (the spine's, neck's and tail's
-        // three-hinge joints, each carrying the light links beyond it): an impulse at one stop moves every
-        // stop down the chain. So every few sweeps the limit rows are solved together, the contacts held at
-        // their impulses: subspace minimisation (Silcowitz, Niebe & Erleben 2010, *Projected Gauss–Seidel
-        // subspace minimization for interactive rigid body dynamics*, GRAPP) with a primal–dual active-set
-        // update (Hintermüller, Ito & Kunisch 2002, *SIAM J. Optim.* 13:865). The active stops (pushing, or
-        // short of their target with no push) solve W_AA·λ_A = target_A − v_A by a dense Cholesky of their
-        // block of the Delassus matrix, the others carry nothing; stops that then pull leave the set and
-        // stops left short join it, a few passes over. The result is clamped (stops only push) and kept only
-        // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
-        // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
-        let limits: Vec<usize> = (0..m)
-            .filter(|&r| matches!(kinds[r], Kind::Limit { .. }))
-            .collect();
-        let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
-            for &r in &limits {
-                let d = to[r] - from[r];
-                if d != 0.0 {
-                    for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
-                        *v += c * d;
-                    }
-                }
-            }
-        };
-        let short = |r: usize, lambda: &[f64], vel: &[f64]| {
-            lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged
-        };
-        let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
-            if limits.is_empty() {
-                return false;
-            }
-            let before = error(lambda, vel);
-            let mut active: Vec<bool> = limits.iter().map(|&r| short(r, lambda, vel)).collect();
-            let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
-            for _ in 0..cfg.active_set_passes {
-                let mut next = cur.clone();
-                for (k, &r) in limits.iter().enumerate() {
-                    if !active[k] {
-                        next[r] = 0.0;
-                    }
-                }
-                let mut nvel = cvel.clone();
-                moved(&cur, &next, &mut nvel);
-                let set: Vec<usize> = (0..limits.len())
-                    .filter(|&k| active[k])
-                    .map(|k| limits[k])
-                    .collect();
-                let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
-                let step = cholesky_solve(&w, m, &set, rhs);
-                let base = next.clone();
-                for (k, &r) in set.iter().enumerate() {
-                    next[r] += step[k];
-                }
-                moved(&base, &next, &mut nvel);
-                let now: Vec<bool> = limits.iter().map(|&r| short(r, &next, &nvel)).collect();
-                let settled = now == active;
-                (cur, cvel, active) = (next, nvel, now);
-                if settled {
-                    break;
-                }
-            }
-            let mut next = cur.clone();
-            for &r in &limits {
-                next[r] = next[r].max(0.0);
-            }
-            let mut nvel = cvel;
-            moved(&cur, &next, &mut nvel);
-            if error(&next, &nvel) < before {
-                (*lambda, *vel) = (next, nvel);
-                true
-            } else {
-                false
-            }
-        };
+        // The solve, re-run (warm, from the impulses reached) while the actuators re-linearise their muscle
+        // rows at the speeds reached: Newton on each row's force law, up to `RELINEARISE_MAX` times. A row's
+        // parts are fixed in the substep, so only its target and its compliance on the diagonal move.
         self.sweeps = 0;
         self.solves = 0;
-        while self.sweeps < cfg.iterations {
-            sweep(&mut lambda, &mut vel);
-            self.sweeps += 1;
-            if error(&lambda, &vel) < cfg.converged {
-                break;
+        let mut exact: Vec<f64>;
+        loop {
+            let vel_of = |r: usize, lambda: &[f64]| -> f64 {
+                free[r] + (0..m).map(|c| w[r * m + c] * lambda[c]).sum::<f64>()
+            };
+            let pad = cfg.pad.unwrap_or(Pad::cat());
+            // A pad row's impulse: λ = h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, by bisection (the right side
+            // falls as λ grows, so the root is unique and below h·F at λ = 0).
+            let pad_impulse = |delta: f64, v_other: f64, wrr: f64| -> f64 {
+                let at = |l: f64| {
+                    let v = v_other + wrr * l;
+                    h * pad.force(delta - h * v, -v)
+                };
+                let (mut lo, mut hi) = (0.0, at(0.0));
+                if hi <= 0.0 {
+                    return 0.0;
+                }
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if at(mid) > mid {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                0.5 * (lo + hi)
+            };
+            let friction_of = |r: usize| -> f64 {
+                match kinds[r] {
+                    Kind::Normal { contact } | Kind::PadNormal { contact, .. } => {
+                        contacts[contact].friction
+                    }
+                    _ => 0.0,
+                }
+            };
+            // Each row's velocity, kept as the impulses change (a changed impulse adds its column of `w`).
+            let mut vel: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
+            let mut columns = vec![0.0; m * m];
+            for r in 0..m {
+                for c in 0..m {
+                    columns[c * m + r] = w[r * m + c];
+                }
             }
-            if cfg.limit_block_every > 0
-                && self.sweeps.is_multiple_of(cfg.limit_block_every)
-                && block(&mut lambda, &mut vel)
-            {
-                self.solves += 1;
+            // Sets row `r`'s impulse.
+            let set = |r: usize, l: f64, lambda: &mut [f64], vel: &mut [f64]| {
+                let d = l - lambda[r];
+                if d == 0.0 {
+                    return;
+                }
+                lambda[r] = l;
+                for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
+                    *v += c * d;
+                }
+            };
+            // The rigid rows' complementarity error: a normal or limit below its target with force, or above
+            // it with none, and a sticking tangent's slip.
+            let error = |lambda: &[f64], vel: &[f64]| -> f64 {
+                let mut worst = 0.0f64;
+                for r in 0..m {
+                    let v = vel[r];
+                    let err = match kinds[r] {
+                        Kind::Normal { .. } | Kind::Limit { .. } => {
+                            if lambda[r] > 0.0 {
+                                (v - target[r]).abs()
+                            } else {
+                                (target[r] - v).max(0.0)
+                            }
+                        }
+                        Kind::Tangent { contact, part } => {
+                            let n = r - part;
+                            let (a, b) = (lambda[n + 1], lambda[n + 2]);
+                            let inside = (a * a + b * b).sqrt()
+                                < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
+                            if inside { v.abs() } else { 0.0 }
+                        }
+                        Kind::PadNormal { .. } | Kind::Held { .. } => 0.0,
+                        Kind::Pull { .. } => {
+                            let short = target[r] - v;
+                            if lambda[r] <= 0.0 {
+                                short.max(0.0)
+                            } else {
+                                short.abs()
+                            }
+                        }
+                        // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
+                        // fall short.
+                        Kind::Motor { caps, gamma, .. } => {
+                            let short = target[r] - v;
+                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r]);
+                            let tol = 1e-12 * caps.h;
+                            // An impulse past its bound at the rate the others leave it, as a rate.
+                            let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
+                            over.max(if lambda[r] >= hi - tol {
+                                (-short).max(0.0)
+                            } else if lambda[r] <= lo + tol {
+                                short.max(0.0)
+                            } else {
+                                short.abs()
+                            })
+                        }
+                    };
+                    worst = worst.max(err);
+                }
+                worst
+            };
+            // One projected Gauss–Seidel sweep: each contact's normal then its tangents, each limit and each
+            // capped drive.
+            let sweep = |lambda: &mut [f64], vel: &mut [f64]| {
+                let mut r = 0;
+                while r < m {
+                    match kinds[r] {
+                        Kind::Normal { .. } | Kind::PadNormal { .. } => {
+                            let wrr = w[r * m + r];
+                            let l = match kinds[r] {
+                                Kind::PadNormal { delta, .. } => {
+                                    pad_impulse(delta, vel[r] - wrr * lambda[r], wrr)
+                                }
+                                _ => (lambda[r] + (target[r] - vel[r]) / wrr).max(0.0),
+                            };
+                            set(r, l, lambda, vel);
+                            let cone = friction_of(r) * lambda[r];
+                            for t in [r + 1, r + 2] {
+                                let l = lambda[t] - vel[t] / w[t * m + t];
+                                set(t, l, lambda, vel);
+                            }
+                            let (a, b) = (lambda[r + 1], lambda[r + 2]);
+                            let mag = (a * a + b * b).sqrt();
+                            if mag > cone {
+                                let scale = if mag > 0.0 { cone / mag } else { 0.0 };
+                                set(r + 1, a * scale, lambda, vel);
+                                set(r + 2, b * scale, lambda, vel);
+                            }
+                            r += 3;
+                        }
+                        Kind::Pull { .. } => {
+                            let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
+                            set(r, l, lambda, vel);
+                            r += 1;
+                        }
+                        Kind::Held { .. } => {
+                            set(r, target[r], lambda, vel);
+                            r += 1;
+                        }
+                        Kind::Motor { caps, gamma, .. } => {
+                            let wrr = w[r * m + r];
+                            let free = lambda[r] + (target[r] - vel[r]) / wrr;
+                            let rate = vel[r] - gamma * lambda[r];
+                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma);
+                            set(r, l, lambda, vel);
+                            r += 1;
+                        }
+                        _ => {
+                            let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
+                            set(r, l, lambda, vel);
+                            r += 1;
+                        }
+                    }
+                }
+            };
+            // The limits' block solve. PGS converges slowly on limits along a chain (the spine's, neck's and tail's
+            // three-hinge joints, each carrying the light links beyond it): an impulse at one stop moves every
+            // stop down the chain. So every few sweeps the limit rows are solved together, the contacts held at
+            // their impulses: subspace minimisation (Silcowitz, Niebe & Erleben 2010, *Projected Gauss–Seidel
+            // subspace minimization for interactive rigid body dynamics*, GRAPP) with a primal–dual active-set
+            // update (Hintermüller, Ito & Kunisch 2002, *SIAM J. Optim.* 13:865). The active stops (pushing, or
+            // short of their target with no push) solve W_AA·λ_A = target_A − v_A by a dense Cholesky of their
+            // block of the Delassus matrix, the others carry nothing; stops that then pull leave the set and
+            // stops left short join it, a few passes over. The result is clamped (stops only push) and kept only
+            // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
+            // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
+            let limits: Vec<usize> = (0..m)
+                .filter(|&r| matches!(kinds[r], Kind::Limit { .. }))
+                .collect();
+            let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
+                for &r in &limits {
+                    let d = to[r] - from[r];
+                    if d != 0.0 {
+                        for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
+                            *v += c * d;
+                        }
+                    }
+                }
+            };
+            let short = |r: usize, lambda: &[f64], vel: &[f64]| {
+                lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged
+            };
+            let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
+                if limits.is_empty() {
+                    return false;
+                }
+                let before = error(lambda, vel);
+                let mut active: Vec<bool> = limits.iter().map(|&r| short(r, lambda, vel)).collect();
+                let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
+                for _ in 0..cfg.active_set_passes {
+                    let mut next = cur.clone();
+                    for (k, &r) in limits.iter().enumerate() {
+                        if !active[k] {
+                            next[r] = 0.0;
+                        }
+                    }
+                    let mut nvel = cvel.clone();
+                    moved(&cur, &next, &mut nvel);
+                    let set: Vec<usize> = (0..limits.len())
+                        .filter(|&k| active[k])
+                        .map(|k| limits[k])
+                        .collect();
+                    let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
+                    let step = cholesky_solve(&w, m, &set, rhs);
+                    let base = next.clone();
+                    for (k, &r) in set.iter().enumerate() {
+                        next[r] += step[k];
+                    }
+                    moved(&base, &next, &mut nvel);
+                    let now: Vec<bool> = limits.iter().map(|&r| short(r, &next, &nvel)).collect();
+                    let settled = now == active;
+                    (cur, cvel, active) = (next, nvel, now);
+                    if settled {
+                        break;
+                    }
+                }
+                let mut next = cur.clone();
+                for &r in &limits {
+                    next[r] = next[r].max(0.0);
+                }
+                let mut nvel = cvel;
+                moved(&cur, &next, &mut nvel);
+                if error(&next, &nvel) < before {
+                    (*lambda, *vel) = (next, nvel);
+                    true
+                } else {
+                    false
+                }
+            };
+            let mut swept = 0;
+            while swept < cfg.iterations {
+                sweep(&mut lambda, &mut vel);
+                swept += 1;
+                self.sweeps += 1;
                 if error(&lambda, &vel) < cfg.converged {
                     break;
                 }
+                if cfg.limit_block_every > 0
+                    && swept.is_multiple_of(cfg.limit_block_every)
+                    && block(&mut lambda, &mut vel)
+                {
+                    self.solves += 1;
+                    if error(&lambda, &vel) < cfg.converged {
+                        break;
+                    }
+                }
+            }
+            exact = (0..m).map(|r| vel_of(r, &lambda)).collect();
+            self.residual = error(&lambda, &exact);
+            if muscles.is_empty() || self.relinearised >= RELINEARISE_MAX {
+                break;
+            }
+            let Some(actuators) = self.actuators.as_mut() else {
+                break;
+            };
+            // Each muscle row's lengthening speed reached: minus its row's rate, less its compliance's share.
+            let mut v_end = vec![0.0; muscles.len()];
+            for (r, kind) in kinds.iter().enumerate() {
+                match *kind {
+                    Kind::Pull { pull, gamma } if pull >= first => {
+                        v_end[pull - first] = gamma * lambda[r] - vel_of(r, &lambda);
+                    }
+                    Kind::Held { pull } if pull >= first => {
+                        v_end[pull - first] = -vel_of(r, &lambda)
+                    }
+                    _ => {}
+                }
+            }
+            let parts: Vec<Vec<(usize, f64)>> =
+                muscles.iter().map(|row| row.joints.clone()).collect();
+            if !actuators.relinearise(&v_end, &mut muscles, h) {
+                break;
+            }
+            debug_assert!(
+                muscles
+                    .iter()
+                    .zip(&parts)
+                    .all(|(row, joints)| row.joints == *joints),
+                "a re-linearisation moved a muscle row's joints"
+            );
+            self.relinearised += 1;
+            for (r, kind) in kinds.iter_mut().enumerate() {
+                let pull = match *kind {
+                    Kind::Pull { pull, .. } | Kind::Held { pull } if pull >= first => pull,
+                    _ => continue,
+                };
+                let row = &muscles[pull - first];
+                let old = kind.soft().unwrap_or(0.0);
+                let gamma = if row.slope > 0.0 {
+                    target[r] = row.force / row.slope - row.v_hat;
+                    *kind = Kind::Pull {
+                        pull,
+                        gamma: 1.0 / (h * row.slope),
+                    };
+                    1.0 / (h * row.slope)
+                } else {
+                    target[r] = h * row.force.max(0.0);
+                    lambda[r] = target[r];
+                    *kind = Kind::Held { pull };
+                    0.0
+                };
+                w[r * m + r] += gamma - old;
             }
         }
-        let exact: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
-        self.residual = error(&lambda, &exact);
         self.apply_rows(rows.iter().zip(lambda.iter().copied()));
         self.warm.clear();
         self.warm_limits.clear();
         self.warm_motors.clear();
         for (r, (kind, l)) in kinds.iter().zip(&lambda).enumerate() {
-            if let Kind::Pull { pull, .. } = *kind {
+            if let Kind::Pull { pull, .. } | Kind::Held { pull } = *kind {
                 self.pull_impulse[pull] = *l;
             }
             if let Kind::Limit { joint, upper } = *kind {
@@ -2483,5 +2556,90 @@ mod tests {
         for (row, l, _) in explicit_log.lock().unwrap().iter() {
             assert_eq!(*l, h * row.force, "an explicit pull");
         }
+    }
+
+    /// A row whose force law is curved, a·exp(v/c) on its lengthening speed v, linearised at the predicted
+    /// speed and, with `relinearise`, again at each speed reached.
+    #[derive(Clone)]
+    struct Curved {
+        arms: [f64; 2],
+        a: f64,
+        c: f64,
+        relinearise: bool,
+        /// Each substep's force law at its end speed, the force applied and the re-runs.
+        log: Arc<std::sync::Mutex<Vec<(f64, f64)>>>,
+    }
+
+    impl Curved {
+        fn row(&self, v: f64) -> MuscleRow {
+            let force = self.a * (v / self.c).exp();
+            MuscleRow {
+                joints: vec![(2, self.arms[0]), (3, self.arms[1])],
+                force,
+                slope: force / self.c,
+                v_hat: v,
+            }
+        }
+    }
+
+    impl Actuators for Curved {
+        fn rows(&mut self, _q: &[f64], qd_pred: &[f64], _h: f64, out: &mut Vec<MuscleRow>) {
+            out.push(self.row(self.arms[0] * qd_pred[2] + self.arms[1] * qd_pred[3]));
+        }
+        fn relinearise(&mut self, v_end: &[f64], rows: &mut [MuscleRow], _h: f64) -> bool {
+            let want = self.a * (v_end[0] / self.c).exp();
+            let had = rows[0].force + rows[0].slope * (v_end[0] - rows[0].v_hat);
+            if !self.relinearise || (had - want).abs() <= 1e-9 * want {
+                return false;
+            }
+            rows[0] = self.row(v_end[0]);
+            true
+        }
+        fn after(&mut self, _q: &[f64], _qd: &[f64], impulses: &[f64], v_end: &[f64], h: f64) {
+            let want = self.a * (v_end[0] / self.c).exp();
+            self.log.lock().unwrap().push((want, impulses[0] / h));
+        }
+        fn clone_box(&self) -> Box<dyn Actuators> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// Re-linearising a muscle row at the speed it reaches makes its force its law's there: a curved law
+    /// linearised once misses by percents, re-linearised (Newton, at most `RELINEARISE_MAX` re-runs) it
+    /// meets it to 1e-6.
+    #[test]
+    fn a_relinearised_muscle_row_meets_its_curved_law() {
+        let mut worst = [0.0f64; 2];
+        for (i, relinearise) in [false, true].into_iter().enumerate() {
+            let mut aba = tumbling(
+                Tree::cat(),
+                Settings {
+                    gravity: 0.0,
+                    limits: false,
+                    ..Settings::default()
+                },
+            );
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            aba.actuators = Some(Box::new(Curved {
+                arms: [0.01, 0.02],
+                a: 2.0,
+                c: 0.005,
+                relinearise,
+                log: log.clone(),
+            }));
+            for _ in 0..60 {
+                aba.step(1.0 / 240.0);
+                assert!(aba.relinearised <= RELINEARISE_MAX);
+            }
+            for (want, got) in log.lock().unwrap().iter() {
+                worst[i] = worst[i].max((got - want).abs() / want);
+            }
+        }
+        assert!(
+            worst[0] > 1e-2,
+            "the linear row already met the law: {}",
+            worst[0]
+        );
+        assert!(worst[1] < 1e-6, "re-linearised, off by {}", worst[1]);
     }
 }
