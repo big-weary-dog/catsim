@@ -24,11 +24,11 @@ use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 use bevy::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cat::bone_def;
 use crate::reference::{CatReference, JointCurve, Rom};
-use crate::telemetry::joints::{LEGS, Limb, Side, Skeleton, bone_of};
+use crate::telemetry::joints::{LEGS, Limb, MASSES, Side, Skeleton, bone_of};
 use crate::telemetry::record::{Record, RecordKind, Telemetry};
 use crate::telemetry::scenes::lab_scenes;
 
@@ -87,7 +87,7 @@ const STRAFE_MIN_S: f32 = 1.5;
 const SMOOTH_S: f32 = 0.25;
 /// A settled stand: body slower than this, m/s.
 const SETTLED_MPS: f32 = 0.05;
-/// A trunk half is upright when its dorsal axis is within this of vertical, deg.
+/// The trunk is upright when its mean dorsal axis (`trunk_upright`) is within this of vertical, deg.
 pub const UPRIGHT_DEG: f32 = 30.0;
 /// A stride gets a gait label only on a body upright and supported (`supported`): its hip joints over the
 /// ground within this band, as shares of the reference standing hip height (`stance_hip_height`, its min
@@ -96,6 +96,28 @@ pub const UPRIGHT_DEG: f32 = 30.0;
 pub const SUPPORTED_HIP_RATIO: (f64, f64) = (0.5, 1.25);
 /// How long after fore touchdown the fore cushioning is looked for, s.
 const BUFFER_WINDOW_S: f32 = 0.3;
+
+/// Outcome of scoring a metric against its reference band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pass,
+    Fail,
+    /// The scene's speed falls outside every speed span backed by the check's sources; the measured
+    /// value is reported visibly, distinct from both pass and fail.
+    OutsideSourcedSpeedSpan,
+}
+
+impl Status {
+    /// Human-readable label for tables, check output and baselines.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "FAIL",
+            Self::OutsideSourcedSpeedSpan => "outside sourced speed span",
+        }
+    }
+}
 
 /// One scored number.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -106,6 +128,7 @@ pub struct Metric {
     pub max: f64,
     pub unit: &'static str,
     pub pass: bool,
+    pub status: Status,
     /// Where the band comes from.
     pub source: String,
 }
@@ -118,13 +141,34 @@ impl Metric {
         max: f64,
         unit: &'static str,
     ) -> Self {
+        let pass = value >= min && value <= max;
         Self {
             id: id.into(),
             value,
             min,
             max,
             unit,
-            pass: value >= min && value <= max,
+            pass,
+            status: if pass { Status::Pass } else { Status::Fail },
+            source: String::new(),
+        }
+    }
+
+    pub(crate) fn outside_sourced_speed_span(
+        id: impl Into<String>,
+        value: f64,
+        min: f64,
+        max: f64,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            value,
+            min,
+            max,
+            unit,
+            pass: false,
+            status: Status::OutsideSourcedSpeedSpan,
             source: String::new(),
         }
     }
@@ -210,44 +254,52 @@ pub fn footfalls(records: &[&Record]) -> Footfalls {
         }
         out
     });
-    let strides: Vec<Stride> = stances[2]
-        .windows(2)
-        .map(|w| Stride {
-            i0: w[0].on,
-            i1: w[1].on,
-            t0: w[0].t_on,
-            t1: w[1].t_on,
-        })
-        .collect();
-    let period = mean(strides.iter().map(|s| f64::from(s.t1 - s.t0)));
-    let phase = std::array::from_fn(|leg| {
-        let phases: Vec<f64> = strides
-            .iter()
-            .filter_map(|s| {
-                let touch = stances[leg]
-                    .iter()
-                    .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)?;
-                Some(f64::from((touch.t_on - s.t0) / (s.t1 - s.t0)))
+    Footfalls::from_stances(stances)
+}
+
+impl Footfalls {
+    /// Strides, phases and duty factors of `stances` (legs in `LEGS` order), whatever contact signal
+    /// they came from.
+    pub fn from_stances(stances: [Vec<Stance>; 4]) -> Self {
+        let strides: Vec<Stride> = stances[2]
+            .windows(2)
+            .map(|w| Stride {
+                i0: w[0].on,
+                i1: w[1].on,
+                t0: w[0].t_on,
+                t1: w[1].t_on,
             })
             .collect();
-        circular_mean(&phases)
-    });
-    let duty = std::array::from_fn(|leg| {
-        let (Some(first), Some(last)) = (strides.first(), strides.last()) else {
-            return f64::NAN;
-        };
-        mean(
-            stances[leg]
+        let period = mean(strides.iter().map(|s| f64::from(s.t1 - s.t0)));
+        let phase = std::array::from_fn(|leg| {
+            let phases: Vec<f64> = strides
                 .iter()
-                .filter(|st| st.t_on >= first.t0 && st.t_on < last.t1)
-                .filter_map(|st| st.t_off.map(|off| f64::from(off - st.t_on))),
-        ) / period
-    });
-    Footfalls {
-        stances,
-        strides,
-        phase,
-        duty,
+                .filter_map(|s| {
+                    let touch = stances[leg]
+                        .iter()
+                        .find(|st| st.t_on >= s.t0 && st.t_on < s.t1)?;
+                    Some(f64::from((touch.t_on - s.t0) / (s.t1 - s.t0)))
+                })
+                .collect();
+            circular_mean(&phases)
+        });
+        let duty = std::array::from_fn(|leg| {
+            let (Some(first), Some(last)) = (strides.first(), strides.last()) else {
+                return f64::NAN;
+            };
+            mean(
+                stances[leg]
+                    .iter()
+                    .filter(|st| st.t_on >= first.t0 && st.t_on < last.t1)
+                    .filter_map(|st| st.t_off.map(|off| f64::from(off - st.t_on))),
+            ) / period
+        });
+        Self {
+            stances,
+            strides,
+            phase,
+            duty,
+        }
     }
 }
 
@@ -377,31 +429,156 @@ pub fn score(scene: &str, t: &Telemetry) -> Vec<Metric> {
 
 /// Reference check `id` at `value`, with its band and sources.
 fn checked(id: &str, value: f64, unit: &'static str) -> Metric {
+    checked_at_speed(id, value, unit, None)
+}
+
+/// Reference check `id` at `value`, scoped by horizontal `speed_mps` when the check names speed spans.
+fn checked_at_speed(id: &str, value: f64, unit: &'static str, speed_mps: Option<f64>) -> Metric {
     let c = CatReference::get().check(id);
-    Metric::new(id, value, c.min, c.max, unit).from(format!("checks.{id} [{}]", c.src.join(", ")))
+    let src = format!("checks.{id} [{}]", c.src.join(", "));
+    if let Some(speed) = speed_mps.filter(|s| s.is_finite())
+        && !c.covers_speed(speed)
+    {
+        let spans = c
+            .speed_spans_mps
+            .iter()
+            .map(|[lo, hi]| format!("{lo:.1}-{hi:.1}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Metric::outside_sourced_speed_span(id, value, c.min, c.max, unit)
+            .from(format!("{src} ({speed:.2} vs {spans} m/s)"));
+    }
+    Metric::new(id, value, c.min, c.max, unit).from(src)
+}
+
+/// Mean horizontal body speed over `window`, m/s.
+fn window_speed(window: &[&Record]) -> Option<f64> {
+    let v = mean(
+        window
+            .iter()
+            .filter_map(|r| r.body.map(|b| f64::from(b.velocity.xz().length()))),
+    );
+    v.is_finite().then_some(v)
+}
+
+/// One frame of a physcat gait's tracking, in neutral terms: what the rhythm commands and what the body
+/// does. Legs are in `LEGS` order (LF, RF, LH, RH); girdles are (fore, hind). The tracking metrics read
+/// only this, never a `Record`; the paws' `contact` is the debounced physics contact, never a kinematic
+/// threshold.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code, reason = "physcat-gait-record builds these from Records")]
+pub struct GaitSample {
+    pub t: f32,
+    /// Commanded touchdown phase of each leg in the stride, LH = 0, cycles.
+    pub phase: [f64; 4],
+    /// Commanded duty factor of each girdle.
+    pub duty: [f64; 2],
+    /// Commanded stride frequency, Hz.
+    pub frequency_hz: f64,
+    /// Commanded speed v*, m/s.
+    pub speed_mps: f64,
+    /// Name of the commanded phase graph (walk, trot, gallop...).
+    pub graph: String,
+    /// How long each leg's lift-off has been held by the load gate, s.
+    pub load_wait_s: [f32; 4],
+    /// Each paw's measured contact.
+    pub contact: [bool; 4],
+    /// Measured horizontal body speed, m/s.
+    pub measured_speed_mps: f64,
+}
+
+/// The tracking checks (`gait_track_f`, `gait_track_duty`, `gait_track_phase`, `speed_track`) over a
+/// steady window of `samples`: each measured from contact and body speed against the commanded values the
+/// samples carry (their mean over the window; phases by circular mean). A paw already in contact at the
+/// first sample has no touchdown. Values are NaN when the window holds no complete stride. The window's
+/// mean measured speed scopes each check like any gait check.
+#[allow(
+    dead_code,
+    reason = "physcat-gait-record builds the samples from Records"
+)]
+pub fn track_gait(samples: &[GaitSample]) -> Vec<Metric> {
+    let stances: [Vec<Stance>; 4] = std::array::from_fn(|leg| {
+        let mut out: Vec<Stance> = Vec::new();
+        for (i, w) in samples.windows(2).enumerate() {
+            let (prev, now) = (w[0].contact[leg], w[1].contact[leg]);
+            if now && !prev {
+                out.push(Stance {
+                    on: i + 1,
+                    off: None,
+                    t_on: w[1].t,
+                    t_off: None,
+                });
+            } else if !now
+                && prev
+                && let Some(open) = out.last_mut().filter(|st| st.off.is_none())
+            {
+                open.off = Some(i + 1);
+                open.t_off = Some(w[1].t);
+            }
+        }
+        out
+    });
+    let ff = Footfalls::from_stances(stances);
+    let over = |f: &dyn Fn(&GaitSample) -> f64| mean(samples.iter().map(f));
+    let measured_f = 1.0 / ff.period();
+    let f_error = (measured_f / over(&|s| s.frequency_hz) - 1.0).abs();
+    let girdle_duty = |a: usize, b: usize| (ff.duty[a] + ff.duty[b]) / 2.0;
+    let duty_error = [(girdle_duty(0, 1), 0), (girdle_duty(2, 3), 1)]
+        .iter()
+        .map(|&(measured, girdle)| (measured - over(&|s| s.duty[girdle])).abs())
+        .fold(0.0, worst);
+    let phase_error = (0..4)
+        .map(|leg| {
+            let commanded =
+                circular_mean(&samples.iter().map(|s| s.phase[leg]).collect::<Vec<_>>());
+            phase_gap(ff.phase[leg], commanded)
+        })
+        .fold(0.0, worst);
+    let speed = over(&|s| s.measured_speed_mps);
+    let speed_error = (speed / over(&|s| s.speed_mps) - 1.0).abs();
+    let speed = Some(speed);
+    vec![
+        checked_at_speed("gait_track_f", f_error, "ratio", speed),
+        checked_at_speed("gait_track_duty", duty_error, "cycle", speed),
+        checked_at_speed("gait_track_phase", phase_error, "cycle", speed),
+        checked_at_speed("speed_track", speed_error, "ratio", speed),
+    ]
+}
+
+/// The larger of two errors, NaN if either is: `f64::max` would drop a NaN and pass a leg that never landed.
+fn worst(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
 }
 
 /// The metrics of `gait` measured over `window`: a scene's `gait_window`, or a run of strides from
 /// `label_windows`. `standing` is the settled stand a prowl's crouch is measured against.
 pub fn score_gait(gait: Gait, window: &[&Record], standing: &[&Record]) -> Vec<Metric> {
+    let speed = window_speed(window);
     gait_metrics(gait, window, standing)
         .into_iter()
-        .map(|(id, value, unit)| checked(id, value, unit))
+        .map(|(id, value, unit)| checked_at_speed(id, value, unit, speed))
         .collect()
 }
 
 /// A markdown table of `metrics`.
 pub fn table(metrics: &[Metric]) -> String {
-    let mut s = String::from("| metric | value | band | unit | pass |\n|---|---|---|---|---|\n");
+    let mut s = String::from("| metric | value | band | unit | status |\n|---|---|---|---|---|\n");
     for m in metrics {
+        let band = match m.status {
+            Status::OutsideSourcedSpeedSpan => "outside sourced speed span".into(),
+            Status::Pass | Status::Fail => format!("{} .. {}", m.min, m.max),
+        };
         s += &format!(
-            "| {} | {:.4} | {} .. {} | {} | {} |\n",
+            "| {} | {:.4} | {} | {} | {} |\n",
             m.id,
             m.value,
-            m.min,
-            m.max,
+            band,
             m.unit,
-            if m.pass { "pass" } else { "FAIL" }
+            m.status.label()
         );
     }
     s
@@ -721,16 +898,13 @@ pub struct Labelled {
     pub gait: Option<Gait>,
 }
 
-/// A body standing on its legs: both trunk halves upright (`upright`), the hip joints over the ground
+/// A body standing on its legs: the whole trunk upright (`trunk_upright`), the hip joints over the ground
 /// within `SUPPORTED_HIP_RATIO` of the reference standing hip height, and every paw below its girdle's
 /// joint (shoulder or hip).
 pub fn supported(r: &Record) -> bool {
     let map = skeleton_map(r);
     let sk = Skeleton(&map);
-    if ![true, false]
-        .iter()
-        .all(|front| upright(&sk, *front) == Some(true))
-    {
+    if trunk_upright(&sk) != Some(true) {
         return false;
     }
     let (Some(hip), Some(shoulder), Some(ground)) = (
@@ -1159,6 +1333,17 @@ fn landing(frames: &[&Record]) -> (f64, f64) {
 /// `UPRIGHT_DEG` of vertical. `None` without its girdle bone.
 pub fn upright(sk: &Skeleton, front: bool) -> Option<bool> {
     trunk_up(sk, front).map(|up| up.y >= UPRIGHT_DEG.to_radians().cos())
+}
+
+/// The trunk is upright when the mass-weighted mean of its two halves' dorsal axes (`trunk_up`, weights
+/// from `MASSES`) is within `UPRIGHT_DEG` of vertical. A bent spine tilts the halves against each other but
+/// is not a fall; on a straight spine this is each half's own tilt.
+pub fn trunk_upright(sk: &Skeleton) -> Option<bool> {
+    let weight = |from: &str| MASSES.iter().find(|m| m.from == from).map(|m| m.fraction);
+    let mean_up =
+        trunk_up(sk, true)? * weight("thoracolumbar")? + trunk_up(sk, false)? * weight("pelvis")?;
+    let up = mean_up.try_normalize()?;
+    Some(up.y >= UPRIGHT_DEG.to_radians().cos())
 }
 
 /// The dorsal axis of the front (chest) or rear (pelvis) half of the trunk: the girdle bone's world
@@ -1907,6 +2092,27 @@ mod tests {
     }
 
     #[test]
+    fn speed_scoped_gallop_duty_reports_outside_sourced_speed_span() {
+        let in_span_pass = checked_at_speed("gallop_duty", 0.35, "fraction", Some(2.2));
+        assert_eq!(in_span_pass.status, Status::Pass);
+        assert!(in_span_pass.pass);
+
+        let in_span_fail = checked_at_speed("gallop_duty", 0.25, "fraction", Some(2.2));
+        assert_eq!(in_span_fail.status, Status::Fail);
+        assert!(!in_span_fail.pass);
+
+        let out_of_span = checked_at_speed("gallop_duty", 0.2669, "fraction", Some(5.0));
+        assert_eq!(out_of_span.status, Status::OutsideSourcedSpeedSpan);
+        assert!(!out_of_span.pass);
+        assert!((out_of_span.value - 0.2669).abs() < 1e-9);
+        assert!(out_of_span.source.contains("5.00 vs 2.0-2.6 m/s"));
+
+        let md = table(&[out_of_span]);
+        assert!(md.contains("outside sourced speed span"));
+        assert!(md.contains("0.2669"));
+    }
+
+    #[test]
     fn a_sliding_paw_slips_by_its_slide() {
         let metrics = score("a-walk", &telemetry(walk(LATERAL_SEQUENCE, 0.65, 0.005)));
         let slip = find(&metrics, "foot_slip_stance");
@@ -2017,6 +2223,8 @@ mod tests {
             .flat_map(|s| score(&s.name, &t))
             .map(|m| m.id)
             .collect();
+        let mut scored = scored;
+        scored.extend(track_gait(&tracked(1.0, 0.0)).into_iter().map(|m| m.id));
         for check in &CatReference::get().checks {
             let skipped = NOT_SCORED.iter().any(|(id, _)| *id == check.id);
             assert!(
@@ -2026,6 +2234,130 @@ mod tests {
                 scored.contains(&check.id)
             );
         }
+    }
+
+    /// A trot-like sampled run, 6 s at 240 Hz: commanded f 2.5 Hz, duty 0.45, LF/RF/LH/RH phases from
+    /// `TROT`, v* 1.5 m/s. The body measures `rate` times that frequency, `duty_shift` more duty, and 1.5 m/s.
+    fn tracked(rate: f64, duty_shift: f64) -> Vec<GaitSample> {
+        tracked_with(rate, duty_shift, TROT, 1.5)
+    }
+
+    fn tracked_with(rate: f64, duty_shift: f64, phase: [f32; 4], measured: f64) -> Vec<GaitSample> {
+        let (f, duty) = (2.5, 0.45);
+        (0..1440)
+            .map(|i| {
+                let t = i as f32 / 240.0;
+                let cycle = f64::from(t) * f * rate;
+                GaitSample {
+                    t,
+                    phase: TROT.map(f64::from),
+                    duty: [duty, duty],
+                    frequency_hz: f,
+                    speed_mps: 1.5,
+                    graph: "trot".into(),
+                    load_wait_s: [0.0; 4],
+                    contact: std::array::from_fn(|leg| {
+                        (cycle - f64::from(phase[leg]) + 1.0).fract() < duty + duty_shift
+                    }),
+                    measured_speed_mps: measured,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_body_on_its_commanded_rhythm_passes_every_tracking_check() {
+        let metrics = track_gait(&tracked(1.0, 0.0));
+        assert_eq!(metrics.len(), 4);
+        for m in &metrics {
+            assert!(m.pass, "{} = {}", m.id, m.value);
+        }
+        assert!(find(&metrics, "gait_track_f").value < 0.01);
+    }
+
+    #[test]
+    fn each_tracking_check_fails_on_its_own_error() {
+        let fails = |samples: Vec<GaitSample>, id: &str| {
+            let metrics = track_gait(&samples);
+            let m = find(&metrics, id);
+            assert!(!m.pass, "{id} = {}", m.value);
+            assert_eq!(metrics.iter().filter(|m| !m.pass).count(), 1, "{metrics:?}");
+        };
+        fails(tracked(1.08, 0.0), "gait_track_f");
+        fails(tracked(1.0, 0.07), "gait_track_duty");
+        fails(
+            tracked_with(1.0, 0.0, [0.52, 0.02, 0.0, 0.58], 1.5),
+            "gait_track_phase",
+        );
+        fails(tracked_with(1.0, 0.0, TROT, 1.2), "speed_track");
+    }
+
+    #[test]
+    fn a_window_without_a_stride_fails_tracking() {
+        let metrics = track_gait(&tracked(1.0, 0.0)[..40]);
+        assert!(
+            ["gait_track_f", "gait_track_duty", "gait_track_phase"]
+                .iter()
+                .all(|id| !find(&metrics, id).pass)
+        );
+    }
+
+    #[test]
+    fn a_leg_that_never_lands_fails_phase_tracking() {
+        let mut samples = tracked(1.0, 0.0);
+        for s in &mut samples {
+            s.contact[0] = false;
+        }
+        let metrics = track_gait(&samples);
+        assert!(!find(&metrics, "gait_track_phase").pass);
+        assert!(!find(&metrics, "gait_track_duty").pass);
+    }
+
+    #[test]
+    fn tracking_scopes_by_the_measured_speed_like_any_gait_check() {
+        // The tracking checks name no span today; a scoped check reports outside, never pass.
+        let c = CatReference::get().check("gait_track_f");
+        assert!(c.covers_speed(1.5) && c.speed_spans_mps.is_empty());
+        let m = checked_at_speed("gallop_duty", 0.35, "cycle", Some(3.0));
+        assert_eq!(m.status, Status::OutsideSourcedSpeedSpan);
+        assert!(!m.pass);
+    }
+
+    #[test]
+    fn the_label_ignores_the_commanded_gait() {
+        // Records say trot (state and sprint input) while the paws walk: the label is walk.
+        let mut records = walk(LATERAL_SEQUENCE, 0.65, 0.0);
+        for r in &mut records {
+            r.state = "Trot".into();
+            r.input.sprint = true;
+        }
+        let labels = labels_of(&records);
+        assert!(labels.len() >= 6);
+        assert!(labels.iter().all(|l| *l == Some(Gait::Walk)), "{labels:?}");
+    }
+
+    #[test]
+    fn a_bent_spine_is_upright_and_a_pitched_trunk_is_not() {
+        let rest = rest_root_space();
+        let pitch = |front: f32, rear: f32| {
+            let mut map = skeleton(&rest, Vec3::ZERO, Quat::IDENTITY);
+            for (girdle, deg) in [("fore_girdle", front), ("hind_girdle", rear)] {
+                let (bone, _) = bone_of(girdle, Side::Left).unwrap();
+                let pose = map.get_mut(bone).unwrap();
+                pose.rotation = Quat::from_rotation_x(deg.to_radians()) * pose.rotation;
+            }
+            let transforms = skeleton_map(&Record {
+                bones: map,
+                ..record(0.0, "Gallop")
+            });
+            let sk = Skeleton(&transforms);
+            (trunk_upright(&sk), upright(&sk, true), upright(&sk, false))
+        };
+        assert_eq!(pitch(0.0, 0.0), (Some(true), Some(true), Some(true)));
+        // Halves 40 degrees apart: each half alone is past `UPRIGHT_DEG`, the whole trunk is not.
+        assert_eq!(pitch(40.0, -40.0), (Some(true), Some(false), Some(false)));
+        // The whole trunk pitched past it is a fall.
+        assert_eq!(pitch(40.0, 40.0).0, Some(false));
     }
 
     #[test]

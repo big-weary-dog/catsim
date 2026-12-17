@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::super::metrics::Status;
 use super::{ALL, Rate, scored};
 
 const FILE: &str = concat!(
@@ -23,6 +24,8 @@ struct Row {
     max: String,
     unit: String,
     pass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
 }
 
 fn rows() -> Vec<Row> {
@@ -36,6 +39,8 @@ fn rows() -> Vec<Row> {
                 max: format!("{:?}", m.max),
                 unit: m.unit.into(),
                 pass: m.pass,
+                status: (m.status == Status::OutsideSourcedSpeedSpan)
+                    .then(|| m.status.label().into()),
             })
         })
         .collect()

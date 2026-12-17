@@ -2,7 +2,7 @@
 
 Subject: an adult domestic cat (*Felis catus*) of about 4 kg. Written 15 Dec 2026 to drive catsim's procedural cat (Rust/Bevy: `src/cat/skeleton.rs`, `src/pose/`, `src/movement/`).
 
-The machine-readable twin of this document is `cat-reference.json`, in the same folder. It holds every number in the tables below, the source keys, and the 56 checks of § 8. Its generator is `cat-reference-gen.py`, also in this folder (`python3 cat-reference-gen.py out.json`).
+The machine-readable twin of this document is `cat-reference.json`, in the same folder. It holds every number in the tables below, the source keys, and the 60 checks of § 8. Its generator is `cat-reference-gen.py`, also in this folder (`python3 cat-reference-gen.py out.json`).
 
 **Confidence tags.**
 
@@ -14,11 +14,13 @@ About 65 sources were consulted, listed in § 10 under short keys such as *DayJa
 
 **Sources I could not read.** These were paywalled, so I worked from their abstracts or from secondary tables. The numbers that depend on them carry an **[E]** tag or a note.
 
-- Goslow 1973 (hindlimb angles)
+- Goslow et al. 1973 (hindlimb angles, step cycle)
 - Fung & Macpherson 1995 (stance angles)
 - Boczek-Funcke 1996 (scapula X-ray)
 - English 1978 and 1980 (shoulder girdle and lumbar spine)
-- Wetzel 1977 (gallop phases)
+- Wetzel 1977 series: Norgren, Seelhorst & Wetzel 1977 (*Behav Biol* 21, doi:10.1016/S0091-6773(77)92279-9) and Eisenstein, Postillion, Norgren & Wetzel 1977 (*Behav Biol* 21, doi:10.1016/S0091-6773(77)92295-7) (gallop and half-bound phases)
+- Wetzel & Stuart 1976 (locomotion review)
+- Hildebrand (asymmetrical gaits / footfall classification)
 - Zomlefer 1977 (jump angles)
 
 ---
@@ -307,9 +309,9 @@ Halbertsma1983 (six cats, 0.1–3 m/s):
 | Cycle duration | Tc = 0.54 · v^−0.59 | a = 0.50–0.61, b = 0.54–0.65 across cats |
 | Stride length | L = **0.54 · v^0.41** | |
 | Stride frequency | f = 1.85 · v^0.59 | |
-| Hind stance | Tst = 0.89·Tc − 0.173 s | |
-| Fore stance | Tst = 0.943·Tc − 0.172 s | |
-| Hind duty | DF = 0.89 − 0.173·f | |
+| Hind stance | Tst = 0.888·Tc − 0.173 s | cat SN left hind, 0.1–1.0 m/s (right hind c = 0.932 gives ~0.03 s longer stance) |
+| Fore stance | Tst = 0.943·Tc − 0.172 s | cat SN left fore, 0.1–1.0 m/s |
+| Hind duty | DF = 0.888 − 0.173·f | |
 | Fore duty | DF = 0.943 − 0.172·f | |
 
 Overground walking at 0.21–0.72 m/s (n = 425 sequences) [M, GalvezLopez2011]:
@@ -339,6 +341,7 @@ Treadmill walking gives longer stance and shorter strides than overground walkin
 ### 4.2 Walk (lateral sequence)
 
 - **Speed:** 0.2–1.1 m/s; cats choose 0.5–0.8 m/s.
+- **Duty factor:** 0.55–0.75 at **0.6 m/s** (where walk duty checks apply; fore 0.03–0.06 above hind). Across the full walk range, Halbertsma's cat SN law gives hind/fore 0.764/0.820 at 0.2 m/s, 0.651/0.707 at 0.6 m/s, and 0.549/0.606 at 1.1 m/s (10% extrapolation past its 1.0 m/s fit).
 - **Footfalls:** LH 0 → **LF 0.20** (0.17–0.25) → RH 0.50 → RF 0.70 [D from GalvezLopez2011: pair lag 80 ± 5%, fore pair 49.5 ± 3.3%, hind pair 51.1 ± 6.4%].
 - **Support pattern:** 3-2-3-2. The slowest walks go 4-3-2-3 [M, AfeltKasicki1975].
 - **Hind vs fore swing:** in slow walks (cycle above 550 ms) the hind swing is longer than the fore swing [M, AfeltKasicki1975]:
@@ -424,7 +427,7 @@ Cats pace mainly on treadmills, below 1.0–1.4 m/s; they rarely pace overground
 - **Timing:**
   - 2.2–2.9 Hz.
   - Swing: fore 200–240 ms, hind 180–250 ms. Stance: 130–230 ms.
-  - Duty factor 0.35–0.5 (about 0.49 hind and 0.54 fore at 1.5 m/s).
+  - Duty factor **0.34–0.56** [D, AfeltKasicki1975], recomputed from stance 130–230 ms and swing 180–250 ms (`130/380 = 0.342` to `230/410 = 0.561`). At 1.5 m/s, extrapolating Halbertsma's 0.1–1.0 m/s SN stance law gives about 0.49 hind and 0.54 fore [D].
 - **Footfalls:** diagonal pairs are near-synchronous; the fore paw of a pair may trail by 0–5%. Phases: LH 0, RF 0.02, RH 0.5, LF 0.52.
 - **Support:** 2-1-0-1 or 2-0-2-0, with a short float in fast trots.
 - **Stride:** about 0.64 m at 1.5 m/s and 0.72 m at 2 m/s [D].
@@ -437,20 +440,21 @@ Cats pace mainly on treadmills, below 1.0–1.4 m/s; they rarely pace overground
 - **Speed:** 1.8–3.5 m/s. Used to accelerate from rest and for short dashes [M qualitative].
 - **Footfalls:**
   - Hind limbs land **together** (0–3% apart).
-  - The fore limbs land **about 25% apart** [M via secondary source, Wetzel1977]: LH 0, RH 0–0.03, LF about 0.5, RF about 0.75.
-- **Duty factor:** 0.25–0.4.
+  - The fore limbs land **about 25% apart** [E, unverified secondary summary of Wetzel1977; Norgren/Eisenstein 1977 not read]: LH 0, RH 0–0.03, LF about 0.5, RF about 0.75.
+- **Duty factor:** 0.25–0.4 [E, unverified secondary summary of Wetzel1977; primary not read].
 - **Spine:** one epaxial burst per stride. The lumbar spine flexes in the gathered phase and extends at hind push-off [M, English1980].
 
 ### 4.7 Gallop (rotary; transverse at lead changes)
 
 - **Speed and timing:**
   - 2.5–6 m/s on a treadmill [M, vanderMeche1976]; the transition from trot is at 1.8–3.5 m/s, typically about 2.5.
-  - Cycle 0.25–0.40 s (2.5–4 Hz); Halbertsma measured 308 ms.
+  - Cycle 0.25–0.40 s (2.5–4 Hz); Halbertsma Table 4 measured **308 ms** (cat FR, 7 strides, belt ≤ 3.0 m/s, speed unknown; regular gallops at different speeds could not be recorded).
   - Stride about 1.0–1.4 m at 4 m/s [D].
-  - Duty factor 0.2–0.35 (about 0.30 at 2.2 m/s, with stance 120–140 ms and swing 180–300 ms).
-  - The widely repeated 13 m/s top speed is **unverified**.
-- **Rotary footfalls:** LH 0, RH 0.11, RF 0.50, LF 0.75. **The hind paws are about 11% apart and the fore paws about 25% apart** [Wetzel1977, via secondary source].
-- **Transverse footfalls:** LH 0, RH 0.11, LF 0.5, RF 0.75. Rotary is the cat's usual gallop.
+  - Duty factor **0.29–0.44** at **2.0–2.6 m/s** [D, AfeltKasicki1975], recomputed from stance 120–140 ms and swing 180–300 ms at ~8 km/h (~2.2 m/s, 1–2 springing strides: `120/420 = 0.286` to `140/320 = 0.438`). No read primary covers higher speeds (with van der Meché's 250–400 ms period the ratio would be 0.30–0.56).
+  - The widely repeated 13 m/s top speed is **unverified** [E].
+- **Rotary footfalls:** LH 0, RH 0.11, RF 0.50, LF 0.75. **The hind paws are about 11% apart and the fore paws about 25% apart** [E, unverified secondary summary of Wetzel1977; Norgren/Eisenstein 1977 not read]. Rotary is the most common gallop [M, vanderMeche1976].
+- **Transverse footfalls:** LH 0, RH 0.11, LF 0.5, RF 0.75 [E, unverified secondary summary of Wetzel1977; primary not read]. Rotary is the cat's usual gallop.
+- **Primary gallop sources audit:** All five primary gallop references remain **[not read]** (paywalled): Norgren, Seelhorst & Wetzel 1977 (*Behav Biol* 21, doi:10.1016/S0091-6773(77)92279-9), Eisenstein, Postillion, Norgren & Wetzel 1977 (*Behav Biol* 21, doi:10.1016/S0091-6773(77)92295-7), Wetzel & Stuart 1976, Goslow et al. 1973, and Hildebrand. No primary numbers were extracted from them; secondary phase values carry `[E]`.
 - **Lead and trailing limbs:**
   - The leading limb has a longer flexion phase and a shorter extension phase.
   - The leading forelimb lifts the rib cage, so the trailing forelimb retracts further back.
@@ -630,7 +634,7 @@ Each check gives a metric, a target range and a source. "Measure" means sampling
 | Bob and head (walk) | pelvis peak-to-peak; withers peak-to-peak; head vertical; head pitch; spine pitch | 8–25 mm; 15–30 mm; 5–20 mm; 1–5°; 0–5° |
 | Transitions | walk → trot; trot → gallop | 0.9–1.2 m/s; 1.8–3.5 m/s |
 | Trot | duty at 1.5 m/s; diagonal sync; frequency | 0.38–0.55; ≤ 0.06; 2.2–2.9 Hz |
-| Gallop | frequency; duty; hind separation; fore separation; half-bound hind separation; pelvis bob; spine excursion | 2.5–4 Hz; 0.2–0.35; 0.06–0.16; 0.18–0.30; 0–0.04; 40–80 mm; 20–45° [E] |
+| Gallop | frequency; duty (2.0–2.6 m/s); hind separation; fore separation; half-bound hind separation; pelvis bob; spine excursion | 2.5–4 Hz; 0.29–0.44 (2.0–2.6 m/s); 0.06–0.16 [E]; 0.18–0.30 [E]; 0–0.04 [E]; 40–80 mm; 20–45° [E] |
 | Crouch / stalk | hip-height ratio; stride scale; stalk speed | 0.5–0.75; 0.85–1.05; 0.05–0.3 m/s [E] |
 | Jump | take-off speed; launch duration; flight acceleration | 2.9–4.1 m/s; 0.10–0.20 s; 9.3–10.3 m/s² |
 | Landing | fore before hind; fore cushioning time | 15–80 ms; 35–60 ms |
@@ -727,7 +731,7 @@ Values are computed from catsim's `stride_length`, `stride_frequency` and `duty`
 | Trot footfalls | LH 0, LF 0.5, RH 0.5, RF 1.0 (≡ 0) | OK | OK |
 | Half-bound footfalls | LH 0, RH 0.04, LF 0.50, **RF 0.62** | hind 0–0.03 apart, **fore ≈ 0.25 apart** (LF 0.5, RF 0.75) | Fore pair too close: 0.12 vs 0.25 |
 | Rotary gallop footfalls | LH 0, RH 0.08, RF 0.50, **LF 0.58** | RH 0.11, RF 0.5, **LF 0.75** | **Fore separation 0.08 vs 0.25**; fores land almost as a pair |
-| Gallop 5 m/s (scene) | 1.15 m, **4.33 Hz**, duty **0.25** (at the clamp), stance 58 ms | 2.5–4 Hz (cycle 0.25–0.40 s), duty 0.2–0.35, stride about 1.2–1.6 m at 5 m/s | Cadence above the measured ceiling; stride too short |
+| Gallop 5 m/s (scene) | 1.15 m, **4.33 Hz**, duty **0.25** (at the clamp), stance 58 ms | 2.5–4 Hz (cycle 0.25–0.40 s), duty 0.29–0.44 at 2.0–2.6 m/s (no read primary at 5 m/s), stride about 1.2–1.6 m at 5 m/s | Cadence above the measured ceiling; stride too short; duty outside sourced speed span |
 | Gallop spine | ±25° (50° p-p) | 20–40° p-p [E] | On the high side; ±12–18° is safer |
 | Gallop bob | 2 cm amplitude (4 cm p-p) | 6 cm p-p | Too small by about 1/3 |
 | Prowl 0.6 m/s (scene) | stride ×**1.3** (0.42 m), 1.43 Hz, duty 0.80, swing **0.14 s**, height ×0.56 | lab crouch: stride ×1.0, duty 0.70, cycle unchanged. Stalk: 0.05–0.3 m/s, duty 0.8–0.9, swing slow (≥ 0.3 s) | **Wrong direction:** crouched cats take shorter or equal strides. Swing at 0.14 s is a fast flick where a stalk needs a slow, deliberate lift. Scene speed is 2–10× a real stalk |
@@ -812,7 +816,9 @@ Short keys match `cat-reference.json` → `sources`, which holds the full citati
 - van der Meché FGA 1976, PhD thesis, Rotterdam.
 - Smith JL et al. 1993, *Exp Brain Res* 94:308.
 - Wisleder D et al. 1990, *Exp Brain Res* 79:651.
-- Wetzel MC et al. 1977, *Behav Biol* 21.
+- Wetzel MC et al. 1977, *Behav Biol* 21:66–106 [not read] — Norgren, Seelhorst & Wetzel 1977 (doi:10.1016/S0091-6773(77)92279-9) and Eisenstein, Postillion, Norgren & Wetzel 1977 (doi:10.1016/S0091-6773(77)92295-7).
+- Wetzel & Stuart 1976 [not read].
+- Hildebrand (asymmetrical gaits) [not read].
 - Trank TV et al. 1996, *J Neurophysiol* 76:2316. Crouched walking.
 - Kuhtz-Buschbeck JP et al. 1994, *Eur J Neurosci* 6:1187.
 - Harnie J et al. 2022, *Front Syst Neurosci* 16:814028.
