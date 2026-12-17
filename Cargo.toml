@@ -18,6 +18,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bevy-inspector-egui = "0.38"
 
+[dev-dependencies]
+# The physcat_scale bench only (benches/physcat_scale/): rapier's reduced-coordinate multibodies, compared against avian.
+rapier3d = "0.36"
+
+[[bench]]
+name = "physcat_scale"
+harness = false
+
 [features]
 # Dev runs only (the `play` profile: `cargo play`, scripts/play.sh): Bevy as one shared library, so a
 # rebuild relinks a small binary instead of all of Bevy. Release builds and the gate's builds leave it off.
