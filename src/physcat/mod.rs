@@ -154,6 +154,16 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// When the perturbation at `at` hands over: the next perturbation, or the scene's end. Recovery from
+    /// it is judged before then, so a later perturbation's response is not counted against it.
+    pub fn next_perturbation(&self, at: f32) -> f32 {
+        self.perturbations
+            .iter()
+            .map(|(t, _)| *t)
+            .filter(|t| *t > at)
+            .fold(self.seconds, f32::min)
+    }
+
     /// Target speed along the heading, and the heading, at `t`.
     pub fn intent(&self, t: f32) -> Intent {
         let speed = match self.speed.iter().position(|(at, _)| *at > t) {

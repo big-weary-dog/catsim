@@ -101,8 +101,10 @@ fn g1_stands_and_recovers() {
     let records = fixed(run);
     // Recovery is judged after the platform translations, the measured perturbation; the tows are the
     // wrench gate's device.
-    let pushes: Vec<(f32, Perturbation)> = scene("p-stand")
+    let stand_scene = scene("p-stand");
+    let pushes: Vec<(f32, Perturbation)> = stand_scene
         .perturbations
+        .clone()
         .into_iter()
         .filter(|(_, p)| matches!(p, Perturbation::Platform(_)))
         .collect();
@@ -132,14 +134,16 @@ fn g1_stands_and_recovers() {
     let back: Vec<Option<f32>> = pushes
         .iter()
         .map(|(at, _)| {
-            // The last time after the push the pelvis is off standing height, within the scene.
-            let after: Vec<&&Record> = records.iter().filter(|r| r.t > *at).collect();
+            // The last time after the push, before the next perturbation, the pelvis is off standing height.
+            let next = stand_scene.next_perturbation(*at);
+            let after: Vec<&&Record> = records.iter().filter(|r| r.t > *at && r.t < next).collect();
             let last_off = after
                 .iter()
                 .rev()
                 .find(|r| (pelvis_y(r) - standing).abs() > HEIGHT_BACK_M)
                 .map_or(*at, |r| r.t);
-            (last_off < records.last().expect("records").t - 0.5).then_some(last_off - at)
+            let end = records.last().expect("records").t.min(next);
+            (last_off < end - 0.5).then_some(last_off - at)
         })
         .collect();
     eprintln!(

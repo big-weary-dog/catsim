@@ -282,24 +282,26 @@ fn score(scene: &Scene, run: &Run) -> Score {
     let mean_error = errors.iter().sum::<f32>() / errors.len().max(1) as f32;
     v += (mean_error.abs() / HEADING_DEG.to_radians() - 1.0).max(0.0);
 
-    // Recovery (G1): the last time after each platform translation the pelvis is off standing height;
-    // never back by the end counts the time left.
+    // Recovery (G1): the last time after each platform translation, before the next perturbation, the
+    // pelvis is off standing height; never back by then counts the whole window.
     let end = records.last().map_or(big_t, |r| r.t);
     for (at, _) in scene
         .perturbations
         .iter()
         .filter(|(_, p)| matches!(p, Perturbation::Platform(_)))
     {
+        let next = scene.next_perturbation(*at);
         let last_off = records
             .iter()
             .rev()
+            .skip_while(|r| r.t >= next)
             .take_while(|r| r.t > *at)
             .find(|r| (pelvis(r) - standing).abs() > HEIGHT_BACK_M)
             .map_or(*at, |r| r.t);
-        let t_recover = if last_off < end - 0.5 {
+        let t_recover = if last_off < next.min(end) - 0.5 {
             last_off - at
         } else {
-            big_t - at
+            next - at
         };
         v += (t_recover / RECOVER_S - 1.0).max(0.0);
     }
