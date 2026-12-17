@@ -35,12 +35,12 @@ use super::climb::{self, ClimbPose};
 use super::gait::{self, GaitState, GaitTuning};
 use super::landing::{self, LandingPoseState, LandingPoseTuning, Righting};
 use super::math::{BODY_PIVOT, Clock, blend};
+use super::spine;
 use super::tail::{self, TailState, TailTuning};
 use crate::analysis::metrics::rom_limits;
 use crate::cat::Cat;
 use crate::cat::skeleton::{
-    BONES, Bone, CatBones, SPINE, TORSION, bone_def, rest_root_space, scapula_slide_axis,
-    scapula_slide_limit,
+    BONES, Bone, CatBones, bone_def, rest_root_space, scapula_slide_axis, scapula_slide_limit,
 };
 use crate::input::CatInput;
 use crate::movement::{CatBody, Climb, ClimbTuning, Landing, Movement};
@@ -231,7 +231,7 @@ pub(super) fn solve(
     }
     // 3. Spine and shoulder blades.
     let reference = CatReference::get();
-    clamp_spine(&mut locals, reference);
+    spine::clamp_axial(&mut locals);
     clamp_scapulae(&mut locals);
     // 4. Pelvis.
     let shift = overlays.iter().fold(Shift::default(), |shift, o| {
@@ -510,35 +510,6 @@ fn joint_angle(
         right,
         def.flex,
     ))
-}
-
-/// Keeps each spine joint's sideways bend (yaw from rest) within `joint_rom.spine`'s limit per joint,
-/// and each torsion joint's twist (roll from rest) within its share of the spine's total torsion. The
-/// lumbar and thoracolumbar joints' twist has no value in `joint_rom` and is left as posed.
-fn clamp_spine(locals: &mut HashMap<&'static str, Transform>, reference: &CatReference) {
-    let bend = reference
-        .value("joint_rom.spine.lateral_flexion_per_joint_deg_max")
-        .to_radians() as f32;
-    let twist = reference
-        .value("joint_rom.spine.torsion_total_deg")
-        .to_radians() as f32
-        / TORSION.len() as f32;
-    for name in SPINE {
-        let Some(local) = locals.get_mut(name) else {
-            continue;
-        };
-        let rest = rest_local(name).rotation;
-        let (yaw, pitch, roll) = (rest.inverse() * local.rotation).to_euler(EulerRot::YXZ);
-        let twist = if TORSION.contains(&name) {
-            twist
-        } else {
-            f32::INFINITY
-        };
-        let (kept_yaw, kept_roll) = (yaw.clamp(-bend, bend), roll.clamp(-twist, twist));
-        if kept_yaw != yaw || kept_roll != roll {
-            local.rotation = rest * Quat::from_euler(EulerRot::YXZ, kept_yaw, pitch, kept_roll);
-        }
-    }
 }
 
 /// Puts each shoulder blade's move from rest onto its slide along the ribs (`scapula_slide_axis`),
