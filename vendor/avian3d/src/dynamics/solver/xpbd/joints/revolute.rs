@@ -37,6 +37,24 @@ pub struct RevoluteJointSolverData {
     /// Motor Lagrange multiplier from the previous frame, used for warm starting.
     /// This is zeroed after being applied in the first substep.
     pub(super) warm_start_motor_lagrange: AngularVector,
+    /// The motor's Lagrange multiplier in the last substep, along the hinge axis, for
+    /// [`RevoluteJoint::motor_carried`] (catsim patch). Kept across steps.
+    pub(super) carried_motor_lagrange: f32,
+}
+
+impl RevoluteJointSolverData {
+    /// The motor's Lagrange multiplier summed over this step's substeps, world, along the hinge axis
+    /// (catsim patch). Each substep's part over `h²`, for a substep of length `h`, is the torque the motor
+    /// applied that substep on the second body; the opposite acts on the first.
+    pub fn motor_lagrange(&self) -> AngularVector {
+        self.total_motor_lagrange
+    }
+
+    /// The angle limit's Lagrange multiplier summed over this step's substeps, world (catsim patch); see
+    /// [`motor_lagrange`](Self::motor_lagrange).
+    pub fn limit_lagrange(&self) -> AngularVector {
+        self.total_limit_lagrange
+    }
 }
 
 impl XpbdConstraintSolverData for RevoluteJointSolverData {
@@ -311,10 +329,19 @@ impl RevoluteJoint {
         let position_error = (raw_error + PI).rem_euclid(TAU) - PI;
 
         let Some(delta_lagrange) =
-            Self::compute_angular_motor_lagrange(velocity_error, position_error, w_sum, motor, dt)
+            Self::compute_angular_motor_lagrange(
+                velocity_error,
+                position_error,
+                w_sum,
+                motor,
+                self.motor_carried.then_some(solver_data.carried_motor_lagrange),
+                dt,
+            )
         else {
+            solver_data.carried_motor_lagrange = 0.0;
             return;
         };
+        solver_data.carried_motor_lagrange = delta_lagrange;
 
         #[cfg(feature = "2d")]
         {
@@ -353,6 +380,7 @@ impl RevoluteJoint {
         position_error: f32,
         w_sum: f32,
         motor: &AngularMotor,
+        carried: Option<f32>,
         dt: f32,
     ) -> Option<f32> {
         let target_velocity_change = match motor.motor_model {
@@ -381,7 +409,16 @@ impl RevoluteJoint {
             return None;
         }
 
-        let delta_lagrange = correction / w_sum;
+        let mut delta_lagrange = correction / w_sum;
+        // catsim patch: carried, start from the last substep's multiplier and close the divided share of
+        // the gap to the undivided one; see `RevoluteJoint::motor_carried`.
+        if let (Some(last), MotorModel::SpringDamper { frequency, damping_ratio }) =
+            (carried, motor.motor_model)
+        {
+            let omega = TAU * frequency;
+            let divisor = 1.0 + 2.0 * damping_ratio * omega * dt + omega * omega * dt * dt;
+            delta_lagrange = last + (delta_lagrange * divisor - last) / divisor;
+        }
 
         // Clamp to limit instantaneous torque per substep.
         let delta_lagrange = if motor.max_torque < f32::MAX && motor.max_torque > 0.0 {

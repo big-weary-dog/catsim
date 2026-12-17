@@ -2,7 +2,7 @@
 //! feeds its scripted inputs, saves the frames the scene asks for as `<dir>/<scene>-<NN>.png` (snaps) and
 //! `<dir>/<scene>-<view>.png` (views) plus a contact sheet `<dir>/<scene>-sheet.png` (frames tiled left to
 //! right), then exits (status 0, or 2 for bad arguments or an unknown scene). `all` runs every registered
-//! scene in turn. Any command-line arguments make the run headless (`default_plugins`).
+//! scene in turn. Any command-line arguments but `--physcat` make the run headless (`default_plugins`).
 //!
 //! Plugins register scenes from their own files: `app.add_capture_scene(CaptureScene::new("run-turn", ..))`.
 //! A scene away from the game camera's view frames itself with `CaptureScene::with_camera`, and moves the
@@ -364,7 +364,7 @@ pub struct CaptureArgs {
 }
 
 /// Reads `--scene <name|all> --out <dir> [--telemetry] [--fixed-hz <n>]` from the arguments after the
-/// program name. No arguments means this is not a capture run (`Ok(None)`).
+/// program name, skipping `--physcat`. No other arguments means this is not a capture run (`Ok(None)`).
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CaptureArgs>, String> {
     let mut scene = None;
     let mut out = None;
@@ -373,6 +373,10 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
     let mut any = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        // A game flag (`physview`), not a capture argument: the game stays windowed with it.
+        if arg == "--physcat" {
+            continue;
+        }
         any = true;
         let slot = match arg.as_str() {
             "--scene" => &mut scene,
@@ -424,10 +428,10 @@ pub fn running(name: &str) -> bool {
     matches!(parse_args(std::env::args().skip(1)), Ok(Some(args)) if args.scene == name)
 }
 
-/// `DefaultPlugins`, made headless for scripted runs. With any command-line arguments (a `--scene` run, or
-/// bad arguments) there is no window and no winit: Bevy's schedule runner drives the frames and the camera
-/// renders to an image (see `render_off_screen`), so nothing ever shows on screen. A hidden window is not
-/// enough: Wayland ignores `Window::visible`.
+/// `DefaultPlugins`, made headless for scripted runs. With any command-line arguments but `--physcat` (a
+/// `--scene` run, or bad arguments) there is no window and no winit: Bevy's schedule runner drives the
+/// frames and the camera renders to an image (see `render_off_screen`), so nothing ever shows on screen. A
+/// hidden window is not enough: Wayland ignores `Window::visible`.
 pub fn default_plugins() -> PluginGroupBuilder {
     if matches!(parse_args(std::env::args().skip(1)), Ok(None)) {
         return DefaultPlugins.build();
@@ -910,6 +914,7 @@ mod tests {
     #[test]
     fn args_parse() {
         assert_eq!(args(&[]), Ok(None));
+        assert_eq!(args(&["--physcat"]), Ok(None));
         let all = CaptureArgs {
             scene: "all".into(),
             out: "d".into(),

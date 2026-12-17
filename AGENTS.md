@@ -20,6 +20,12 @@ and say why.
 ## Building
 
 - Every checkout shares one build folder (see `.cargo/config.toml`), so only catsim's own code recompiles.
+- Sharing is safe: cargo would name catsim's binaries, test binaries and fingerprints the same in every checkout
+  (so one checkout could build or test another's code), so `.cargo/config.toml` points
+  `rustc-workspace-wrapper` at `scripts/rustc-ws.sh`, a pass-through whose per-checkout path gives each checkout
+  its own catsim artifacts. Clippy replaces that wrapper, so `build.rs` reruns it when cargo's working
+  directory (`PWD`) changes. Don't remove either, and run cargo from the checkout root. Each checkout adds
+  about 320 MB per profile to the shared folder; Bevy and the other dependencies stay shared.
 - Run cargo through `heavy`, for example `HEAVY_NOBROWSER=1 heavy cargo build`. A cold Bevy build takes
   several GB of memory, and heavy queues jobs so the machine doesn't run out.
 - Gate (the merge train runs this): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.

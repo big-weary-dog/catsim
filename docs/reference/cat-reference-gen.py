@@ -66,9 +66,11 @@ SOURCES = {
  "McKinley1983": "McKinley PA, Smith JL, Gregor RJ (1983) Responses of elbow extensors to landing forces during jump downs in cats. Exp Brain Res 49:218-228",
  "KaneScher1969": "Kane TR, Scher MP (1969) A dynamical explanation of the falling cat phenomenon. Int J Solids Struct 5:663-670",
  "Jusufi2011": "Jusufi A, Zeng Y, Full RJ, Dudley R (2011) Aerial righting reflexes in flightless animals. Integr Comp Biol 51:937",
+ "Marey1894": "Marey EJ (1894) Des mouvements que certains animaux exécutent pour retomber sur leurs pieds, lorsqu'ils sont précipités d'un lieu élevé. Comptes Rendus Acad Sci 119:714-717 (read in full, Internet Archive OCR of vol. 119)",
+ "Vnuk2004": "Vnuk D, Pirkić B et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312. PMC10822212 (read in full; clinical, not a righting study)",
+ "Maxwell1894": "Maxwell JC, letter quoted by Campbell & Garnett (1999) p.499, via en.wikipedia.org/wiki/Falling_cat_problem (secondary; anecdote)",
  "Higurashi2026": "Higurashi Y et al. (2025/2026) torsional flexibility of the cat thoracic spine and falling-cat righting, Anat Rec doi:10.1002/ar.70165 (timings via press coverage)",
  "WhitneyMehlhaff1987": "Whitney WO, Mehlhaff CJ (1987) High-rise syndrome in cats. JAVMA 191:1399-1403",
- "Vnuk2004": "Vnuk D et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312",
  "Rivers2014": "Rivers TJ et al. (2014) Gaze shifts and fixations dominate gaze behavior of walking cats. Neuroscience 275:477. PMC4169884",
  "Ruhland2013": "Ruhland JL, Yin TCT, Tollin DJ (2013) Gaze shifts to auditory and visual stimuli in cats. JARO 14:731. PMC3767881",
  "Walker1998": "Walker C, Vierck CJ, Ritz LA (1998) Balance in the cat: role of the tail and effects of sacrocaudal transection. Behav Brain Res 91:41-47",
@@ -420,6 +422,10 @@ jump = {
  "mean_power_w_per_kg": q(50, conf="D", src=["Zajac1981", "HarrisSteudel2002"]),
  "extension_sequence": {"order": ["hip", "knee", "ankle"], "note": "proximal extensors activated before distal; ankle finishes last; uniarticular extensors max after heel-off; hind limbs push together", "conf": "M", "src": ["Zajac1981", "Zajac1993"]},
  "joint_angles_deg": {"crouch": {"hip": 90, "knee": 45, "ankle": 80}, "takeoff": {"hip": 175, "knee": 160, "ankle": 150}, "conf": "E", "note": "secondary summary of Zomlefer/Zajac; ankle dips ~20 deg early in launch then extends"},
+ "takeoff_speed_vs_com_rise": {"rise_m": [0.3, 0.45, 0.6, 0.75, 0.86], "speed_mps": [round(math.sqrt(2*9.81*h), 2) for h in (0.3, 0.45, 0.6, 0.75, 0.86)], "conf": "D", "src": ["physics", "HarrisSteudel2002"], "note": "v = sqrt(2 g h), ballistic; 0.86 m is the best cat's rise in HarrisSteudel2002 (v 4.11 m/s)"},
+ "propulsion_epochs": {"epochs": ["preparatory", "launching"], "launch_s": 0.15, "hind_force_profile": "identical stereotyped profile in both hind limbs during launch; preparatory phase (crouch) varies", "hind_extensors_fully_activated": True, "conf": "M", "src": ["Zajac1981"], "note": "abstract only; full text paywalled"},
+ "determinants_of_takeoff_speed": {"n_cats": 18, "explained_by": ["hind limb length (+)", "fat mass relative to lean mass (-)"], "not_explained_by": ["extensor muscle mass relative to lean mass", "fast-twitch fibre content"], "conf": "M", "src": ["HarrisSteudel2002"], "note": "summary only; full text paywalled"},
+ "not_read": {"items": ["Zajac1981 full text: crouch depth, take-off angle, peak GRF in BW, EMG onset times", "HarrisSteudel2002 full text: mass, crouch, take-off angle", "Zomlefer/Zajac 1984 and Zajac 1993: joint angle series"], "note": "paywalled, only abstracts read; joint_angles_deg, takeoff_angle_deg and peak GRF below remain [E]/[D] and have no measured replacement"},
  "forelimbs": "leave the ground first in a vertical jump, trunk pitches nose-up; no measured forelimb push",
  "crouch_prep_s": q(0.4, 0.2, 1.5, "E", [], "considered jump; near zero for a reflex hop"),
  "pre_jump": {"head_bob": "lateral/vertical head bobs consistent with motion-parallax depth estimation (E, mouse data)",
@@ -435,8 +441,18 @@ landing = {
  "joint_excursion_deg": {"1.0m": {"elbow": 68, "wrist": 50, "knee": 37, "ankle": 31}, "1.6m": {"elbow": 89, "wrist": 30, "knee": 74, "ankle": 43}, "2.0m": {"elbow": 98, "wrist": 46, "knee": 120, "ankle": 71}, "conf": "M", "src": ["Wu2019"]},
  "energy_absorption": {"elbow_j_per_kg": [7.8, 11.4], "wrist": [1.7, 2.6], "shoulder": [0.8, 1.8], "hip": [0.6, 7.0], "ankle": [0.3, 4.7], "knee": [0.1, 1.9],
                        "hind_share_by_height": {"1.0": 0.08, "1.4": 0.21, "1.6": 0.40, "2.0": 0.47}, "conf": "M", "src": ["Wu2019"]},
+ "wu2019_design": {"n_cats": 5, "mass_kg": [3.6, 0.35], "heights_m": [1.0, 1.2, 1.4, 1.6, 1.8, 2.0], "protocol": "self-initiated jump-downs from platform onto pressure mat", "conf": "M", "src": ["Wu2019"]},
+ "wu2019_peak_vgrf_n_per_kg": {"fore": {"1.0": 29.44, "1.2": 30.13, "1.4": 32.53, "1.6": 36.05, "1.8": 39.58, "2.0": 45.94}, "hind": {"1.0": 4.27, "1.2": 7.77, "1.4": 8.72, "1.6": 13.04, "1.8": 20.43, "2.0": 26.64}, "sd_fore": {"1.0": 8.39, "2.0": 11.34}, "sd_hind": {"1.0": 1.64, "2.0": 7.41}, "conf": "M", "src": ["Wu2019"], "note": "Wu Table 1, one fore (RF) and one hind (RH) limb; header is N/kg although methods say multiples of BW, so BW = value/9.81 is [D] and is far above Wang2019 values at lower drops; unit ambiguity unresolved, do not use as a band"},
+ "wang2019_design": {"n_cats": 7, "mass_kg": [4.0, 0.8], "heights_m": [0.3, 0.5, 0.7, 0.9], "protocol": "passive drop from flip board, 5 trials per height", "conf": "M", "src": ["Wang2019"]},
+ "wang2019_peak_vgrf_pct_bw_mean_sd": {"fore_right": {"30cm": [76.51, 5.12], "50cm": [104.51, 9.23], "70cm": [117.47, 8.95], "90cm": [149.74, 9.57]}, "fore_left": {"30cm": [75.47, 7.83], "50cm": [94.64, 9.05], "70cm": [106.11, 7.04], "90cm": [125.77, 8.09]}, "hind_right": {"30cm": [60.79, 1.70], "50cm": [82.56, 2.5], "70cm": [98.81, 9.11], "90cm": [120.21, 7.66]}, "hind_left": {"30cm": [62.18, 1.53], "50cm": [83.77, 2.54], "70cm": [103.57, 8.64], "90cm": [117.92, 2.54]}, "conf": "M", "src": ["Wang2019"], "note": "Wang Table 2; fore > hind at every height; the fore_right/left asymmetry grows with height"},
+ "wang2019_contact_area_cm2": {"fore": {"30cm": 5.71, "50cm": 6.11, "70cm": 6.65, "90cm": 7.3}, "hind": {"30cm": 7.67, "50cm": 8.25, "70cm": 9.97, "90cm": 9.64}, "conf": "M", "src": ["Wang2019"]},
+ "wu2019_buffer_and_gap_ms_mean_sd": {"1.0": {"fore": [47.29, 1.56], "hind": [33.67, 4.27], "fore_to_hind": [60.0, 8.22]}, "1.2": {"fore": [46.18, 2.28], "hind": [40.33, 3.62], "fore_to_hind": [30.26, 6.31]}, "1.4": {"fore": [48.67, 1.09], "hind": [42.28, 1.91], "fore_to_hind": [27.57, 5.24]}, "1.6": {"fore": [47.33, 3.62], "hind": [53.67, 2.13], "fore_to_hind": [23.33, 7.10]}, "1.8": {"fore": [46.96, 1.33], "hind": [57.0, 5.84], "fore_to_hind": [17.42, 8.99]}, "2.0": {"fore": [48.21, 2.77], "hind": [59.19, 4.38], "fore_to_hind": [-10.0, 10.57]}, "conf": "M", "src": ["Wu2019"], "note": "Wu Table 2"},
+ "wu2019_rom_deg_by_height": {"order": ["fore_paw_to_ground", "wrist", "elbow", "hind_paw_to_ground", "ankle", "knee"], "1.0": [52.03, 49.86, 68.25, 15.84, 30.64, 37.13], "1.2": [47.83, 34.16, 78.49, 20.51, 41.22, 56.75], "1.4": [45.82, 31.35, 80.93, 26.51, 42.52, 61.70], "1.6": [39.99, 30.41, 88.90, 32.61, 43.40, 73.90], "1.8": [37.18, 32.97, 90.12, 34.29, 43.62, 74.07], "2.0": [36.08, 46.08, 97.76, 46.70, 70.89, 120.26], "elbow_sd_1.0": 11.93, "conf": "M", "src": ["Wu2019"], "note": "Wu Table 3, range of motion during buffering, not touchdown or peak angles; touchdown/peak flexion angles are graphs only (Fig. 4) and shoulder/hip ROM are not reported"},
+ "wu2019_joint_work_j_per_kg": {"order": ["wrist", "elbow", "shoulder", "ankle", "knee", "hip"], "1.0": [2.1696, 7.7547, 1.3223, 0.2714, 0.1552, 0.61], "1.2": [2.6243, 9.661, 1.0907, 0.6408, 0.1184, 1.0944], "1.4": [1.7404, 9.4252, 0.7686, 1.0496, 0.2508, 1.9049], "1.6": [2.1053, 9.6083, 1.2798, 1.9996, 1.9437, 4.6483], "1.8": [1.8471, 8.7272, 1.8247, 3.3068, 0.5844, 5.7561], "2.0": [2.524, 11.352, 1.2378, 4.7424, 1.4591, 6.9656], "conf": "M", "src": ["Wu2019"], "note": "Wu Table 4; elbow is the main fore-limb absorber, hip and knee grow with height"},
+ "spine_in_landing": {"text": "Wu2019 suspects the second peak of the fore VGRF comes from spinal rotation; no spine angle is reported", "conf": "E", "src": ["Wu2019"], "note": "Zhang2014 (back flexion and energy numbers) not read"},
+ "not_read": {"items": ["Zhang2014: back flexion angle and energy share", "McKinley1983: elbow extensor EMG onset relative to touchdown", "Prochazka1977: ankle EMG timing and 16-19 ms reflex latency", "touchdown joint angles by height (graphs only in Wu2019)"], "note": "paywalled or not located; pre_activation_ms below is a tag [E] and the dossier's 16-19 ms reflex latency is unverified"},
  "back": "back flexes and stores energy elastically during landing (Zhang2014, M qualitative)",
- "pre_activation_ms": q(-60, -100, -50, "E", ["Prochazka1977"], "extensor EMG starts before contact; ankle stretch reflex 16-19 ms after contact (M)"),
+ "pre_activation_ms": q(-60, -100, -50, "E", ["Prochazka1977"], "extensor EMG starts before contact [E]: Prochazka1977 and McKinley1983 were not read, so the -60 ms (range -100 to -50) is an estimate; the 16-19 ms ankle reflex latency is unverified"),
  "fore_paw_to_ground_deg": {"1.0m": 52, "2.0m": 36}, "hind_paw_to_ground_deg": {"1.0m": 16, "2.0m": 47},
  "style": "stick low-horizontal-speed landings; run out high-speed ones into the next stride; shoulder-rolls are not cat behaviour",
 }
@@ -446,6 +462,11 @@ righting = {
  "drop_to_land_from_1m_s": q(0.333, 0.324, 0.342, "M", ["Higurashi2026"]),
  "righting_complete_s": q(0.25, 0.2, 0.3, "D", ["Higurashi2026", "physics"]),
  "min_height_m": q(0.3, 0.3, 1.0, "E", [], "commonly quoted; no accessible primary measurement"),
+ "marey1894": {"sequence": "rotation acts first almost only on the forepart; when it has turned about 180 deg the hindpart turns", "forepart_turn_before_rear_deg": 180, "initial_state": "no rotation in the first instants of the fall", "mechanism": "forelegs tucked (small inertia), hindlegs extended; forepart then acts as fulcrum for the hindpart", "frame_rate_hz": 60, "conf": "M", "src": ["Marey1894"], "note": "read in full; the 180 deg is Marey's 'environ 180', not a measurement; no drop height or total time stated"},
+ "front_rear_rotation_asymmetry": {"front_deg": 90, "rear_counter_deg": 10, "conf": "E", "src": ["KaneScher1969"], "note": "up to 90 front and as little as 10 back, from a secondary summary; Kane & Scher not read; McDonald 1955 (front angle larger than rear) not read"},
+ "min_height_evidence": {"anecdote": "Maxwell: a cat dropped from about two inches onto a table or bed still lands on its feet", "unsourced_claim_m": 0.9, "conf": "E", "src": ["Maxwell1894"], "note": "no primary study of minimum righting height was found; 0.3 m (min_height_m) and 0.9 m (an uncited encyclopaedia line) are both unverified"},
+ "high_fall_survival": {"n": 119, "survival": 0.965, "mean_fall_storeys": 4, "terminal_speed_note": "about 100 km/h after five storeys for a 4 kg cat in horizontal posture", "conf": "M", "src": ["Vnuk2004"]},
+ "not_read": {"items": ["KaneScher1969", "Nguyen2022", "Higurashi2026 primary (timings via press coverage)", "McDonald1955/1960", "Magnus1922 head-righting latency", "Fredrickson1989", "Whitney & Mehlhaff 1987"], "note": "no righting duration, total rotation per half or minimum height from a read primary source"},
  "spine": "thoracic segment twists (ROM ~3x lumbar, low stiffness); lumbar stiff, follows",
  "tail_required": False, "tail_note": "tailless and tailed cats right equally (McDonald 1960, Fredrickson 1989)",
  "terminal_posture": "after ~5+ storeys: limbs spread horizontally, body flattened; terminal velocity ~27 m/s (E)",
@@ -526,15 +547,254 @@ checks = [
  {"id": "landing_fore_buffer", "metric": "fore buffering duration, s", "min": 0.035, "max": 0.06, "src": ["Wu2019"]},
  {"id": "righting_front_before_rear", "metric": "front-half rotation completes before rear, s", "min": 0.06, "max": 0.10, "src": ["Higurashi2026"]},
  {"id": "righting_total", "metric": "time to complete righting from inverted drop, s", "min": 0.2, "max": 0.33, "src": ["Higurashi2026"]},
+ {"id": "jump_takeoff_angle_ledge", "metric": "take-off velocity angle above horizontal for a high-ledge jump, deg", "min": 70, "max": 85, "conf": "E", "src": [], "note": "NOT_SCORED; [E] physics, no read measurement"},
+ {"id": "jump_apex_matches_takeoff", "metric": "|apex rise of the centre of mass - v_vertical^2/2g|, m", "min": 0.0, "max": 0.03, "src": ["physics"], "note": "NOT_SCORED; ballistic consistency"},
+ {"id": "landing_peak_vgrf_fore_30cm", "metric": "peak vertical GRF of one fore limb after a 0.3 m drop, BW", "min": 0.67, "max": 0.82, "src": ["Wang2019"], "note": "NOT_SCORED; union of left/right mean +- SD, 7 cats"},
+ {"id": "landing_peak_vgrf_hind_30cm", "metric": "peak vertical GRF of one hind limb after a 0.3 m drop, BW", "min": 0.59, "max": 0.64, "src": ["Wang2019"], "note": "NOT_SCORED; union of left/right mean +- SD"},
+ {"id": "landing_peak_vgrf_fore_90cm", "metric": "peak vertical GRF of one fore limb after a 0.9 m drop, BW", "min": 1.17, "max": 1.59, "src": ["Wang2019"], "note": "NOT_SCORED; union of left/right mean +- SD"},
+ {"id": "landing_peak_vgrf_hind_90cm", "metric": "peak vertical GRF of one hind limb after a 0.9 m drop, BW", "min": 1.15, "max": 1.28, "src": ["Wang2019"], "note": "NOT_SCORED; union of left/right mean +- SD"},
+ {"id": "landing_elbow_rom_1m", "metric": "elbow range of motion during fore buffering after a 1.0 m drop, deg", "min": 56, "max": 80, "src": ["Wu2019"], "note": "NOT_SCORED; mean 68.25 +- SD 11.93, 5 cats"},
+ {"id": "landing_preactivation_lead", "metric": "extensor activation lead before touchdown, s", "min": 0.05, "max": 0.10, "conf": "E", "src": [], "note": "NOT_SCORED; [E]: McKinley1983 and Prochazka1977 not read"},
+ {"id": "righting_front_turn_before_rear", "metric": "front-half rotation when the rear half starts to turn, deg", "min": 150, "max": 210, "conf": "E", "src": ["Marey1894"], "note": "NOT_SCORED; Marey's 'about 180' read as a band, tagged [E]"},
+ {"id": "anatomy31_mass_sum", "metric": "sum of the 31 segments' mass fractions", "min": 0.995, "max": 1.005, "src": ["HoyZernicke1985"], "note": "NOT_SCORED; a table check, tested in src/physcat/anatomy31.rs"},
+ {"id": "anatomy31_trunk_mass_share", "metric": "mass share of the lumbar and thoracic segments", "min": 0.54, "max": 0.555, "src": ["HoyZernicke1985"], "note": "NOT_SCORED; Hoy & Zernicke trunk 54.7%, MASSES 54.8%"},
+ {"id": "anatomy31_thoracic_torsion_deg", "metric": "torsion range of the thoracic segments (T4-T11), deg", "min": 150, "max": 210, "src": ["MacphersonYe1998"], "note": "NOT_SCORED; 180 deg total over T4-T11, a table check"},
  {"id": "turn_lean", "metric": "|lean - atan(v*omega/g)| deg", "min": 0, "max": 5, "src": ["physics"]},
  {"id": "spine_lateral_per_joint", "metric": "lateral bend per spine joint, deg (more = torsion should carry it)", "min": 0, "max": 5, "src": ["MacphersonYe1998"]},
 ]
+
+# ---------------- anatomy31: the 31-body cat's segment table ----------------
+# Engine-neutral: masses, centres, principal radii of gyration, joint axes, ranges and passive stiffness for the 31
+# bodies of the physics cat (15 axial + 16 limb, the layout benches/physcat_scale tried). Every row says where it
+# came from; where no paper we hold gives a value, it is [E] and the rule is in `note`.
+SOURCES.update({
+ "HoyZernicke1985": "Hoy MG, Zernicke RF (1985) Modulation of limb dynamics in the swing phase of locomotion. J Biomech 18:49-60. doi:10.1016/0021-9290(85)90044-2 [paper not read: values via MinettiRuggiero2022 Table 2 and Rahmati2024 Table 3, as src/telemetry/joints.rs MASSES records]",
+ "MinettiRuggiero2022": "Minetti AE, Ruggiero L (2022) Inertial biometry from 3D body meshes (cat mesh, compared with Hoy & Zernicke 1985) [paper not re-read here: values as recorded in src/telemetry/joints.rs MASSES]",
+ "Boszczyk2001": "Boszczyk BM, Boszczyk AA, Putz R (2001) Comparative and functional anatomy of the mammalian lumbar spine. Anat Rec 264:157-168 [NOT READ: no value taken]",
+ "Galis2014": "Galis F et al. (2014) Fast running restricts evolutionary change of the vertebral column in mammals. PNAS 111:11401 [NOT READ: it is about vertebral counts, not stiffness; no value taken]",
+ "WadaSpine": "Wada et al. on cat spine stiffness: the paper was not identified (Wada1994 is the tail-muscle paper) [NOT READ: no value taken]",
+})
+CARRIER = 0.25   # body.rs CARRIER_SHARE [E]
+LONG = 0.35      # body.rs LONG_AXIS_GYRATION_SHARE [E]
+M18 = "HoyZernicke1985 via MinettiRuggiero2022 (src/telemetry/joints.rs MASSES)"
+B = {b[0]: b[4] for b in bones}   # rig lengths by bone
+SPINE_LEN = {k: v["value"] for k, v in vertebrae["region_length_m"].items()}
+Lv = SPINE_LEN["lumbar"] / 7
+def part(name, frac, com, k, length, share=1.0):
+    return {"name": name, "mass_fraction": round(frac * share, 6), "com_fraction": com, "gyration_over_length": k, "length_m": round(length, 5)}
+segs31 = []
+MASS_S = {"conf": "D", "src": ["HoyZernicke1985", "MinettiRuggiero2022"]}
+TRUNK_SPLIT = {"conf": "E", "src": ["HoyZernicke1985"], "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"}
+def dof(name, axis, lo, hi, rest=0.0, conv="column", k=None):
+    d = {"name": name, "axis": axis, "convention": conv, "lo_deg": round(lo, 2), "hi_deg": round(hi, 2), "rest_deg": round(rest, 2)}
+    d["stiffness_nm_per_rad"] = None if k is None else round(k, 3)
+    return d
+# (id, region, parent, vertebrae, joints, length, mass row, row k, row length, row mass, pitch(per-joint R, ventral share, stance/joint), lateral R, torsion/joint, src notes)
+AX = [
+ ("pelvis", "lumbar", None, "S1-S3, L7", 0, SPINE_LEN["sacrum"] + Lv),
+ ("lumbar_1", "lumbar", "pelvis", "L6-L5", 2, 2 * Lv),
+ ("lumbar_2", "lumbar", "lumbar_1", "L4-L3", 2, 2 * Lv),
+ ("lumbar_3", "lumbar", "lumbar_2", "L2-L1", 2, 2 * Lv),
+ ("thorax_1", "thorax", "lumbar_3", "T13-T7", 7, SPINE_LEN["thoracic"] * 7 / 13),
+ ("thorax_2", "thorax", "thorax_1", "T6-T1", 6, SPINE_LEN["thoracic"] * 6 / 13),
+ ("neck_1", "neck", "thorax_2", "C7-C5", 3, SPINE_LEN["cervical"] * 3 / 7),
+ ("neck_2", "neck", "neck_1", "C4-C1", 4, SPINE_LEN["cervical"] * 4 / 7),
+ ("head", "head", "neck_2", "skull", 1, B["skull"]),
+] + [(f"tail_{i+1}", "tail", "pelvis" if i == 0 else f"tail_{i}", f"Cd{a}-Cd{b}", n, SPINE_LEN["tail"] / 6)
+     for i, (a, b, n) in enumerate([(1, 3, 3), (4, 6, 3), (7, 9, 3), (10, 12, 3), (13, 16, 4), (17, 20, 4)])]
+# per joint a segment spans: (stance deg, sagittal range deg, share of the range on the ventral side of stance)
+J_ = lambda n, st, R, vs: [(st, R, vs)] * n
+JOINTS31 = {
+ "lumbar_1": J_(2, 3, 10, 0.85), "lumbar_2": J_(1, 3, 10, 0.85) + J_(1, 0, 10, 0.5), "lumbar_3": J_(2, 0, 10, 0.5),
+ "thorax_1": J_(1, 0, 12, 0.5) + J_(3, -12, 15, 0.33) + J_(1, 0, 15, 0.5) + J_(2, 8, 15, 0.5),
+ "thorax_2": J_(6, 8, 15, 0.5),
+ "neck_1": J_(2, 8, 20, 0.5) + J_(1, 0, 18, 0.5), "neck_2": J_(4, 0, 15, 0.5),
+}
+# region: (mass fraction of the MASSES row, gyration/length, per-joint sagittal range, ventral share, stance deg per joint,
+#          lateral range per joint, torsion per joint, src)
+REG = {
+ "lumbar": (0.240, 0.295, 10, 0.85, 3, 5, 4, "rear trunk"),
+ "thorax": (0.308, 0.295, 15, 0.33, -12, 5, 25.7, "front trunk"),
+ "neck": (0.049, 0.323, 18, 0.5, 8, 5, 30, "neck"),
+ "head": (0.079, 0.264, 97, 0.5, 0, 0, 10, "head"),
+ "tail": (0.020, 0.289, 40, 0.5, 0, 40, 4, "tail"),
+}
+def axial_rows():
+    out = []
+    reg_len = {}
+    for (i, r, p, v, n, L) in AX: reg_len[r] = reg_len.get(r, 0) + L
+    for (i, r, p, v, n, L) in AX:
+        mfrac, k, rs, vs, st, lat, tor, _ = REG[r]
+        m = mfrac * L / reg_len[r]
+        npiece = sum(1 for a in AX if a[1] == r)
+        section = max(k * k - 1 / 12, 0) * reg_len[r] ** 2
+        kt2 = (k * reg_len[r]) ** 2 if npiece == 1 else section + L * L / 12
+        kt = math.sqrt(kt2); kl = LONG * kt
+        out.append((i, r, p, v, n, L, m, kt, kl))
+    return out
+ax_rows = axial_rows()
+mass_of = {a[0]: a[6] for a in ax_rows}
+G = 9.81
+# carried mass and its lever (1-D along the spine from each hinge) for the passive-stiffness rule
+fore_limb = 2 * (0.0215 + 0.0275 + 0.013 + 0.006)
+hind_limb = 2 * (0.050 + 0.024 + 0.010)
+order = [a[0] for a in ax_rows]
+def subtree(i):
+    kids = [a[0] for a in ax_rows if a[2] == i]
+    s = [i]
+    for k_ in kids: s += subtree(k_)
+    return s
+def passive(i, R_rad_half):
+    # lever: spine length from this hinge to the carried centre, along the chain
+    chain = {a[0]: a[5] for a in ax_rows}
+    lev = 0.0; wsum = 0.0
+    pos = 0.0
+    def walk(j, at):
+        nonlocal lev, wsum
+        mj = mass_of[j] + (fore_limb if j == "thorax_2" else 0)
+        lev += mj * (at + chain[j] / 2); wsum += mj
+        for a in ax_rows:
+            if a[2] == j:
+                walk(a[0], at + chain[j])
+    walk(i, 0.0)
+    lever = lev / wsum
+    return 0.5 * wsum * 4.0 * G * lever / R_rad_half
+for (i, r, p, v, n, L, m, kt, kl) in ax_rows:
+    mfrac, k, rs, vs, st, lat, tor, rname = REG[r]
+    row = {"id": i, "name": i, "region": r, "parent": p, "side": None, "vertebrae": v, "intervertebral_joints": n,
+           "length_m": round(L, 5), "mass_fraction": round(m, 6),
+           "com_from_proximal_m": round(L / 2, 5),
+           "radii_of_gyration_m": [round(kl, 5), round(kt, 5), round(kt, 5)],
+           "parts": [{"name": rname, "mass_fraction": round(m, 6), "note": "row share by length"}],
+           "conf": {"mass": TRUNK_SPLIT if r in ("lumbar", "thorax") else MASS_S,
+                    "com": {"conf": "E", "src": [], "note": "mid-segment, as MASSES for the same rows"},
+                    "inertia": {"conf": "E", "src": ["MinettiRuggiero2022"], "note": f"row gyration {k} x row length, split into segments (cross-section term kept, each piece its own rod term); long axis {LONG} of the piece's transverse (body.rs)"}}}
+    if p is None:
+        row["dofs"] = []
+        row["conf"]["rom"] = {"conf": "D", "src": [], "note": "root body: no hinge (L7/S1 stance -7 deg per Macpherson is inside it)"}
+        segs31.append(row); continue
+    J = max(n, 1)
+    if r == "head":
+        half = 48.5
+        pitch = dof("pitch", [1, 0, 0], -half, half, 0.0)
+        yaw = dof("yaw", [0, 1, 0], -10, 10, 0.0)
+        roll = dof("roll", [0, 0, 1], -10, 10, 0.0)
+        rom_conf = {"conf": "M", "src": ["Graf1995"], "note": "atlanto-occipital total 90-105 deg (M), centred on the rest head pose (E); lateral/axial ranges E, atlanto-axial roll not read"}
+        R = 97
+    else:
+        if r == "tail":
+            R = min(rs * J, 120)
+            pitch = dof("pitch", [1, 0, 0], -R / 2, R / 2, 0.0)
+            yaw = dof("yaw", [0, 1, 0], -R / 2, R / 2, 0.0)
+            roll = dof("roll", [0, 0, 1], -tor * J / 2, tor * J / 2, 0.0)
+            rom_conf = {"conf": "E", "src": ["Wada1994"], "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"}
+        else:
+            stance = lo = hi = 0.0
+            for (js, rj, vj) in JOINTS31[i]:
+                stance += js; lo += js - rj * vj; hi += js + rj * (1 - vj)
+            pitch = dof("pitch", [1, 0, 0], lo, hi, stance)
+            yaw = dof("yaw", [0, 1, 0], -lat * J, lat * J, 0.0)
+            tj = tor * {"thorax_1": 4, "thorax_2": 3}.get(i, J)
+            roll = dof("roll", [0, 0, 1], -tj / 2, tj / 2, 0.0)
+            rom_conf = {"conf": "M" if r == "thorax" else "E", "src": ["MacphersonYe1998"] + (["Higurashi2026"] if r == "thorax" else []),
+                        "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"}
+    half_rad = lambda d: math.radians(max(d["hi_deg"] - d["rest_deg"], d["rest_deg"] - d["lo_deg"], 1.0))
+    k_ = passive(i, half_rad(pitch))
+    pitch["stiffness_nm_per_rad"] = round(k_, 3); yaw["stiffness_nm_per_rad"] = round(k_, 3); roll["stiffness_nm_per_rad"] = round(k_ * 0.5, 3)
+    row["dofs"] = [pitch, yaw, roll]
+    row["conf"]["rom"] = rom_conf
+    row["conf"]["stiffness"] = {"conf": "E", "src": [], "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"}
+    row["damping_ratio"] = 0.5
+    segs31.append(row)
+# limbs: (row, mass fraction, com, k, length) per MASSES; lumped into the 16 limb bodies as body.rs does
+LIM = {
+ "scapula": [("scapula", 0.0215, 0.477, 0.408, B["scapula"])],
+ "humerus": [("upper arm", 0.0275, 0.488, 0.293, B["humerus"])],
+ "forearm": [("forearm", 0.013, 0.454, 0.308, B["radius_ulna"]), ("fore paw", 0.006, 0.5, 0.318, B["carpus_metacarpus"] + B["fore_digits"])],
+ "femur": [("thigh", 0.050, 0.443, 0.516, B["femur"])],
+ "tibia": [("leg", 0.024, 0.423, 0.341, B["tibia_fibula"])],
+ "tarsus": [("hind foot", 0.010, 0.5, 0.325, B["tarsus_metatarsus"] + B["hind_digits"])],
+}
+def lumped(name, share=1.0, only=None):
+    rows = LIM[name]
+    offs = 0.0; ps = []
+    for (pn, f, c, k, L) in rows:
+        ps.append((pn, f * share, offs + c * L, k * L, L)); offs += L
+    # forearm segment: paw follows the forearm row; origin at its proximal joint
+    m = sum(p[1] for p in ps); com = sum(p[1] * p[2] for p in ps) / m
+    kt2 = sum(p[1] * (p[3] ** 2 + (p[2] - com) ** 2) for p in ps) / m
+    kl2 = sum(p[1] * (LONG * p[3]) ** 2 for p in ps) / m
+    return m, com, math.sqrt(kt2), math.sqrt(kl2), [{"name": p[0], "mass_fraction": round(p[1], 6), "com_from_segment_proximal_m": round(p[2], 5), "length_m": round(p[4], 5), "gyration_transverse_m": round(p[3], 5)} for p in ps], offs
+LIMBROM = {  # joint_rom key, rest_pose key
+ "shoulder": ("shoulder", "shoulder"), "elbow": ("elbow", "elbow"), "carpus": ("carpus", "carpus"),
+ "hip": ("hip", "hip"), "stifle": ("stifle", "stifle"), "tarsus": ("tarsus", "hock"),
+}
+JOINTS_OF = {"humerus": "shoulder", "forearm": "elbow", "femur": "hip", "tibia": "stifle", "tarsus": "tarsus"}
+rp = rest_pose["joints_deg"]
+def limb_dof(seg):
+    if seg == "scapula":
+        return [dof("pitch", [1, 0, 0], -17.5, 17.5, 0.0, "from_rest", None)], {"conf": "E", "src": ["BoczekFuncke1996", "English1978"], "note": "scapular rotation 25-35 deg total (joint_rom.scapula), centred on rest"}
+    j = JOINTS_OF[seg]; rk, pk = LIMBROM[j]
+    rr = rom[rk]; rest = rp[pk]["value"]
+    d = dof("pitch", [1, 0, 0], rr["flexion_deg"], rr["extension_deg"], rest, "included")
+    return [d], {"conf": "M", "src": ["Jaeger2007", "DayJayne2007"], "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg." + (" Rest E." if rp[pk]["conf"] == "E" else "")}
+PARENT = {"scapula": "thorax_2", "fore_carrier": "scapula_{side}", "humerus": "fore_carrier_{side}", "forearm": "humerus_{side}",
+          "hind_carrier": "pelvis", "femur": "hind_carrier_{side}", "tibia": "femur_{side}", "tarsus": "tibia_{side}"}
+for side in ("l", "r"):
+    for (limb, names) in (("fore", ["scapula", "fore_carrier", "humerus", "forearm"]), ("hind", ["hind_carrier", "femur", "tibia", "tarsus"])):
+        for nm in names:
+            if nm.endswith("carrier"):
+                base = "humerus" if limb == "fore" else "femur"
+                m, com, kt, kl, parts, L = lumped(base, CARRIER)
+                parts = [dict(p, name=p["name"] + " (carrier share)") for p in parts]
+                dofs = [dof("abduction", [0, 0, 1], -20.0, 40.0, 0.0, "from_rest")]
+                rom_c = {"conf": "E", "src": [], "note": "ab/adduction 40 out, 20 in from rest: joint_rom has none (body.rs [E]); the carrier is the abduction link and takes 25% of the upper limb row (body.rs CARRIER_SHARE, E)"}
+                row_len = B["humerus"] if limb == "fore" else B["femur"]
+                share_note = "carrier"
+                mass_conf = {"conf": "E", "src": ["HoyZernicke1985"], "note": "25% of the upper-limb row (E); the rest goes to the humerus/femur body"}
+            else:
+                share = (1 - CARRIER) if nm in ("humerus", "femur") else 1.0
+                m, com, kt, kl, parts, L = lumped(nm, share)
+                dofs, rom_c = limb_dof(nm)
+                mass_conf = MASS_S
+            segs31.append({
+                "id": f"{nm}_{side}", "name": f"{nm}_{side}", "region": limb + "limb", "parent": PARENT[nm].format(side=side),
+                "side": side, "vertebrae": None, "intervertebral_joints": 0,
+                "length_m": round(L if not nm.endswith("carrier") else row_len, 5), "mass_fraction": round(m, 6), "com_from_proximal_m": round(com, 5),
+                "radii_of_gyration_m": [round(kl, 5), round(kt, 5), round(kt, 5)], "parts": parts, "dofs": dofs,
+                "conf": {"mass": mass_conf, "com": {"conf": "M" if nm in ("scapula", "humerus", "forearm", "femur", "tibia") else "E", "src": ["HoyZernicke1985", "Rahmati2024"], "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"},
+                         "inertia": {"conf": "D", "src": ["HoyZernicke1985", "Rahmati2024", "MinettiRuggiero2022"], "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"},
+                         "rom": rom_c,
+                         "stiffness": {"conf": "E", "src": [], "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"}}})
+# the 18-body cat's lumps, for the tests
+LUMPS18 = {
+ "rear": [a[0] for a in AX if a[1] in ("lumbar", "tail")],
+ "front": [a[0] for a in AX if a[1] in ("thorax", "neck", "head")],
+}
+anatomy31 = {
+ "definition": "31 rigid bodies: 15 axial (pelvis root, 3 lumbar, 2 thoracic, 2 neck, head, 6 tail) and 16 limb (per leg 4: scapula, carrier, humerus, forearm+paw for fore; carrier, femur, tibia, tarsus+foot for hind). Mass fractions of the 4 kg reference body, lengths in m along the segment from its proximal joint, radii of gyration in m (long axis first, then the two transverse), ranges in degrees.",
+ "conventions": {"frame": "rest root space, +Y up, -Z forward, left = -X; axes in that frame",
+                 "pitch": "about +X; spine convention 'column': angle from a straight column, + = dorsiflexion (extension), - = ventroflexion",
+                 "yaw": "lateral bend about +Y", "roll": "torsion about the long axis (Z)",
+                 "included": "limb joints in goniometric included angle, 180 = straight", "from_rest": "hinge angle from the rest pose",
+                 "inertia": "I_axis = mass_kg x radius_of_gyration^2 about the segment's centre of mass; principal axes: long (proximal to distal), then two transverse"},
+ "reference_mass_kg": 4.0,
+ "segments": segs31,
+ "lumps_for_18_body_cat": LUMPS18,
+ "tolerances": {"mass_fraction_sum": [0.995, 1.005], "lump_mass_rel": 0.01, "lump_inertia_rel": 0.4, "note": "mass: the same Hoy&Zernicke rows, so the lumps must agree to rounding. Inertia trace: trunk halves and the other limb bodies agree within ~2%; the forearm+paw (+23%) and tarsus+foot (+37%) differ because the 18-body cat measures the paw row as a chord of the bent rest skeleton and this table as the along-bone length (rig lengths, DayJayne2007); 40% covers that [E]"},
+ "not_read": [
+   {"paper": "Hoy & Zernicke 1985", "used": "only through MinettiRuggiero2022 Table 2 and Rahmati2024 Table 3 (as MASSES records); hind-segment moments of inertia not to hand"},
+   {"paper": "Boszczyk et al. 2001", "used": "nothing: lumbar range of motion and axial rotation limits for the lumbar/neck regions are [E] placeholders"},
+   {"paper": "Galis et al. 2014", "used": "nothing: no stiffness data in it"},
+   {"paper": "Wada et al. (spine stiffness)", "used": "nothing: paper not identified; passive stiffness is the [E] weight-moment rule"},
+ ],
+}
 
 ref = {"schema": "catsim cat-reference v1", "generated": "2026-12-16",
        "conventions": {"units": "SI (m, s, deg)", "frame": "catsim: +Y up, -Z forward, left = -X", "joint_angle": "included angle, 180 = straight",
                        "conf": {"M": "measured in cited study", "D": "derived from measured data", "E": "estimate (physics, figures, footage or unverified secondary)"}},
        "sources": SOURCES, "body": body, "vertebrae": vertebrae, "bones": bone_list, "ratios": ratios, "body_shape": body_shape, "rest_pose": rest_pose,
-       "joint_rom": rom, "gaits": gaits, "jump": jump, "landing": landing, "righting": righting, "turning": turning, "tail": tail, "checks": checks}
+       "joint_rom": rom, "gaits": gaits, "jump": jump, "landing": landing, "righting": righting, "turning": turning, "tail": tail, "anatomy31": anatomy31, "checks": checks}
 # validate source ids
 def walk(o):
     if isinstance(o, dict):

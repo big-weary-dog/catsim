@@ -6,7 +6,6 @@ pub mod skeleton;
 
 pub use skeleton::{CatBones, bone_def};
 
-use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 
 use crate::movement::CatBody;
@@ -36,7 +35,6 @@ fn spawn_cat(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     body: Res<CatBody>,
 ) {
     let cat = commands
@@ -48,12 +46,5 @@ fn spawn_cat(
         ))
         .id();
     let bones = skeleton::spawn_skeleton(&mut commands, cat);
-    mesh::spawn_mesh(
-        &mut commands,
-        cat,
-        &bones,
-        &mut meshes,
-        &mut materials,
-        &mut bindposes,
-    );
+    mesh::spawn_mesh(&mut commands, cat, &bones, &mut meshes, &mut materials);
 }

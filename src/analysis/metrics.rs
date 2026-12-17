@@ -76,6 +76,54 @@ pub const NOT_SCORED: &[(&str, &str)] = &[
     ("walk_trot_transition", "needs a speed sweep"),
     ("trot_gallop_transition", "needs a speed sweep"),
     ("halfbound_hind_sep", "no half-bound scene"),
+    (
+        "jump_takeoff_angle_ledge",
+        "no scene measures the take-off angle yet",
+    ),
+    (
+        "jump_apex_matches_takeoff",
+        "no scene measures the apex against take-off velocity yet",
+    ),
+    (
+        "landing_peak_vgrf_fore_30cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_hind_30cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_fore_90cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_hind_90cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_elbow_rom_1m",
+        "no 1 m drop scene measures the elbow range yet",
+    ),
+    (
+        "landing_preactivation_lead",
+        "no model of muscle activation before touchdown",
+    ),
+    (
+        "righting_front_turn_before_rear",
+        "no scene measures per-half rotation yet",
+    ),
+    (
+        "anatomy31_mass_sum",
+        "a table check, tested in physcat::anatomy31",
+    ),
+    (
+        "anatomy31_trunk_mass_share",
+        "a table check, tested in physcat::anatomy31",
+    ),
+    (
+        "anatomy31_thoracic_torsion_deg",
+        "a table check, tested in physcat::anatomy31",
+    ),
 ];
 
 const G: f64 = 9.81;
@@ -466,7 +514,6 @@ fn window_speed(window: &[&Record]) -> Option<f64> {
 /// only this, never a `Record`; the paws' `contact` is the debounced physics contact, never a kinematic
 /// threshold.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code, reason = "physcat-gait-record builds these from Records")]
 pub struct GaitSample {
     pub t: f32,
     /// Commanded touchdown phase of each leg in the stride, LH = 0, cycles.
@@ -487,15 +534,43 @@ pub struct GaitSample {
     pub measured_speed_mps: f64,
 }
 
+impl GaitSample {
+    /// The sample of `r`; `None` unless it carries a commanded rhythm, a body, and a measured contact on
+    /// every paw.
+    pub fn from_record(r: &Record) -> Option<Self> {
+        let g = r.gait.as_ref()?;
+        let body = r.body?;
+        let mut contact = [false; 4];
+        for (c, (name, ..)) in contact.iter_mut().zip(LEGS) {
+            *c = r.paws.get(name)?.in_contact?;
+        }
+        Some(Self {
+            t: r.t,
+            phase: g.touchdown_phase,
+            duty: g.duty,
+            frequency_hz: g.frequency_hz,
+            speed_mps: g.speed_mps,
+            graph: g.graph.clone(),
+            load_wait_s: g.load_wait_s,
+            contact,
+            measured_speed_mps: f64::from(body.velocity.xz().length()),
+        })
+    }
+}
+
+/// `track_gait` over the physcat records of a steady window; empty if any record lacks the commanded
+/// rhythm or the measured contact (a run without a rhythm has nothing to track).
+pub fn track_records(records: &[&Record]) -> Vec<Metric> {
+    let samples: Option<Vec<GaitSample>> =
+        records.iter().map(|r| GaitSample::from_record(r)).collect();
+    samples.map_or_else(Vec::new, |s| track_gait(&s))
+}
+
 /// The tracking checks (`gait_track_f`, `gait_track_duty`, `gait_track_phase`, `speed_track`) over a
 /// steady window of `samples`: each measured from contact and body speed against the commanded values the
 /// samples carry (their mean over the window; phases by circular mean). A paw already in contact at the
 /// first sample has no touchdown. Values are NaN when the window holds no complete stride. The window's
 /// mean measured speed scopes each check like any gait check.
-#[allow(
-    dead_code,
-    reason = "physcat-gait-record builds the samples from Records"
-)]
 pub fn track_gait(samples: &[GaitSample]) -> Vec<Metric> {
     let stances: [Vec<Stance>; 4] = std::array::from_fn(|leg| {
         let mut out: Vec<Stance> = Vec::new();
@@ -1808,7 +1883,7 @@ mod tests {
     use super::*;
     use crate::cat::skeleton::rest_root_space;
     use crate::telemetry::record::{
-        BodyRecord, CameraRecord, HeadRecord, PawRecord, Pose, Recorder, record_step,
+        BodyRecord, CameraRecord, GaitRecord, HeadRecord, PawRecord, Pose, Recorder, record_step,
     };
 
     const HZ: f32 = 120.0;
@@ -1829,6 +1904,7 @@ mod tests {
             trunk: None,
             centre_of_mass: None,
             camera: None,
+            gait: None,
         }
     }
 
@@ -1898,6 +1974,7 @@ mod tests {
                             contact: Vec3::new(x, y, z),
                             height_m: Some(y),
                             velocity: Vec2::ZERO,
+                            in_contact: None,
                         },
                     );
                 }
@@ -2186,8 +2263,6 @@ mod tests {
         world.insert_resource(Time::<()>::default());
         world.init_resource::<crate::input::CatInput>();
         world.init_resource::<Recorder>();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
         world.init_resource::<avian3d::collider_tree::ColliderTrees>();
         let cat = world.spawn((crate::cat::Cat, Transform::default())).id();
         crate::cat::skeleton::spawn_skeleton(&mut world.commands(), cat);
@@ -2263,6 +2338,72 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// The records a rhythm source and the physics would write for `samples`.
+    fn records_of(samples: &[GaitSample]) -> Vec<Record> {
+        samples
+            .iter()
+            .map(|s| {
+                let mut r = record(s.t, "Physcat");
+                r.body = Some(BodyRecord {
+                    velocity: Vec3::new(s.measured_speed_mps as f32, 0.0, 0.0),
+                    ..default()
+                });
+                for ((name, ..), contact) in LEGS.iter().zip(s.contact) {
+                    r.paws.insert(
+                        (*name).into(),
+                        PawRecord {
+                            in_contact: Some(contact),
+                            ..default()
+                        },
+                    );
+                }
+                r.gait = Some(GaitRecord {
+                    touchdown_phase: s.phase,
+                    duty: s.duty,
+                    frequency_hz: s.frequency_hz,
+                    speed_mps: s.speed_mps,
+                    graph: s.graph.clone(),
+                    load_wait_s: s.load_wait_s,
+                });
+                r
+            })
+            .collect()
+    }
+
+    #[test]
+    fn records_score_the_same_as_the_samples_they_carry() {
+        let samples = tracked(1.0, 0.0);
+        let records = records_of(&samples);
+        let refs: Vec<&Record> = records.iter().collect();
+        assert_eq!(track_records(&refs), track_gait(&samples));
+        let mut slow = records_of(&tracked(1.08, 0.0));
+        let refs: Vec<&Record> = slow.iter().collect();
+        assert!(!find(&track_records(&refs), "gait_track_f").pass);
+        // Without a measured paw contact there is nothing to score.
+        slow[0].paws.get_mut("LF").unwrap().in_contact = None;
+        let refs: Vec<&Record> = slow.iter().collect();
+        assert!(track_records(&refs).is_empty());
+    }
+
+    #[test]
+    fn a_short_physcat_run_records_the_physics_contact_of_every_paw() {
+        use crate::physcat::{gains, run, scene};
+        let mut stand = scene("p-stand");
+        stand.seconds = 0.5;
+        let telemetry = run(&stand, gains(), true).telemetry.expect("record");
+        assert!(!telemetry.records.is_empty());
+        let last = telemetry.records.last().unwrap();
+        for (name, ..) in LEGS {
+            assert!(last.paws[name].in_contact.is_some(), "{name}");
+        }
+        // A quiet stand has all four paws down, and no rhythm commands anything.
+        assert!(
+            LEGS.iter()
+                .all(|(n, ..)| last.paws[*n].in_contact == Some(true))
+        );
+        assert!(last.gait.is_none() && GaitSample::from_record(last).is_none());
     }
 
     #[test]
