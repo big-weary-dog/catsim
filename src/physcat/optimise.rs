@@ -263,7 +263,14 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
     let standing = settled.iter().sum::<f32>() / settled.len().max(1) as f32;
 
     let mut v = Terms::default();
-    let fall = run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t);
+    // A scene that asks for travel and a start that never releases: never starting is a failure, scored as a
+    // fall at t = 0 (deviation from coupling §V, which scored it as only short).
+    let never_started = onset.is_some() && run.trace.iter().all(|s| s.released.is_none());
+    let fall = if never_started {
+        1.0
+    } else {
+        run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t)
+    };
     // Distance along the heading over [t₀, T], and its target ∫v*.
     let mut d = 0.0;
     let mut short = 0.0;

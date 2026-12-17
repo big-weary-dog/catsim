@@ -96,6 +96,9 @@ pub const TRUNK_DECAY_MIN: f32 = 2.0;
 pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
+/// How fast the tracked speed may rise toward v*, m/s² [E]: the start scene's own v* ramp, 0 to
+/// `WALK_MPS` in 1 s.
+const V_REF_ACCEL: f32 = 0.6;
 /// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
 /// hinge (hip, and the shoulder alike) about 20 ms, the distal one (ankle, and the elbow alike) 60–80 ms.
 pub const PREACTIVATION_S: [f32; 2] = [0.020, 0.070];
@@ -405,6 +408,8 @@ pub struct Controller {
     /// The speed error's integral, m: frozen while no paw is in contact Stance, and tracking what the
     /// stance can deliver (back-calculation, `Controller::step`).
     pub drive_integral: f32,
+    /// The speed F_x* tracks this step, m/s.
+    pub v_ref: f32,
     /// Last step's F_x* (BW) and the part of it the effort QP delivered (its forces along the heading, BW).
     drive_delivered: f32,
     /// The lateral offset's integral, m·s: frozen the same way.
@@ -591,6 +596,7 @@ impl Controller {
             trunks: VecDeque::new(),
             phases: VecDeque::new(),
             drive_integral: 0.0,
+            v_ref: 0.0,
             drive_delivered: 0.0,
             lateral_integral: 0.0,
             standing_height,
@@ -835,16 +841,24 @@ impl Controller {
         };
         let body_vel = trunk.com_vel - support_vel;
         let speed = body_vel.dot(heading);
-        let error = intent.speed - speed;
+        // The speed F_x* tracks (§3.1): v*, but held at 0 while the start holds F_x* at 0 (its shift, or its wait
+        // for a settled stand), and from there up at most `V_REF_ACCEL`, so F_x* rises from 0 at the release
+        // and carries no step from a v* ramp that ran on during the hold.
+        let shifting = self.start;
+        // A start waiting for the stand to settle (`SETTLE_S`) pushes nothing yet: its fore–aft force is the
+        // shift's, from the shift on.
+        let pending = shifting.is_none() && self.gait.can_start();
+        self.v_ref = if shifting.is_some() || pending {
+            0.0
+        } else {
+            intent.speed.min(self.v_ref + V_REF_ACCEL * dt)
+        };
+        let error = self.v_ref - speed;
         // Anti-windup. Nothing to push with while no paw is on the ground: the integral is frozen. On the
         // ground it tracks what the stance delivered (back-calculation, Åström & Hägglund, *Advanced PID
         // Control*, ISA 2006, §3.5): the gap between last step's F_x* and the QP's delivered force along
         // the heading feeds back at 1/T_t, with the tracking time T_t = T_i = K_v/K_x, their PI rule. A
         // force the paws can't give then winds nothing up to throw the cat when the load goes.
-        let shifting = self.start;
-        // A start waiting for the stand to settle (`SETTLE_S`) pushes nothing yet: its fore–aft force is the
-        // shift's, from the shift on.
-        let pending = shifting.is_none() && self.gait.can_start();
         if self.contact.iter().any(|c| *c) && shifting.is_none() && !pending {
             let tracking = if g.drive_i > 0.0 && g.drive_p > 0.0 {
                 let t_t = g.drive_p / g.drive_i;
@@ -1219,7 +1233,7 @@ impl Controller {
         let t_lip = (h / G).sqrt();
         let v = trunk.com_vel.with_y(0.0);
         let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
-        let wanted = heading * intent.speed;
+        let wanted = heading * self.v_ref;
         let turn = g.heading * wrap(intent.heading - trunk.yaw);
         let target = under
             + v * (t_stance / 2.0)
