@@ -1070,6 +1070,7 @@ impl Controller {
             moment: right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
             weight: m * G,
             girdles_m: x_fore - x_hind,
+            roll_m: (self.roll_inertia / m).sqrt(),
             friction: super::FRICTION,
             right,
             heading,

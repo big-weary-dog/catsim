@@ -177,12 +177,19 @@ impl Push {
         self.asked = (force, moment);
         if down.iter().any(|d| *d) {
             let girdles = (states[cat.link("thorax_2")].0 - states[0].0).length();
+            // Roll's lever: the paws down's RMS half-track about the centre of mass.
+            let across: Vec<f64> = (0..4)
+                .filter(|l| down[*l])
+                .map(|l| (contact(l).x - com.x).powi(2))
+                .collect();
+            let half_track = (across.iter().sum::<f64>() / across.len() as f64).sqrt();
             self.forces = self.qp.solve(&qp::Problem {
                 com: com.as_vec3(),
                 force: force.as_vec3(),
                 moment: Vec3::X * moment as f32,
                 weight: weight as f32,
                 girdles_m: girdles as f32,
+                roll_m: half_track as f32,
                 friction: crate::physcat::FRICTION,
                 right: Vec3::X,
                 heading: Vec3::NEG_Z,

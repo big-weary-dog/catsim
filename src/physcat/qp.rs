@@ -4,11 +4,13 @@
 //! min_F  ‖S(A F − w*)‖²  +  Σᵢ Σ_j∈legᵢ ((Jᵢᵀ Fᵢ)_j / (τmax_j(dir) · cᵢ))²
 //! s.t.   F_z,i ≥ 0,   |F_x,i|, |F_y,i| ≤ μ·F_z,i / √2         (stance paws only)
 //!        −max(0, cap⁻_j + g_j) ≤ (Jᵢᵀ Fᵢ)_j ≤ max(0, cap⁺_j − g_j)   (each hinge, design rev 3.3 §9.1 item 3)
-//! S = diag(1/(m g) ×3, 1/(m g ℓ) ×3) × 10³
+//! S = diag(1/(m g) ×3;  1/(m g ℓ) about the right and up, 1/(m g ℓ_r) about the heading) × 10³
 //! ```
 //!
 //! A F is the wrench the paw forces put on the body about its centre of mass, w* the wrench the postural
-//! loops want. The 10³ makes tracking dominate, so effort only chooses within what tracks; an unreachable
+//! loops want. ℓ is the girdle separation, pitch's and yaw's lever; ℓ_r the paws' half-track, roll's: one
+//! moment scale for all three would weight a roll miss (ℓ/ℓ_r)² too little, and an unreachable wrench would
+//! give up roll first. The 10³ makes tracking dominate, so effort only chooses within what tracks; an unreachable
 //! wrench gets the closest feasible forces, and its miss shows in the residual.
 //!
 //! **Torque rows.** The caps are the muscle's at the hinge's measured angle and rate; g_j is the torque that
@@ -75,9 +77,10 @@ pub struct Problem {
     /// Wanted force and moment about `com`, world, N and N·m.
     pub force: Vec3,
     pub moment: Vec3,
-    /// Body weight m·g, N, and the girdle separation ℓ, m.
+    /// Body weight m·g, N; the girdle separation ℓ, m; and roll's lever ℓ_r, the paws' half-track, m.
     pub weight: f32,
     pub girdles_m: f32,
+    pub roll_m: f32,
     pub friction: f32,
     /// The pyramid's horizontal axes: across and along the heading.
     pub right: Vec3,
@@ -168,24 +171,31 @@ struct Setup {
     support: Vec<f64>,
     /// S·w*.
     target: [DVec3; 2],
-    /// S's force and moment factors.
-    scale: [f64; 2],
+    /// S's force factor and moment matrix (world).
+    scale: (f64, DMat3),
     basis: DMat3,
 }
 
 impl Setup {
     fn new(p: &Problem) -> Self {
         let s_f = TRACKING / f64::from(p.weight);
-        let s_m = TRACKING / (f64::from(p.weight) * f64::from(p.girdles_m));
         let basis = DMat3::from_cols(p.right.as_dvec3(), DVec3::Y, p.heading.as_dvec3());
+        let per = |lever: f32| TRACKING / (f64::from(p.weight) * f64::from(lever));
+        let s_m = basis
+            * DMat3::from_diagonal(DVec3::new(
+                per(p.girdles_m),
+                per(p.girdles_m),
+                per(p.roll_m),
+            ))
+            * basis.transpose();
         let mut setup = Setup {
             legs: Vec::new(),
             map: Vec::new(),
             hinges: Vec::new(),
             rows: Vec::new(),
             support: Vec::new(),
-            target: [p.force.as_dvec3() * s_f, p.moment.as_dvec3() * s_m],
-            scale: [s_f, s_m],
+            target: [p.force.as_dvec3() * s_f, s_m * p.moment.as_dvec3()],
+            scale: (s_f, s_m),
             basis,
         };
         let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
@@ -195,7 +205,7 @@ impl Setup {
             setup.legs.push(leg);
             setup.map.push(std::array::from_fn(|c| {
                 let axis = basis.col(c);
-                [axis * s_f, r.cross(axis) * s_m]
+                [axis * s_f, s_m * r.cross(axis)]
             }));
             setup.hinges.push(
                 paw.hinges
@@ -458,8 +468,8 @@ impl Solver {
             forces,
             residual: (miss[0].length_squared() + miss[1].length_squared()).sqrt() as f32,
             miss: [
-                (miss[0] / setup.scale[0]).as_vec3(),
-                (miss[1] / setup.scale[1]).as_vec3(),
+                (miss[0] / setup.scale.0).as_vec3(),
+                (setup.scale.1.inverse() * miss[1]).as_vec3(),
             ],
             changes,
             capped: !converged,
@@ -505,6 +515,7 @@ mod tests {
             moment,
             weight: 40.0,
             girdles_m: 0.3,
+            roll_m: 0.06,
             friction: 1.0,
             right: Vec3::X,
             heading: Vec3::NEG_Z,
@@ -541,6 +552,30 @@ mod tests {
             again.changes, 0,
             "a warm start at the optimum moves nothing"
         );
+    }
+
+    #[test]
+    fn each_moment_axis_is_scaled_by_its_own_lever() {
+        // The same 1 N·m miss about each axis: pitch's and yaw's scaled over m·g·ℓ, roll's over m·g·ℓ_r.
+        let p = stance(Vec3::ZERO, Vec3::ZERO);
+        let setup = Setup::new(&p);
+        let per = |lever: f32| TRACKING / f64::from(p.weight * lever);
+        for (axis, lever) in [
+            (p.right, p.girdles_m),
+            (Vec3::Y, p.girdles_m),
+            (p.heading, p.roll_m),
+        ] {
+            let scaled = setup.scale.1 * axis.as_dvec3();
+            assert!(
+                (scaled - axis.as_dvec3() * per(lever)).length() < 1e-6 * per(lever),
+                "{axis}: {scaled}"
+            );
+        }
+        // So a roll miss weighs (ℓ/ℓ_r)² a pitch miss of the same moment.
+        let ratio = (setup.scale.1 * p.heading.as_dvec3()).length_squared()
+            / (setup.scale.1 * p.right.as_dvec3()).length_squared();
+        let want = f64::from(p.girdles_m / p.roll_m).powi(2);
+        assert!((ratio / want - 1.0).abs() < 1e-6, "{ratio} vs {want}");
     }
 
     #[test]
