@@ -378,7 +378,9 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
             );
         }
     }
-    v.add("fall", fall.max(short));
+    // Time lost added to the worse of the two (deviation from coupling §V's max alone): a run that falls
+    // early is short by 1 whenever it falls, so without the sum a fall at 4 s scores as one at 9 s.
+    v.add("fall", fall.max(short) + fall);
 
     // Mean heading error of the rear half, over [t₀, T] when travelling.
     let from = onset.map_or(0.0, |t| t + DISTANCE_AFTER_ONSET_S);

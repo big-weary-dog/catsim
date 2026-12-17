@@ -95,6 +95,7 @@ pub const TRUNK_DECAY_MIN: f32 = 2.0;
 pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
+const WALK_SHIFT_FORE_AFT: bool = false;
 /// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
 /// hinge (hip, and the shoulder alike) about 20 ms, the distal one (ankle, and the elbow alike) 60–80 ms.
 pub const PREACTIVATION_S: [f32; 2] = [0.020, 0.070];
@@ -444,6 +445,8 @@ pub struct Controller {
     /// gate.
     pub start: Option<Start>,
     pub released: Option<(Start, f64, f32)>,
+    /// The walk's shift this step: the leg about to lift and how far toward its tripod, 0–1.
+    pub walk_shift: Option<(usize, f32)>,
     /// Seconds since the controller began.
     t: f32,
 }
@@ -612,6 +615,7 @@ impl Controller {
             start: None,
             released: None,
             xcom: Vec2::ZERO,
+            walk_shift: None,
             t: 0.0,
         }
     }
@@ -673,9 +677,9 @@ impl Controller {
         if let Some(start) = self.start
             && start.released
         {
-            let landed = self.gait.events().iter().any(|e| {
-                matches!(e.event, gait::Event::Touchdown { leg, .. } if leg == start.lead)
-            });
+            let landed = self.gait.events().iter().any(
+                |e| matches!(e.event, gait::Event::Touchdown { leg, .. } if leg == start.lead),
+            );
             if landed || self.gait.idle() {
                 self.start = None;
             }
@@ -751,7 +755,12 @@ impl Controller {
             s[i].vel + s[i].ang.cross(contact_of(l) - at)
         };
         let flat = |v: Vec3| [f64::from(v.x), f64::from(v.z)];
+        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
+        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
+        let omega = (G / self.standing_height.max(0.05)).sqrt();
+        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         let sensed_gait = gait::Sensed {
+            xcom: Some([f64::from(xcom.x), f64::from(xcom.y)]),
             v_star: f64::from(intent.speed.max(0.0)),
             com: flat(com),
             com_vel: flat(com_vel),
@@ -762,12 +771,12 @@ impl Controller {
         };
         self.t += dt;
         self.gait.step(f64::from(dt), &sensed_gait);
-        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
-        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
-        let omega = (G / self.standing_height.max(0.05)).sqrt();
-        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         self.xcom = xcom;
-        self.postural_start(&sensed_gait, xcom, std::array::from_fn(|l| contact_of(l).xz()));
+        self.postural_start(
+            &sensed_gait,
+            xcom,
+            std::array::from_fn(|l| contact_of(l).xz()),
+        );
         for logged in self.gait.events() {
             if let gait::Event::Liftoff { leg, .. } = logged.event {
                 self.lift[leg] = paw_centre(body, s, leg).0;
@@ -949,18 +958,51 @@ impl Controller {
         // (each stance paw's, each swing paw's target) while stepping (design §6.1).
         let right = heading.cross(Vec3::Y);
         let wl = TAU * g.lateral_hz;
-        let support = if let Some(start) = shifting {
-            let tripod = (0..4)
-                .filter(|l| *l != start.lead)
-                .map(contact_of)
-                .sum::<Vec3>()
-                / 3.0;
-            push = m
+        // The shift onto the tripod without `lead`: its centroid, and the fore–aft force that holds the
+        // centre of mass over it.
+        let shift = |lead: usize, paws: &[Vec3; 4]| {
+            let tripod = (0..4).filter(|l| *l != lead).map(|l| paws[l]).sum::<Vec3>() / 3.0;
+            let push = m
                 * (wl * wl * (tripod - trunk.com).dot(heading)
                     - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
+            (tripod, push)
+        };
+        // The walk's lift-offs shift as the start's does (deviation from design §6.1): each stance leg's
+        // share w = (1 − cᵢ)/(1 − C_FLOOR) rises over its last `C_RAMP` of stance, and the support and
+        // fore–aft force move that far toward the tripod it leaves.
+        let walk_shift = if self.gait.graph() == gait::Graph::Walk && !self.gait.idle() {
+            (0..4)
+                .filter(|l| matches!(legs[*l], Leg::Stance { .. }))
+                .map(|l| {
+                    let c = self.gait.support(l);
+                    (
+                        l,
+                        ((1.0 - c) / (1.0 - gait::C_FLOOR)).clamp(0.0, 1.0) as f32,
+                    )
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, w)| *w > 0.0)
+        } else {
+            None
+        };
+        self.walk_shift = walk_shift;
+        let support = if let Some(start) = shifting {
+            let paws = std::array::from_fn(contact_of);
+            let (tripod, f) = shift(start.lead, &paws);
+            push = f;
             tripod
         } else if !self.gait.idle() {
-            self.planned.iter().sum::<Vec3>() / 4.0
+            let planned = self.planned.iter().sum::<Vec3>() / 4.0;
+            match walk_shift {
+                Some((lead, w)) => {
+                    let (tripod, f) = shift(lead, &self.planned);
+                    if WALK_SHIFT_FORE_AFT {
+                        push += w * (f - push);
+                    }
+                    planned.lerp(tripod, w)
+                }
+                None => planned,
+            }
         } else if stance.is_empty() {
             trunk.com
         } else {
@@ -1610,7 +1652,11 @@ mod tests {
                     miss * 1e3
                 );
                 if LEGS[leg].1 == Limb::Hind && miss > 1e-3 {
-                    hind.push(format!("{graph:?} {v} {}: {:.1} mm", LEGS[leg].0, miss * 1e3));
+                    hind.push(format!(
+                        "{graph:?} {v} {}: {:.1} mm",
+                        LEGS[leg].0,
+                        miss * 1e3
+                    ));
                 }
             }
         }

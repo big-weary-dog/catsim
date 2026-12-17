@@ -751,7 +751,11 @@ fn g_start(run: &Run) -> Started {
     let lifts: Vec<(f32, usize)> = trace
         .windows(2)
         .filter(|w| w[1].t > 1.0)
-        .flat_map(|w| (0..4).filter(move |l| w[0].contact[*l] && !w[1].contact[*l]).map(move |l| (w[1].t, l)))
+        .flat_map(|w| {
+            (0..4)
+                .filter(move |l| w[0].contact[*l] && !w[1].contact[*l])
+                .map(move |l| (w[1].t, l))
+        })
         .collect();
     let mut order = Vec::new();
     for (_, l) in &lifts {
@@ -764,7 +768,10 @@ fn g_start(run: &Run) -> Started {
         "p-start: fell {:?}, standing COM {:.3} m, start order {:?}, release {:?}",
         run.fell_at,
         standing,
-        order.iter().map(|l| crate::telemetry::joints::LEGS[*l].0).collect::<Vec<_>>(),
+        order
+            .iter()
+            .map(|l| crate::telemetry::joints::LEGS[*l].0)
+            .collect::<Vec<_>>(),
         released.map(|(s, n, t)| (s.lead, s.standing, n, t, t - s.since))
     );
     let Some((start, _, _)) = released else {
@@ -776,9 +783,15 @@ fn g_start(run: &Run) -> Started {
         return Started { failed, report };
     };
     if first != start.lead {
-        failed.push(format!("first lift-off is leg {first} at {t0:.3} s, not the lead {}", start.lead));
+        failed.push(format!(
+            "first lift-off is leg {first} at {t0:.3} s, not the lead {}",
+            start.lead
+        ));
     }
-    let at = trace.iter().find(|t| t.t >= t0).expect("a trace at the lift-off");
+    let at = trace
+        .iter()
+        .find(|t| t.t >= t0)
+        .expect("a trace at the lift-off");
     let n = at.filtered[start.lead];
     if n >= start.standing - RELEASE_BW {
         failed.push(format!(
@@ -807,7 +820,10 @@ fn g_start(run: &Run) -> Started {
         others.iter().map(|l| at.contact[*l]).collect::<Vec<_>>()
     );
     if b < 0.0 || !others.iter().all(|l| at.contact[*l]) {
-        failed.push(format!("XcoM outside the other three (b {:.1} mm)", b * 1e3));
+        failed.push(format!(
+            "XcoM outside the other three (b {:.1} mm)",
+            b * 1e3
+        ));
     }
     // Trunk touchdown, from the release on.
     if let Some(low) = trace
@@ -822,8 +838,15 @@ fn g_start(run: &Run) -> Started {
         ));
     }
     // Girdle pairs in the lead's first strides.
-    let lead_lifts: Vec<f32> = lifts.iter().filter(|(_, l)| *l == start.lead).map(|(t, _)| *t).collect();
-    let until = lead_lifts.get(START_STRIDES).copied().unwrap_or(f32::INFINITY);
+    let lead_lifts: Vec<f32> = lifts
+        .iter()
+        .filter(|(_, l)| *l == start.lead)
+        .map(|(t, _)| *t)
+        .collect();
+    let until = lead_lifts
+        .get(START_STRIDES)
+        .copied()
+        .unwrap_or(f32::INFINITY);
     for (girdle, pair) in [("fore", [0, 1]), ("hind", [2, 3])] {
         if let Some(both) = trace
             .iter()
@@ -880,7 +903,11 @@ fn start_strides() {
     let heading = Vec3::new(-scene.yaw.sin(), 0.0, -scene.yaw.cos());
     let right = heading.cross(Vec3::Y);
     let released = trace.iter().position(|t| t.released.is_some());
-    eprintln!("{name}: fell {:?}, release at {:?} s", run.fell_at, released.map(|i| trace[i].t));
+    eprintln!(
+        "{name}: fell {:?}, release at {:?} s",
+        run.fell_at,
+        released.map(|i| trace[i].t)
+    );
     let Some(from) = released else { return };
     let mut planned_td: [Option<(f32, Vec3)>; 4] = [None; 4];
     let touchdowns: Vec<usize> = (from..trace.len())
@@ -902,8 +929,10 @@ fn start_strides() {
                     // The extrapolated centre of mass inside the other three paws, at the lift and its least
                     // over the swing.
                     let margin = |w: &Trace| {
-                        let tri: Vec<Vec2> =
-                            (0..4).filter(|l| *l != leg).map(|l| w.paws[l].xz()).collect();
+                        let tri: Vec<Vec2> = (0..4)
+                            .filter(|l| *l != leg)
+                            .map(|l| w.paws[l].xz())
+                            .collect();
                         super::control::triangle_margin(&tri, w.xcom)
                     };
                     let least = trace[i..]
@@ -930,13 +959,26 @@ fn start_strides() {
                     let rel = paw.xz() - x;
                     let aim = trace[i.saturating_sub(1)].planned[leg];
                     let miss = paw - aim;
-                    let next = touchdowns.iter().find(|j| **j > i).copied().unwrap_or(trace.len());
+                    let next = touchdowns
+                        .iter()
+                        .find(|j| **j > i)
+                        .copied()
+                        .unwrap_or(trace.len());
                     let window = &trace[i..next.min(trace.len())];
-                    let pitch_miss = window.iter().map(|w| w.qp.miss[1].dot(right)).collect::<Vec<_>>();
+                    let pitch_miss = window
+                        .iter()
+                        .map(|w| w.qp.miss[1].dot(right))
+                        .collect::<Vec<_>>();
                     let mean = pitch_miss.iter().sum::<f32>() / pitch_miss.len().max(1) as f32;
-                    let worst = pitch_miss.iter().fold(0.0f32, |a, b| if b.abs() > a.abs() { *b } else { a });
+                    let worst = pitch_miss
+                        .iter()
+                        .fold(0.0f32, |a, b| if b.abs() > a.abs() { *b } else { a });
                     let n_at = |dt: f32| {
-                        trace.iter().skip(i).find(|w| w.t >= t.t + dt).map_or(f64::NAN, |w| w.filtered[leg])
+                        trace
+                            .iter()
+                            .skip(i)
+                            .find(|w| w.t >= t.t + dt)
+                            .map_or(f64::NAN, |w| w.filtered[leg])
                     };
                     let late = planned_td[leg].map_or(f32::NAN, |(at, _)| t.t - at);
                     eprintln!(
@@ -963,7 +1005,12 @@ fn start_strides() {
                     );
                 }
                 super::gait::Event::Stumble { leg } | super::gait::Event::Search { leg } => {
-                    eprintln!("{:6.3} {:?} {}", t.t, e.event, crate::telemetry::joints::LEGS[leg].0);
+                    eprintln!(
+                        "{:6.3} {:?} {}",
+                        t.t,
+                        e.event,
+                        crate::telemetry::joints::LEGS[leg].0
+                    );
                 }
                 _ => {}
             }
@@ -983,7 +1030,9 @@ fn pitch_deg(t: &Trace, heading: Vec3) -> f32 {
 
 /// The centre of mass's speed along `heading`, m/s, from its velocity in the segments.
 fn speed(t: &Trace, heading: Vec3) -> f32 {
-    super::control::centre_of_mass(&BODY, &t.segments).1.dot(heading)
+    super::control::centre_of_mass(&BODY, &t.segments)
+        .1
+        .dot(heading)
 }
 
 /// `$PHYSCAT_SCENE` (default p-walk) on the gains in `$PHYSCAT_GAINS` (a RON file; default the shipped

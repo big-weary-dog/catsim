@@ -197,6 +197,8 @@ pub struct Sensed {
     pub contact: [bool; 4],
     /// n̂: each paw's load through `filter_load`, BW.
     pub load: [f64; 4],
+    /// The extrapolated centre of mass (Hof 2005), horizontal, world, m; `None` holds no lift-off for it.
+    pub xcom: Option<[f64; 2]>,
 }
 
 /// The controller's view of one leg.
@@ -598,9 +600,11 @@ impl Scheduler {
                     let cap = *st.cap.get_or_insert_with(|| self.cap(leg));
                     let waited = (t - st.lift_at()).max(0.0);
                     let held = self.neighbours_hold(leg, sensed);
+                    let over = self.over_tripod(leg, sensed) || waited >= cap - half;
                     let l = &mut self.legs[leg];
                     l.state = State::Stance(st);
                     if held
+                        && over
                         && (load <= l.plan_filtered + GATE_SHARE * st.mean || waited >= cap - half)
                     {
                         self.liftoff(leg, waited);
@@ -616,7 +620,8 @@ impl Scheduler {
                     let waited = t - from;
                     let held = self.neighbours_hold(leg, sensed);
                     self.legs[leg].state = State::Planted { lift: Some(p) };
-                    if held && (load <= GATE_SHARE * p.standing || waited >= p.cap - half) {
+                    let over = self.over_tripod(leg, sensed) || waited >= p.cap - half;
+                    if held && over && (load <= GATE_SHARE * p.standing || waited >= p.cap - half) {
                         self.liftoff(leg, waited);
                     }
                 }
@@ -632,6 +637,21 @@ impl Scheduler {
     /// a hind, the fore on its side; a fore may lift just before its hind lands. The trot and the gallop plan
     /// a pair's swings to overlap, so the rule is the walk's. The excess-load wait's cap doesn't end this wait:
     /// the neighbour's touchdown does (a Search ends in contact).
+    /// A walk's lift-off waits, up to its gate's cap, for the extrapolated centre of mass to be
+    /// `RELEASE_MARGIN_M` inside the tripod the leg leaves, as the start's release does (§4.2 step 3).
+    fn over_tripod(&self, leg: usize, sensed: &Sensed) -> bool {
+        let Some(x) = sensed.xcom else { return true };
+        if self.graph != Graph::Walk {
+            return true;
+        }
+        let v = |p: [f64; 2]| bevy::math::Vec2::new(p[0] as f32, p[1] as f32);
+        let tripod: Vec<bevy::math::Vec2> = (0..4)
+            .filter(|l| *l != leg)
+            .map(|l| v(sensed.paws[l]))
+            .collect();
+        super::control::triangle_margin(&tripod, v(x)) >= super::control::RELEASE_MARGIN_M
+    }
+
     fn neighbours_hold(&self, leg: usize, sensed: &Sensed) -> bool {
         if self.graph != Graph::Walk {
             return true;
