@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+use crate::physcat::aba::caps::Caps;
+
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
@@ -144,10 +146,12 @@ fn fore_touchdown_z(height: f64, tuning: Tuning) -> f64 {
     panic!("no fore touchdown from {height} m");
 }
 
-/// The engine's settings for the drops: its defaults, paws on the pad.
+/// The engine's settings for the drops: its defaults, paws on the pad, the hinges capped by the Hill units
+/// where they have them (`Caps::Hill`), whatever `PHYSCAT_CAPS` says.
 pub fn settings() -> Settings {
     Settings {
         pad: Some(Pad::cat()),
+        caps: Caps::Hill,
         ..Settings::default()
     }
 }

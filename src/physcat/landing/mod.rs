@@ -1,7 +1,7 @@
 //! physcat's landing controller on the reduced-coordinate engine (`aba`), for the 31-body cat (`anatomy31`).
 //!
-//! Every hinge is driven only through the engine's own drive (`Drive::Law`), always capped by the hinge's
-//! muscle group (`muscle::cap`). A drop has four phases per leg:
+//! Every hinge is driven only through the engine's own drive (`Drive::Law`), always capped by what its
+//! muscles can pull (the engine's cap model, `aba::caps`; the drops use the Hill units). A drop has four phases per leg:
 //!
 //! 1. **Reach.** In flight the legs extend towards the ground (`Tuning::reach`), loosely held.
 //! 2. **Preactivation.** A leg stiffens `preactivation_s` before its paw's predicted touchdown, from its
@@ -59,11 +59,13 @@ pub struct Pose {
 /// touchdown and peak joint angles as graphs only (`landing.not_read`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tuning {
-    /// Pre-landing extension, and where the absorbing legs' weak spring pulls.
+    /// Pre-landing extension (straight legs: the longest stroke), and where the absorbing legs' weak spring
+    /// pulls.
     pub reach: Pose,
     pub crouch: Pose,
     /// The stance hold, per N·m of the hinge group's mean strength (N·m/rad), and its damping time
-    /// (c = k × this, s): the engine bench's own hold (`aba::harness::HOLD_STIFFNESS`).
+    /// (c = k × this, s): the engine bench's stiffness (`aba::harness::HOLD_STIFFNESS`), but over three times
+    /// its damping, which leaves the landed cat rocking fore and aft for over a second [E].
     pub hold: f64,
     pub hold_damping_s: f64,
     /// In flight and preactivated, the stiffness as a share of the hold's.
@@ -85,11 +87,11 @@ impl Default for Tuning {
         Self {
             reach: Pose {
                 scapula: 0.1,
-                shoulder: 0.2,
-                elbow: 0.2,
-                hip: 0.05,
-                knee: 0.15,
-                ankle: -0.1,
+                shoulder: 0.0,
+                elbow: 0.0,
+                hip: 0.0,
+                knee: 0.0,
+                ankle: 0.0,
             },
             crouch: Pose {
                 scapula: -0.1,
@@ -100,7 +102,7 @@ impl Default for Tuning {
                 ankle: 0.7,
             },
             hold: 7.9,
-            hold_damping_s: 0.03,
+            hold_damping_s: 0.1,
             reach_share: 0.5,
             preactive_share: 1.5,
             absorb: 1.0,
