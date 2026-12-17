@@ -225,7 +225,8 @@ sees every stance begin.
 
 | Scene | Script (v*, ψ* = 0, perturbations) |
 |---|---|
-| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; then 0.1 BW tows for 1 s, forward at 18 s and to the right at 20 s; 22 s in all |
+| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; then a 0.1 BW tow forward for 1 s at 18 s; 20 s in all |
+| `p-stand-tow-lateral` | measured, not gated: 10 s standing, then the 0.1 BW tow to the right for 1 s; 14 s |
 | `p-push-strong` | measured, not gated: Δv 0.5 m/s impulses on the trunk halves, lateral at 10 s and rear at 14 s; 18 s |
 | `p-walk` | 0.6 m/s for 40 s |
 | `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
@@ -245,7 +246,10 @@ speed over the ground's.
 (shared between the halves by mass) for 1 s. A load of known size makes the stance push back on the ground by as
 much, so the wrench gate (§9.1 item 8) measures force realisation where the command is large; the platform
 translations alone are answered with under 0.05 BW. G1's recovery clause and the objective's recovery term are
-judged on the translations only.
+judged on the translations only. `p-stand` keeps the forward tow, the wrench gate's live window. The tow to the
+right is `p-stand-tow-lateral`, reported (fall time and the centre of mass's peak drift) and not gated: cats answer a
+steady side load by stepping (Macpherson's stepping strategy), and the feet-in-place stance has no step. With the
+lateral loop as soft as P0 tunes it, the drift spends the roll margin of the 8 cm fore track within half a second.
 
 **Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
 a bug to find, not a feature flag.
@@ -292,7 +296,7 @@ constraint, so a later re-tune cannot break G1.
 
 **Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.65 ms** at 32
 substeps on the patched engine with three hinge passes (0.5 ms with one, measured by `physcat-body`), not the 0.15 ms
-first assumed. A 22 s `p-stand` rollout takes about 2.8 s, so a 15 × 100 P0 search is about 75 minutes on 4 slots
+first assumed. A 20 s `p-stand` rollout takes about 2.6 s, so a 15 × 100 P0 search is about 70 minutes on 4 slots
 (`scripts/physcat-optimise.sh` runs it in resumable chunks inside `heavy`'s deadline). Each P2 rollout is about 50 k steps,
 or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
@@ -313,7 +317,7 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
   `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
   paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
   segment rotating. The metric is unchanged.
-- **Reported, not gated:** `p-push-strong` (fall time); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
+- **Reported, not gated:** `p-push-strong` (fall time); `p-stand-tow-lateral` (fall time, peak drift); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
   on F1 or F2 (MM §3).

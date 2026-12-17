@@ -77,6 +77,30 @@ fn strong_push() {
     eprintln!("p-push-strong: fell {:?}", run.fell_at);
 }
 
+/// `p-stand-tow-lateral` measured, not gated (design §6): when the cat falls under the side tow, and its
+/// centre of mass's peak drift across from where the tow found it.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn lateral_tow() {
+    let scene = scene("p-stand-tow-lateral");
+    let run = {
+        let _slot = Slot::take();
+        run(&scene, gains(), true)
+    };
+    let (at, _) = scene.perturbations[0];
+    let mut after = run.trace.iter().filter(|t| t.t >= at);
+    let start = after.next().expect("a trace at the tow").com.x;
+    let drift = after
+        .take_while(|t| run.fell_at.is_none_or(|f| t.t < f))
+        .map(|t| (t.com.x - start).abs())
+        .fold(0.0, f32::max);
+    eprintln!(
+        "p-stand-tow-lateral: fell {:?}, peak drift {:.1} mm",
+        run.fell_at,
+        drift * 1e3
+    );
+}
+
 fn fixed(run: &Run) -> Vec<&Record> {
     run.telemetry
         .as_ref()

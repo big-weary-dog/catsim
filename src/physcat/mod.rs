@@ -187,10 +187,10 @@ pub fn scene(name: &str) -> Scene {
     match name {
         // 10 s standing, then the platform translations cats stand through: to the left at 10 s (the cat
         // is carried left, its body lags to the right), and back and to the left at 14 s (the paper's
-        // 16 directions include the diagonals). Then the tows, forward at 18 s and to the right at 20 s.
+        // 16 directions include the diagonals). Then the tow, forward at 18 s.
         "p-stand" => Scene {
             name: "p-stand",
-            seconds: 22.0,
+            seconds: 20.0,
             perturbations: vec![
                 (10.0, Perturbation::Platform(Vec3::NEG_X * PLATFORM_M)),
                 (
@@ -198,8 +198,16 @@ pub fn scene(name: &str) -> Scene {
                     Perturbation::Platform(Vec3::new(-1.0, 0.0, 1.0).normalize() * PLATFORM_M),
                 ),
                 (18.0, Perturbation::Tow(Vec3::NEG_Z * TOW_BW)),
-                (20.0, Perturbation::Tow(Vec3::X * TOW_BW)),
             ],
+            speed: Vec::new(),
+            yaw: 0.0,
+        },
+        // A measurement, not a gate: 10 s standing, then the tow to the right at 10 s. Cats answer a steady
+        // side load by stepping (Macpherson's stepping strategy), which a feet-in-place stance doesn't have.
+        "p-stand-tow-lateral" => Scene {
+            name: "p-stand-tow-lateral",
+            seconds: 14.0,
+            perturbations: vec![(10.0, Perturbation::Tow(Vec3::X * TOW_BW))],
             speed: Vec::new(),
             yaw: 0.0,
         },

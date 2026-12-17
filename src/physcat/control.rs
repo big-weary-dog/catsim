@@ -333,14 +333,6 @@ fn yaw_of(rot: Quat) -> f32 {
     (-f.x).atan2(-f.z)
 }
 
-/// Where the girdle of `leg` is: the hip or shoulder (the leg's first hinge below the trunk).
-fn girdle_point(body: &Body, leg: usize) -> usize {
-    match LEGS[leg].1 {
-        Limb::Fore => body.legs[leg][1],
-        Limb::Hind => body.legs[leg][0],
-    }
-}
-
 /// (J Jᵀ)⁻¹ for a leg whose paw velocity per hinge rate is `columns` (J's columns), in f64.
 fn inverse_gram(columns: &[Vec3]) -> DMat3 {
     let m = columns.iter().fold(DMat3::ZERO, |m, c| {
@@ -536,10 +528,7 @@ impl Controller {
             let legs: Vec<usize> = (0..4)
                 .filter(|l| (LEGS[*l].1 == Limb::Hind) == hind)
                 .collect();
-            legs.iter()
-                .map(|l| s[girdle_point(body, *l)].pos)
-                .sum::<Vec3>()
-                / legs.len() as f32
+            legs.iter().map(|l| s[body.girdle(*l)].pos).sum::<Vec3>() / legs.len() as f32
         };
         let (fore_at, hind_at) = (girdle_z(false), girdle_z(true));
         let x_fore = (fore_at - com).dot(heading);
@@ -766,7 +755,7 @@ impl Controller {
     ) -> Vec3 {
         let body = &*BODY;
         let g = self.gains;
-        let girdle = girdle_point(body, leg);
+        let girdle = body.girdle(leg);
         // The paw's standing place under its girdle, turned with the trunk's yaw.
         let rest_offset = self.standing_paws[leg] - body.segments[girdle].origin;
         let yaw = Quat::from_rotation_y(trunk.yaw);
@@ -987,7 +976,7 @@ mod tests {
         let loads = BODY.standing_loads();
         assert!((loads.iter().sum::<f32>() - 1.0).abs() < 1e-4);
         assert!(loads[0] > loads[2], "{loads:?}");
-        // A check, not a target: the reference's 58/42 split.
+        // A check, not a target: the reference's 58/42 split is walking peak force, not standing.
         let fore = loads[0] + loads[1];
         assert!((0.5..0.7).contains(&fore), "{fore}");
     }

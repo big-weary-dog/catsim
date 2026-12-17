@@ -111,7 +111,8 @@ impl Body {
     /// Each hinge's angle in the standing posture, by segment: ab/adduction turns the whole limb at its
     /// girdle (its own geometry unchanged, dossier §1.4) to the reference stance track width
     /// (`paw_track_width_stance_m`, Deliagina 2006); the turn lifts the paw, so the leg's pitch hinges then
-    /// re-extend it until its pad is back on the ground plane, as near its rest place as they can.
+    /// re-extend it until its pad is back on the ground plane under its girdle (`girdle`), as a standing cat's
+    /// legs are.
     pub fn standing_angles(&self) -> Vec<f32> {
         let reference = CatReference::get();
         let mut angles = vec![0.0; self.segments.len()];
@@ -150,7 +151,7 @@ impl Body {
     }
 
     /// Moves `leg`'s pitch hinges (least-norm Gauss–Newton in height and along the body) until its pad is
-    /// on the rest ground plane at its rest place along the body.
+    /// on the rest ground plane under its girdle.
     fn re_extend(&self, leg: usize, angles: &mut [f32]) {
         let segs = &self.legs[leg];
         let paw_seg = *segs.last().expect("a leg");
@@ -170,7 +171,7 @@ impl Body {
             let at =
                 |i: usize, rest: Vec3| pose[i].0 + pose[i].1 * (rest - self.segments[i].origin);
             let now = at(paw_seg, pad);
-            let error = Vec2::new(-now.y, pad.z - now.z);
+            let error = Vec2::new(-now.y, pose[self.girdle(leg)].0.z - now.z);
             if error.length() < RE_EXTEND_M {
                 return;
             }
@@ -212,6 +213,14 @@ impl Body {
         out
     }
 
+    /// The segment at `leg`'s girdle: the shoulder (the humerus's head) or the hip (the femur's head).
+    pub fn girdle(&self, leg: usize) -> usize {
+        match LEGS[leg].1 {
+            Limb::Fore => self.legs[leg][1],
+            Limb::Hind => self.legs[leg][0],
+        }
+    }
+
     /// Each leg's paw centre in the standing posture.
     pub fn standing_paws(&self) -> [Vec3; 4] {
         let pose = self.pose(&self.standing_angles());
@@ -225,8 +234,8 @@ impl Body {
     /// Each leg's share of body weight standing still at rest, from the centre of mass between the hips
     /// and shoulders (each girdle's share split evenly between its legs).
     pub fn standing_loads(&self) -> [f32; 4] {
-        let hip = self.segments[self.legs[2][0]].origin.z;
-        let shoulder = self.segments[self.legs[0][1]].origin.z;
+        let hip = self.segments[self.girdle(2)].origin.z;
+        let shoulder = self.segments[self.girdle(0)].origin.z;
         let fore = (self.com().z - hip) / (shoulder - hip);
         [
             fore / 2.0,
@@ -640,6 +649,23 @@ mod tests {
             assert!(
                 bottom.abs() <= 2e-4,
                 "leg {leg}: paw bottom {bottom} m off the ground"
+            );
+        }
+    }
+
+    #[test]
+    fn standing_paws_are_under_their_girdles() {
+        // So the standing load split is the body's (`standing_loads`), not the legs' slope.
+        let body = &*BODY;
+        let pose = body.pose(&body.standing_angles());
+        for leg in 0..4 {
+            let paw = *body.legs[leg].last().expect("a leg");
+            let pad = pose[paw].0
+                + pose[paw].1 * (body.segments[paw].pad.expect("pad") - body.segments[paw].origin);
+            let girdle = pose[body.girdle(leg)].0;
+            assert!(
+                (pad.z - girdle.z).abs() < 1e-4,
+                "leg {leg}: {pad} under {girdle}"
             );
         }
     }
