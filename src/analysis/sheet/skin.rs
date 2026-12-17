@@ -14,7 +14,7 @@ use plotters::prelude::*;
 use super::draw::{self, Area, FAIL, PAD, ROW_H, Rect, TEXT, WIDTH, err, font, sub};
 use super::proportions::equal_scale;
 use crate::analysis::metrics::Metric;
-use crate::analysis::shape::{FrameIntegrity, PosedSkin, Site};
+use crate::analysis::shape::{BACK_CLEARANCE_M, FrameIntegrity, PosedSkin, Site};
 use crate::cat::mesh::DualQuat;
 use crate::reference::CatReference;
 use crate::telemetry::record::Telemetry;
@@ -145,6 +145,10 @@ fn table(frames: &[FrameIntegrity], b: &Bounds) -> Vec<Metric> {
         .iter()
         .map(|f| f.area_ratio.value)
         .fold(f32::MAX, f32::min);
+    let back = frames
+        .iter()
+        .map(|f| f.dorsal.value)
+        .fold(f32::MIN, f32::max);
     let row = |id: &str, value: f64, band: [f64; 2], unit| {
         Metric::new(id, value, band[0], band[1], unit)
             .from(format!("body_shape.skin_integrity [{}]", "E"))
@@ -159,6 +163,14 @@ fn table(frames: &[FrameIntegrity], b: &Bounds) -> Vec<Metric> {
             "rings",
         ),
         row("skin_ring_area_ratio", f64::from(area), b.area, "ratio"),
+        Metric::new(
+            "skin_back_clearance",
+            f64::from(back),
+            -1.0,
+            f64::from(BACK_CLEARANCE_M),
+            "m",
+        )
+        .from("body_shape.skin_integrity [E]".to_string()),
     ]
 }
 
@@ -247,6 +259,24 @@ fn panels(skin: &PosedSkin, frames: &[FrameIntegrity], b: &Bounds) -> Vec<Panel>
             record: f.record,
             focus: f.area_ratio.site,
             marks: vec![(f.area_ratio.site, COLLAPSED)],
+            faces: false,
+        });
+    }
+    if let Some(f) = frames
+        .iter()
+        .max_by(|a, b| a.dorsal.value.total_cmp(&b.dorsal.value))
+        .filter(|f| f.dorsal.value > BACK_CLEARANCE_M)
+    {
+        out.push(Panel {
+            title: format!(
+                "limb {:.0} mm above the back · {} · {:.2} s",
+                f.dorsal.value * 1000.0,
+                name(f.dorsal.site),
+                f.t
+            ),
+            record: f.record,
+            focus: f.dorsal.site,
+            marks: vec![(f.dorsal.site, COLLAPSED)],
             faces: false,
         });
     }

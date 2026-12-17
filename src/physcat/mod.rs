@@ -13,6 +13,7 @@
 //! `optimise` is `catsim --physcat-optimise <p0|p1>`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
 //! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
 
+pub mod aba;
 pub mod anatomy31;
 pub mod body;
 pub mod clips;

@@ -478,6 +478,18 @@ const TUBES: [&str; 16] = [
     "eye_r",
     "eye_l",
 ];
+/// How far the skin of a girdle's limb may stand above the torso's back, m. E: no cat measurement exists
+/// for a low-poly skin; a thigh or shoulder is muscle that rides the flank, so it never rises past the
+/// back, and above it the cap of a limb shows as an angular wedge on the dorsal line.
+pub const BACK_CLEARANCE_M: f32 = 0.0;
+/// The tubes whose first sections are a girdle's thigh or shoulder, and how many sections: the skin that
+/// must stay inside the torso's silhouette (see `PosedSkin::dorsal_worst`).
+const GIRDLE: [(&str, usize); 4] = [
+    ("hind_leg_l", 3),
+    ("hind_leg_r", 3),
+    ("foreleg_l", 2),
+    ("foreleg_r", 2),
+];
 /// Edges shorter, and faces and rings smaller, than this at rest carry no ratio, m and m²: where two rings
 /// nearly meet (the knuckle's) a bend moves them by more than their gap, a ratio of millimetres that
 /// no frame shows.
@@ -548,6 +560,8 @@ pub struct FrameIntegrity {
     pub area_ratio: Worst,
     /// Crossings that the rest pose does not have.
     pub crossings: Vec<Crossing>,
+    /// The girdle skin furthest dorsal to the torso's back, m.
+    pub dorsal: Worst,
 }
 
 impl FrameIntegrity {
@@ -867,6 +881,71 @@ impl PosedSkin {
         out
     }
 
+    /// The torso's spine in `pose`, a station per ring: the ring's centre, its up axis (belly to back)
+    /// and the height of its back above the centre along that axis.
+    fn spine(&self, pose: &[Vec3]) -> Vec<(Vec3, Vec3, f32)> {
+        self.rings
+            .iter()
+            .filter(|r| r.tube == 0)
+            .map(|r| {
+                let points = self.points(pose, r);
+                let n = points.len();
+                let centre = points.iter().sum::<Vec3>() / n as f32;
+                let (back, belly) = (points[n / 4], points[3 * n / 4]);
+                let up = (back - belly).normalize_or_zero();
+                (centre, up, (back - centre).dot(up))
+            })
+            .collect()
+    }
+
+    /// How far `p` stands above the torso's back, along the spine's own up at the nearest stretch of
+    /// the spine, m: positive is outside the torso's silhouette.
+    fn above_back(spine: &[(Vec3, Vec3, f32)], p: Vec3) -> f32 {
+        let mut best = (f32::MAX, 0.0);
+        for w in spine.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let t = ((p - a.0).dot(b.0 - a.0) / (b.0 - a.0).length_squared()).clamp(0.0, 1.0);
+            let centre = a.0.lerp(b.0, t);
+            let d = p.distance(centre);
+            if d < best.0 {
+                let up = a.1.lerp(b.1, t).normalize_or_zero();
+                best = (d, (p - centre).dot(up) - (a.2 + (b.2 - a.2) * t));
+            }
+        }
+        best.1
+    }
+
+    /// The vertex of a girdle's limb that stands furthest dorsal to the torso's back, with its excess, m.
+    pub fn dorsal_worst(&self, pose: &[Vec3]) -> Worst {
+        let mut worst = Worst {
+            value: f32::MIN,
+            site: Site {
+                tube: 0,
+                section: 0,
+            },
+        };
+        let spine = self.spine(pose);
+        for ring in self.rings.iter().filter(|r| {
+            GIRDLE
+                .iter()
+                .any(|(tube, sections)| TUBES[r.tube] == *tube && r.section < *sections)
+        }) {
+            for &v in &ring.vertices {
+                let e = Self::above_back(&spine, pose[v]);
+                if e > worst.value {
+                    worst = Worst {
+                        value: e,
+                        site: Site {
+                            tube: ring.tube,
+                            section: ring.section,
+                        },
+                    };
+                }
+            }
+        }
+        worst
+    }
+
     /// What `pose` (skinned by `dqs`) does to the skin.
     pub fn measure(
         &self,
@@ -945,6 +1024,7 @@ impl PosedSkin {
                 .into_iter()
                 .filter(|c| !self.rest_crossings.contains(c))
                 .collect(),
+            dorsal: self.dorsal_worst(pose),
         }
     }
 
@@ -1123,6 +1203,55 @@ mod tests {
             band[1],
             fails.join("\n")
         );
+    }
+
+    #[test]
+    fn skin_back_clearance() {
+        let mut fails = Vec::new();
+        for scene in scenes() {
+            let frames = integrity(scene);
+            let bad: Vec<&FrameIntegrity> = frames
+                .iter()
+                .filter(|f| f.dorsal.value > BACK_CLEARANCE_M)
+                .collect();
+            let Some(f) = bad
+                .iter()
+                .max_by(|a, b| a.dorsal.value.total_cmp(&b.dorsal.value))
+            else {
+                continue;
+            };
+            fails.push(format!(
+                "{scene} frame {} (t {:.2} s) tube {} section {}: {:.4} m above the back ({} of {} frames)",
+                f.record,
+                f.t,
+                posed().tube(f.dorsal.site.tube),
+                f.dorsal.site.section,
+                f.dorsal.value,
+                bad.len(),
+                frames.len()
+            ));
+        }
+        assert!(
+            fails.is_empty(),
+            "skin above the back by more than {BACK_CLEARANCE_M} m:\n{}",
+            fails.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_thigh_over_the_back_is_above_it_and_one_beside_it_is_not() {
+        let skin = posed();
+        let mut pose = skin.rest().to_vec();
+        assert!(skin.dorsal_worst(&pose).value < BACK_CLEARANCE_M);
+        let thigh = skin
+            .rings
+            .iter()
+            .find(|r| skin.tube(r.tube) == "hind_leg_l" && r.section == 0);
+        for v in &thigh.expect("a thigh").vertices {
+            pose[*v].y += 0.1;
+        }
+        let worst = skin.dorsal_worst(&pose);
+        assert!(worst.value > 0.04 && skin.tube(worst.site.tube) == "hind_leg_l");
     }
 
     #[test]
