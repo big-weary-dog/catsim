@@ -62,10 +62,13 @@ pub enum Caps {
     /// `HillCaps`.
     #[default]
     Hill,
+    /// `HillCaps`, with the hind ankles driven by their muscle–tendon units instead (`ankles::Ankles`,
+    /// M6.0's first muscled hinges; their caps are then unused).
+    Ankles,
 }
 
-/// The environment variable that picks the cap model for the physcat plant (`muscle` or `hill`; `hill`
-/// when absent).
+/// The environment variable that picks the cap model for the physcat plant (`muscle`, `hill` or `ankles`;
+/// `hill` when absent).
 pub const CAPS_ENV: &str = "PHYSCAT_CAPS";
 
 impl Caps {
@@ -73,7 +76,10 @@ impl Caps {
         match name {
             "muscle" => Ok(Caps::Muscle),
             "hill" => Ok(Caps::Hill),
-            other => Err(format!("`{CAPS_ENV}` takes muscle or hill, not `{other}`")),
+            "ankles" => Ok(Caps::Ankles),
+            other => Err(format!(
+                "`{CAPS_ENV}` takes muscle, hill or ankles, not `{other}`"
+            )),
         }
     }
 
@@ -90,7 +96,7 @@ impl Caps {
     pub fn model(self, tree: &Tree) -> std::sync::Arc<dyn CapModel> {
         match self {
             Caps::Muscle => std::sync::Arc::new(MuscleCaps),
-            Caps::Hill => std::sync::Arc::new(HillCaps::new(tree)),
+            Caps::Hill | Caps::Ankles => std::sync::Arc::new(HillCaps::new(tree)),
         }
     }
 }
@@ -115,13 +121,13 @@ impl CapModel for MuscleCaps {
 
 /// A hinge as the Hill units see it.
 #[derive(Debug, Clone)]
-struct HillHinge {
-    joint: Joint,
+pub(super) struct HillHinge {
+    pub(super) joint: Joint,
     /// Hill's joint angles (rad, included) with this hinge's limb at rest: the angles of the joints it
     /// does not move, for the units that cross two [E: the other joint held at rest].
-    rest: [f64; 5],
+    pub(super) rest: [f64; 5],
     /// Included angle per radian of hinge turn: ±1, negative when + closes the joint.
-    slope: f64,
+    pub(super) slope: f64,
     /// The units crossing this joint, in parts each read from its own table: first those crossing no
     /// other joint of the leg, then each crossing another, alone (its rate here is its own).
     parts: Vec<Vec<usize>>,
@@ -177,7 +183,7 @@ fn joint_of(group: Group) -> Option<Joint> {
 }
 
 /// `BODY` segment `seg`'s hinge as the Hill units see it, if its group has them.
-fn hill_hinge(seg: usize) -> Option<HillHinge> {
+pub(super) fn hill_hinge(seg: usize) -> Option<HillHinge> {
     let segment = &BODY.segments[seg];
     let joint = joint_of(segment.hinge?.group)?;
     let inc = BODY.included(seg)?;
@@ -551,8 +557,8 @@ mod tests {
 
     /// The gastrocnemius and plantaris cross the knee too, so with the knee extending as the ankle does
     /// (the jump's push) they shorten slower and the ankle's extension cap is higher: at the jump's ankle
-    /// take-off (105°, extending at 5.7 rad/s), the knee extending at 5.7 rad/s raises it from 1.39 to
-    /// 2.41 N·m. Units crossing the ankle alone (soleus, the long digital flexors, tibialis anterior) do not see the knee.
+    /// take-off (105°, extending at 5.7 rad/s), the knee extending at 5.7 rad/s raises it from 1.52 to
+    /// 2.70 N·m. Units crossing the ankle alone (soleus, the long digital flexors, tibialis anterior) do not see the knee.
     #[test]
     fn a_two_joint_unit_shortens_at_both_rates() {
         let tree = Tree::cat();
@@ -584,7 +590,7 @@ mod tests {
         plant[knee] = 5.7 / slope("tibia_l");
         let moving = at(&plant);
         assert!(
-            (still - 1.39).abs() < 0.02 && (moving - 2.41).abs() < 0.02,
+            (still - 1.52).abs() < 0.02 && (moving - 2.70).abs() < 0.02,
             "{still} -> {moving} N·m"
         );
         let names = |parts: &[Vec<usize>]| -> Vec<Vec<String>> {
