@@ -202,10 +202,11 @@ enum Kind {
         joint: usize,
         upper: bool,
     },
-    /// A capped drive: its impulse boxed to ± `bound`, with compliance `gamma` on its diagonal.
+    /// A muscle-driven hinge: its impulse boxed to `lo`..`hi`, with compliance `gamma` on its diagonal.
     Motor {
         joint: usize,
-        bound: f64,
+        lo: f64,
+        hi: f64,
         gamma: f64,
     },
 }
@@ -273,6 +274,9 @@ pub struct Aba {
     pub max_pad: f64,
     /// Whether the last substep's torque on each hinge was its law (`true`) or the cap.
     pub capped: Vec<bool>,
+    /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
+    /// or the implicit law at the substep's end rate; 0 on an undriven hinge.
+    pub drive_torque: Vec<f64>,
     /// Over the last substep: the constraint rows and their largest velocity error after the sweeps, m/s
     /// or rad/s (the measure of `iterations`).
     pub rows: usize,
@@ -300,6 +304,17 @@ pub struct Aba {
     acc: Vec<Motion>,
     manifolds: Vec<ContactManifold>,
     found: Vec<Touch>,
+}
+
+/// A muscle-driven hinge's drive as a soft joint row: the target rate, the compliance, and the impulse
+/// box (the muscles' caps each way, times the substep).
+#[derive(Debug, Clone, Copy)]
+struct Motor {
+    joint: usize,
+    rate: f64,
+    gamma: f64,
+    lo: f64,
+    hi: f64,
 }
 
 /// The ABA's down pass result: the root's motion and each hinge's.
@@ -348,6 +363,7 @@ impl Aba {
             max_penetration: 0.0,
             max_pad: 0.0,
             capped: vec![false; n],
+            drive_torque: vec![0.0; n],
             rows: 0,
             residual: 0.0,
             sweeps: 0,
@@ -748,53 +764,37 @@ impl Aba {
         let (mass, _, ang0, lin0) = self.momentum();
         let pushed = self.applied.iter().any(|f| *f != Force::ZERO);
 
-        // 1. Free motion.
-        let mut tau = vec![0.0; n];
-        let mut armature = vec![0.0; n];
-        // Capped drives, solved with the constraints: (hinge, target rate, compliance, impulse bound).
-        let mut motors = Vec::new();
-        for i in 1..n {
-            let (th, w) = (self.q[i], self.qd[i]);
-            match self.drives[i] {
-                Drive::Free => {}
-                Drive::Law {
-                    k,
-                    c,
-                    theta_eq,
-                    group,
-                } => {
-                    let law = k * (theta_eq - th) - c * w;
-                    let cap = group.map_or(f64::INFINITY, |g| {
-                        f64::from(muscle::cap(g, law as f32, th as f32, w as f32))
-                    });
-                    self.capped[i] = law.abs() > cap;
-                    let damping = c + h * k;
-                    if self.capped[i] {
-                        // The usual max-force motor: the implicit law as a soft joint row, its impulse
-                        // boxed to ± cap·h. With τ = λ/h, k·(θ_eq − θ) − (c + h·k)·θ̇⁺ = τ is the row
-                        // θ̇⁺ + γ·λ = k·(θ_eq − θ)/(c + h·k), γ = 1/(h·(c + h·k)) (Catto, *Soft
-                        // Constraints*, GDC 2011). Inside the box it is the uncapped drive; at the box
-                        // it is the cap, taken at the substep's end, so a light hinge cannot bang between
-                        // ± the cap as a constant torque would.
-                        motors.push((
-                            i,
-                            k * (theta_eq - th) / damping,
-                            1.0 / (h * damping),
-                            cap * h,
-                        ));
-                    } else {
-                        tau[i] = k * (theta_eq - th) - damping * w;
-                        armature[i] = h * damping;
-                    }
-                }
+        // Each drive's law acts implicitly, spring and damper at the substep's end. A muscle-driven hinge
+        // whose implicit torque at the end rate, k·(θ_eq − θ) − (c + h·k)·θ̇⁺, passes its muscles' cap that
+        // way (`muscle::cap`, at the substep's starting angle and rate) becomes a boxed motor row, and the
+        // substep is run again from its start, until no other hinge passes its cap: first after the free
+        // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
+        // is not decided on the explicit law at the start: the torque applied is the implicit one, which
+        // can pass a cap the explicit law is under, or pull against a cap of 0.
+        let (root_start, qd_start) = (self.root_vel, self.qd.clone());
+        let mut boxed = vec![false; n];
+        let contacts = loop {
+            // 1. Free motion.
+            let motors = self.free_motion_boxed(h, &qd_start, &mut boxed, root_start);
+            // 2. Constraints.
+            let contacts = self.contacts(h);
+            self.constrain(h, &contacts, &motors);
+            if !self.box_over_cap(h, &qd_start, &mut boxed) {
+                break contacts;
             }
+            (self.root_vel, self.qd) = (root_start, qd_start.clone());
+            self.velocities();
+        };
+        for i in 1..n {
+            match self.drives[i] {
+                _ if boxed[i] => {}
+                Drive::Law { k, c, theta_eq, .. } => {
+                    self.drive_torque[i] = k * (theta_eq - self.q[i]) - (c + h * k) * self.qd[i];
+                }
+                Drive::Free => self.drive_torque[i] = 0.0,
+            }
+            self.capped[i] &= boxed[i];
         }
-        self.free_motion(h, &tau, &armature);
-        // The articulated inertias for the constraints: at the substep's configuration, as `free_motion` left them.
-
-        // 2. Constraints.
-        let contacts = self.contacts(h);
-        self.constrain(h, &contacts, &motors);
         // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
         let flight = contacts.is_empty() && !pushed;
         self.integrate(h);
@@ -803,9 +803,91 @@ impl Aba {
         }
     }
 
-    /// The constraint solve on `contacts`, the limits near their stops and the capped `motors` (hinge,
-    /// target rate, compliance, impulse bound), from the velocities now; applies the impulses.
-    fn constrain(&mut self, h: f64, contacts: &[Contact], motors: &[(usize, f64, f64, f64)]) {
+    /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
+    /// that way, at the substep's starting angle and its starting rate `qd_start`; whether any was.
+    fn box_over_cap(&self, h: f64, qd_start: &[f64], boxed: &mut [bool]) -> bool {
+        let mut crossed = false;
+        for i in 1..self.n() {
+            if let Drive::Law {
+                k,
+                c,
+                theta_eq,
+                group: Some(g),
+            } = self.drives[i]
+                && !boxed[i]
+            {
+                let th = self.q[i];
+                let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
+                let cap = muscle::cap(g, end.signum() as f32, th as f32, qd_start[i] as f32);
+                if end.abs() > f64::from(cap) {
+                    boxed[i] = true;
+                    crossed = true;
+                }
+            }
+        }
+        crossed
+    }
+
+    /// The free motion from the substep's start (`root_start`, `qd_start`), the drives acting implicitly
+    /// but for the `boxed` hinges, rerun with each hinge that passes its cap boxed; the boxed hinges'
+    /// motor rows.
+    fn free_motion_boxed(
+        &mut self,
+        h: f64,
+        qd_start: &[f64],
+        boxed: &mut [bool],
+        root_start: Motion,
+    ) -> Vec<Motor> {
+        let n = self.n();
+        let (mut tau, mut armature, mut motors);
+        loop {
+            (tau, armature, motors) = (vec![0.0; n], vec![0.0; n], Vec::new());
+            for i in 1..n {
+                let Drive::Law {
+                    k,
+                    c,
+                    theta_eq,
+                    group,
+                } = self.drives[i]
+                else {
+                    continue;
+                };
+                let (th, w) = (self.q[i], qd_start[i]);
+                let damping = c + h * k;
+                match group {
+                    // The usual max-force motor: the implicit law as a soft joint row, its impulse boxed by
+                    // the cap each way. With τ = λ/h, k·(θ_eq − θ) − (c + h·k)·θ̇⁺ = τ is the row
+                    // θ̇⁺ + γ·λ = k·(θ_eq − θ)/(c + h·k), γ = 1/(h·(c + h·k)) (Catto, *Soft Constraints*,
+                    // GDC 2011). Inside the box it is the implicit drive, at the box the cap, so a light
+                    // hinge cannot bang between ± the cap as a constant torque would.
+                    Some(g) if boxed[i] => {
+                        let cap = |pull: f32| f64::from(muscle::cap(g, pull, th as f32, w as f32));
+                        motors.push(Motor {
+                            joint: i,
+                            rate: k * (theta_eq - th) / damping,
+                            gamma: 1.0 / (h * damping),
+                            lo: -h * cap(-1.0),
+                            hi: h * cap(1.0),
+                        });
+                    }
+                    _ => {
+                        tau[i] = k * (theta_eq - th) - damping * w;
+                        armature[i] = h * damping;
+                    }
+                }
+            }
+            self.free_motion(h, &tau, &armature);
+            if !self.box_over_cap(h, qd_start, boxed) {
+                return motors;
+            }
+            (self.root_vel, self.qd) = (root_start, qd_start.to_vec());
+            self.velocities();
+        }
+    }
+
+    /// The constraint solve on `contacts`, the limits near their stops and the muscle-driven hinges'
+    /// `motors`, from the velocities now; applies the impulses.
+    fn constrain(&mut self, h: f64, contacts: &[Contact], motors: &[Motor]) {
         let n = self.n();
         let cfg = self.settings;
         let mut rows: Vec<Row> = Vec::new();
@@ -886,13 +968,17 @@ impl Aba {
                 }
             }
         }
-        for &(joint, rate, gamma, bound) in motors {
-            rows.push(Row::Joint { joint, sign: 1.0 });
-            target.push(rate);
+        for motor in motors {
+            rows.push(Row::Joint {
+                joint: motor.joint,
+                sign: 1.0,
+            });
+            target.push(motor.rate);
             kinds.push(Kind::Motor {
-                joint,
-                bound,
-                gamma,
+                joint: motor.joint,
+                lo: motor.lo,
+                hi: motor.hi,
+                gamma: motor.gamma,
             });
         }
         let m = rows.len();
@@ -940,9 +1026,9 @@ impl Aba {
                     }
                     continue;
                 }
-                Kind::Motor { joint, .. } => {
+                Kind::Motor { joint, lo, hi, .. } => {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
-                        lambda[r] = *l;
+                        lambda[r] = l.clamp(*lo, *hi);
                     }
                     continue;
                 }
@@ -1026,11 +1112,11 @@ impl Aba {
                     }
                     Kind::PadNormal { .. } => 0.0,
                     // Inside its box a motor meets its target; at a bound it may fall short.
-                    Kind::Motor { bound, .. } => {
+                    Kind::Motor { lo, hi, .. } => {
                         let short = target[r] - v;
-                        if lambda[r] >= bound {
+                        if lambda[r] >= hi {
                             (-short).max(0.0)
-                        } else if lambda[r] <= -bound {
+                        } else if lambda[r] <= lo {
                             short.max(0.0)
                         } else {
                             short.abs()
@@ -1070,9 +1156,8 @@ impl Aba {
                         }
                         r += 3;
                     }
-                    Kind::Motor { bound, .. } => {
-                        let l =
-                            (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).clamp(-bound, bound);
+                    Kind::Motor { lo, hi, .. } => {
+                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).clamp(lo, hi);
                         set(r, l, lambda, vel);
                         r += 1;
                     }
@@ -1199,8 +1284,10 @@ impl Aba {
             if let Kind::Limit { joint, upper } = *kind {
                 self.warm_limits.push(((joint, upper), *l));
             }
-            if let Kind::Motor { joint, .. } = *kind {
+            if let Kind::Motor { joint, lo, hi, .. } = *kind {
                 self.warm_motors.push((joint, *l));
+                self.capped[joint] = *l >= hi || *l <= lo;
+                self.drive_torque[joint] = *l / h;
             }
         }
         for (k, c) in contacts.iter().enumerate() {
@@ -1579,9 +1666,9 @@ mod tests {
         };
         let mut aba = Aba::new(tree, settings, DVec3::ZERO, DQuat::IDENTITY, &[0.0, 0.0]);
         aba.drives[1] = Drive::Law {
-            k: 50.0,
-            c: 0.5,
-            theta_eq: 0.5,
+            k: 1e4,
+            c: 1.0,
+            theta_eq: -0.5,
             group: Some(Group::Shoulder),
         };
         let mut was_capped = false;
@@ -1597,10 +1684,108 @@ mod tests {
         }
         assert!(was_capped, "the drive never reached its cap");
         assert!(
-            (aba.q[1] - 0.5).abs() < 0.01 && aba.qd[1].abs() < 0.1,
+            (aba.q[1] + 0.5).abs() < 0.01 && aba.qd[1].abs() < 0.1,
             "θ {} θ̇ {}",
             aba.q[1],
             aba.qd[1]
+        );
+    }
+
+    /// A righting-like trace: the 31-body cat from the stance pose, falling 0.4 s at 240 Hz × 2 spun about
+    /// its long axis at 6 rad/s, its hinges set turning at ± `spin`, every hinge driven as hard as `factor` ×
+    /// the stance hold (`harness::stance`) toward a stop, or holding its stance angle if `hold`: a hinge with
+    /// a muscle group capped by it, the others uncapped. Returns the over-cap substeps (each hinge's applied
+    /// torque against its muscles' cap that way, at the substep's starting angle and rate), the capped
+    /// hinge-substeps and the fastest hinge rate.
+    fn righting_replay(factor: f64, hold: bool, spin: f64) -> (Vec<String>, usize, f64) {
+        use super::super::harness::{HOLD_DAMPING_S, stance};
+        use crate::physcat::body::BODY;
+        let settings = Settings {
+            substeps: 1,
+            ..Settings::default()
+        };
+        let mut aba = stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
+        let n = aba.n();
+        let groups: Vec<Option<Group>> = (0..n)
+            .map(|i| {
+                let name = &aba.tree.links[i].name;
+                let segment = BODY.segments.iter().find(|s| &s.name == name);
+                segment.and_then(|s| s.hinge).map(|h| h.group)
+            })
+            .collect();
+        aba.root_vel = Motion {
+            w: aba.root_rot * DVec3::X * 6.0,
+            v: DVec3::ZERO,
+        };
+        for i in 1..n {
+            let Drive::Law { k, .. } = aba.drives[i] else {
+                continue;
+            };
+            let link = &aba.tree.links[i];
+            let k = factor * k;
+            let theta_eq = match (hold, i % 2) {
+                (true, _) => aba.q[i],
+                (false, 0) => link.hi,
+                _ => link.lo,
+            };
+            aba.drives[i] = Drive::Law {
+                k,
+                c: k * HOLD_DAMPING_S,
+                theta_eq,
+                group: groups[i],
+            };
+            aba.qd[i] = if i % 2 == 0 { spin } else { -spin };
+        }
+        let (mut over, mut capped, mut fastest) = (Vec::new(), 0, 0.0f64);
+        for step in 0..192 {
+            let (q, qd) = (aba.q.clone(), aba.qd.clone());
+            aba.step(1.0 / 480.0);
+            fastest = aba.qd.iter().fold(fastest, |a, w| a.max(w.abs()));
+            for i in 1..n {
+                let Some(g) = groups[i] else { continue };
+                let tau = aba.drive_torque[i];
+                let cap = f64::from(muscle::cap(
+                    g,
+                    tau.signum() as f32,
+                    q[i] as f32,
+                    qd[i] as f32,
+                ));
+                capped += usize::from(aba.capped[i]);
+                if tau.abs() > cap * (1.0 + 1e-9) + 1e-12 {
+                    let name = &aba.tree.links[i].name;
+                    over.push(format!("{step} {name}: {tau:.3} N·m on {cap:.3}"));
+                }
+            }
+        }
+        (over, capped, fastest)
+    }
+
+    /// The righting-like replay, hinges pulled to a stop or holding, set turning at ± 8 or ± 20 rad/s, at
+    /// 1, 3 and 10 × the stance hold: no muscle-driven hinge's applied torque passes its cap either way, and
+    /// the cat stays calm. Deciding the cap on the explicit law at the substep's start let the implicit
+    /// torque at its end pass the cap (up to 13 ×), or pull against a cap of 0.
+    #[test]
+    fn no_drive_passes_its_cap() {
+        let (mut over, mut capped) = (Vec::new(), 0);
+        for hold in [false, true] {
+            for spin in [8.0, 20.0] {
+                for factor in [1.0, 3.0, 10.0] {
+                    let (o, c, fastest) = righting_replay(factor, hold, spin);
+                    assert!(
+                        fastest < 100.0,
+                        "×{factor} hold {hold} spin {spin}: {fastest} rad/s"
+                    );
+                    over.extend(o);
+                    capped += c;
+                }
+            }
+        }
+        assert!(capped > 0, "no drive reached its cap");
+        assert!(
+            over.is_empty(),
+            "{} over the cap: {:?}",
+            over.len(),
+            &over[..over.len().min(8)]
         );
     }
 }
