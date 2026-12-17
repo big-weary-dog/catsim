@@ -98,7 +98,9 @@
   "Cui2008": "Cui L, Perreault EJ, Maas H, Sandercock TG (2008) Modeling short-range stiffness of feline lower hindlimb muscles. J Biomech 41:1945-1952. PMC2488157, Table 1A (measured specimens) read through a summarising web fetch (raw PMC HTML blocked)",
   "Millard2013": "Millard M, Uchida T, Seth A, Delp SL (2013) Flexing computational muscle: modeling and simulation of musculotendon dynamics. J Biomech Eng 135:021005 (activation and deactivation time constants 10 and 40 ms, citing Thelen 2003; human defaults)",
   "Vaz2012": "Vaz MA, de la Rocha Freitas C, Leonard T, Herzog W (2012) The force-length relationship of the cat soleus muscle. Muscles Ligaments Tendons J 2:79-84. PMC3666510, read through a summarising web fetch; numbers in figures only",
-  "Burke1967": "Burke RE (1967) Motor unit types of cat triceps surae muscle. J Physiol 193:141-160 [abstract only: every soleus unit slow, gastrocnemius about 3 fast to 1 slow]"
+  "Burke1967": "Burke RE (1967) Motor unit types of cat triceps surae muscle. J Physiol 193:141-160 [abstract only: every soleus unit slow, gastrocnemius about 3 fast to 1 slow]",
+  "Karabulut2020": "Karabulut D, Dogru SC, Lin Y-C, Pandy MG, Herzog W, Arslan YZ (2020) Direct validation of model-predicted muscle forces in the cat hindlimb during locomotion. J Biomech Eng 142(5):051014. Table 2 read from the open PDF: https://simtk.org/docman/view.php/1811/12105/Direct+Validation+of+Model+Predicted+Muscle+Forces+in+the+Cat+Hindlimb+During+Locomotion.pdf",
+  "MacFaddenBrown2010": "MacFadden LN, Brown NAT (2010) A musculoskeletal model of the cat hindlimb. J Biomech Eng 132(8):081003. Not read: its parameters as Karabulut2020 Table 2 tabulates them"
  },
  "body": {
   "mass_kg": {
@@ -6636,10 +6638,10 @@
     "limb": "hind",
     "fibre": "fast",
     "vmax_l0_per_s": 12.8,
-    "l0_m": 0.0186,
-    "pennation_deg": 0,
+    "l0_m": 0.0192,
+    "pennation_deg": 7,
     "tendon_slack_m": 0.0744,
-    "f0_n": 76.19,
+    "f0_n": 124.0,
     "arms": [
      {
       "joint": "hip",
@@ -6676,16 +6678,20 @@
     },
     "conf": {
      "architecture": {
-      "conf": "E",
+      "conf": "M",
       "src": [
-       "Prilutsky2022"
+       "Karabulut2020",
+       "SacksRoy1982"
       ],
-      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from Sacks & Roy 1982 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept"
      },
      "f0": {
-      "conf": "E",
-      "src": [],
-      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "SacksRoy1982"
+      ],
+      "note": "peak isometric force, Table 2"
      },
      "fibre": {
       "conf": "E",
@@ -6697,30 +6703,30 @@
      }
     },
     "src": [
-     "Prilutsky2022",
+     "Karabulut2020",
      "BurkholderNichols2004"
     ]
    },
    {
-    "id": "VA",
-    "name": "vasti (lateralis, medialis, intermedius)",
+    "id": "VL",
+    "name": "vastus lateralis",
     "limb": "hind",
     "fibre": "fast",
     "vmax_l0_per_s": 12.8,
-    "l0_m": 0.025537,
-    "pennation_deg": 0,
+    "l0_m": 0.0273,
+    "pennation_deg": 17,
     "tendon_slack_m": 0.069043,
-    "f0_n": 247.42,
+    "f0_n": 150.0,
     "arms": [
      {
       "joint": "knee",
       "shape": "constant",
-      "r_m": 0.0097,
-      "conf": "D",
+      "r_m": 0.0095,
+      "conf": "M",
       "src": [
        "BurkholderNichols2004"
       ],
-      "note": "mean of VL, VM, VI at stance; [E] constant over angle. read through a summarising web fetch; spot-check against the paper when it can be opened"
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page; [E] constant over angle"
      }
     ],
     "mtu_ref": {
@@ -6739,16 +6745,20 @@
     },
     "conf": {
      "architecture": {
-      "conf": "E",
+      "conf": "M",
       "src": [
-       "Prilutsky2022"
+       "Karabulut2020",
+       "SacksRoy1982"
       ],
-      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from Sacks & Roy 1982 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept; the vasti row's, split"
      },
      "f0": {
-      "conf": "E",
-      "src": [],
-      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "SacksRoy1982"
+      ],
+      "note": "peak isometric force, Table 2"
      },
      "fibre": {
       "conf": "E",
@@ -6760,7 +6770,141 @@
      }
     },
     "src": [
-     "Prilutsky2022",
+     "Karabulut2020",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "VM",
+    "name": "vastus medialis",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0269,
+    "pennation_deg": 17,
+    "tendon_slack_m": 0.069043,
+    "f0_n": 62.0,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": 0.0098,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page; [E] constant over angle"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept; the vasti row's, split"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "VI",
+    "name": "vastus intermedius",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0226,
+    "pennation_deg": 7,
+    "tendon_slack_m": 0.069043,
+    "f0_n": 42.0,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": 0.0098,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page; [E] constant over angle"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept; the vasti row's, split"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Karabulut2020",
      "BurkholderNichols2004"
     ]
    },
@@ -6770,10 +6914,10 @@
     "limb": "hind",
     "fibre": "fast",
     "vmax_l0_per_s": 12.8,
-    "l0_m": 0.037732,
-    "pennation_deg": 0,
+    "l0_m": 0.0369,
+    "pennation_deg": 14,
     "tendon_slack_m": 0.067078,
-    "f0_n": 252.16,
+    "f0_n": 87.0,
     "arms": [
      {
       "joint": "hip",
@@ -6800,16 +6944,20 @@
     },
     "conf": {
      "architecture": {
-      "conf": "E",
+      "conf": "M",
       "src": [
-       "Prilutsky2022"
+       "Karabulut2020",
+       "MacFaddenBrown2010"
       ],
-      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept. Biceps femoris anterior alone: the earlier 252 N stood in for every hip extensor"
      },
      "f0": {
-      "conf": "E",
-      "src": [],
-      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
      },
      "fibre": {
       "conf": "E",
@@ -6821,7 +6969,7 @@
      }
     },
     "src": [
-     "Prilutsky2022",
+     "Karabulut2020",
      "BurkholderNichols2004"
     ]
    },
@@ -6831,10 +6979,10 @@
     "limb": "hind",
     "fibre": "fast",
     "vmax_l0_per_s": 12.8,
-    "l0_m": 0.058229,
-    "pennation_deg": 0,
+    "l0_m": 0.055409,
+    "pennation_deg": 4.4,
     "tendon_slack_m": 0.045751,
-    "f0_n": 41.18,
+    "f0_n": 70.0,
     "arms": [
      {
       "joint": "hip",
@@ -6872,16 +7020,20 @@
     },
     "conf": {
      "architecture": {
-      "conf": "E",
+      "conf": "M",
       "src": [
-       "Prilutsky2022"
+       "Karabulut2020",
+       "MacFaddenBrown2010"
       ],
-      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: the earlier row's value (Prilutsky2022 MTU length less L0), kept. Semitendinosus (48 N, 60.5 mm, 0 deg) and biceps femoris posterior (22 N, 44.3 mm, 14 deg) summed; fibre length and pennation F0-weighted"
      },
      "f0": {
-      "conf": "E",
-      "src": [],
-      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
      },
      "fibre": {
       "conf": "E",
@@ -6893,7 +7045,213 @@
      }
     },
     "src": [
-     "Prilutsky2022",
+     "Karabulut2020",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "AM",
+    "name": "adductor magnus",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0626,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.031,
+    "f0_n": 103.0,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": 0.015,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010"
+    ]
+   },
+   {
+    "id": "SMA",
+    "name": "semimembranosus anterior",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.084,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.025,
+    "f0_n": 39.0,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": 0.015,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010"
+    ]
+   },
+   {
+    "id": "SMP",
+    "name": "semimembranosus posterior",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.062,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.06,
+    "f0_n": 79.0,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": 0.015,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     },
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": -0.0067,
+      "conf": "E",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page: its single semimembranosus row, given to the posterior head [E]: Karabulut's anterior head has the shorter tendon (25 against 60 mm), read here as hip-only; constant over angle"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010",
      "BurkholderNichols2004"
     ]
    },
@@ -6973,6 +7331,86 @@
     },
     "src": [
      "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "LG",
+    "name": "lateral gastrocnemius",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0245,
+    "pennation_deg": 17,
+    "tendon_slack_m": 0.1017,
+    "f0_n": 105.0,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": -0.0088,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page; [E] constant over angle"
+     },
+     {
+      "joint": "ankle",
+      "shape": "lever",
+      "r_m": 0.015,
+      "at_deg": 110.0,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page; [E] shape as the medial gastrocnemius's: r = r_stance * sin(angle) / sin(stance angle)"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at Spector's medial gastrocnemius Vmax [E], as its medial head"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010",
      "BurkholderNichols2004"
     ]
    },
@@ -7107,7 +7545,7 @@
       "src": [
        "Cui2008"
       ],
-      "note": "Po"
+      "note": "Po; Karabulut2020 Table 2 (via MacFadden & Brown 2010) gives 21 N, unchecked against this"
      },
      "fibre": {
       "conf": "D",
@@ -7121,6 +7559,75 @@
     },
     "src": [
      "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "FHL",
+    "name": "flexor hallucis longus",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0156,
+    "pennation_deg": 7,
+    "tendon_slack_m": 0.175,
+    "f0_n": 110.0,
+    "arms": [
+     {
+      "joint": "ankle",
+      "shape": "constant",
+      "r_m": 0.0023,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page (their literature column: 0.57 cm); [E] constant over angle; the digits it also crosses are not modelled"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at the medial gastrocnemius Vmax [E]"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010",
      "BurkholderNichols2004"
     ]
    },
@@ -7665,7 +8172,7 @@
   "not_read": [
    {
     "paper": "Sacks & Roy 1982",
-    "used": "nothing directly: pennation of SOL, MG, PLA, TA via Cui2008; thigh architecture is the [E] Prilutsky2022 hand-tuned model"
+    "used": "rectus femoris and vastus lateralis F0, fibre length and pennation, as Karabulut2020 Table 2 tabulates them; pennation of SOL, MG, PLA, TA via Cui2008"
    },
    {
     "paper": "Spector et al. 1980",
@@ -7688,8 +8195,8 @@
     "used": "moment arm against angle not digitised; stance values only (Table 6)"
    },
    {
-    "paper": "Lateral gastrocnemius",
-    "used": "no architecture read (absent from Cui2008): not modelled, so ankle extensor torque misses LG"
+    "paper": "MacFadden & Brown 2010",
+    "used": "every hind row from Karabulut2020 Table 2 but RF and VL, as that table tabulates them"
    }
   ]
  },

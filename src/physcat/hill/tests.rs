@@ -221,7 +221,7 @@ fn ankle_extensor_torque_angle() {
 #[test]
 fn equilibrium_matches_integrated_steady_state() {
     let m = model();
-    for id in ["SOL", "MG", "VA", "SHP", "ELF"] {
+    for id in ["SOL", "MG", "VL", "SHP", "ELF"] {
         let mu = muscle(id).1;
         let l = mu.length(&stance());
         for a in [0.2, 1.0] {
