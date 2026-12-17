@@ -149,6 +149,8 @@ pub const START_S: f32 = 3.0;
 /// period, the time a cat at rest takes to start walking on the cue. G-start fails a later release, and P1
 /// scores one as a fall at the ask.
 pub const START_DEADLINE_S: f32 = 1.0;
+/// The crawl scene's v*, m/s: the walk table's slowest row.
+pub const CRAWL_MPS: f32 = 0.2;
 
 /// The ground's long axis, +X, as a yaw (0 faces −Z, as the game's): a scene that travels heads this way,
 /// its ψ* = 0 (design §6), and the cat starts facing it.
@@ -243,6 +245,15 @@ pub fn scene(name: &str) -> Scene {
             seconds: 15.0,
             perturbations: Vec::new(),
             speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 1.0, WALK_MPS)],
+            yaw: COURSE_YAW,
+        },
+        // The crawl (walk-start review step 1's check): 3 s standing, then v* = 0.2 m/s, the walk table's
+        // slowest row, to 40 s: about 20 strides at its 1.4 s period after the start. A measurement scene.
+        "p-crawl" => Scene {
+            name: "p-crawl",
+            seconds: 40.0,
+            perturbations: Vec::new(),
+            speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 0.5, CRAWL_MPS)],
             yaw: COURSE_YAW,
         },
         // A steady walk: 0.6 m/s along the course for 40 s, from the drop.

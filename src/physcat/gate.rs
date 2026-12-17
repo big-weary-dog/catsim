@@ -922,6 +922,11 @@ fn start_strides() {
     );
     let Some(from) = released else { return };
     let mut planned_td: [Option<(f32, Vec3)>; 4] = [None; 4];
+    // Per lift-off: the XcoM's margin inside the remaining tripod at the lift, its least over the swing, and
+    // the lift's wait.
+    let mut lifts: Vec<(f32, f32, f64)> = Vec::new();
+    // The stability holds: each wait and the margin it lifted with.
+    let mut holds: Vec<(f64, f64)> = Vec::new();
     let touchdowns: Vec<usize> = (from..trace.len())
         .filter(|i| {
             trace[*i]
@@ -970,6 +975,7 @@ fn start_strides() {
                         (hi - x).min(x - lo)
                     };
                     let least = swing().map(margin).fold(f32::INFINITY, f32::min);
+                    lifts.push((margin(t), least, wait_s));
                     let least_hof = swing().map(hof).fold(f32::INFINITY, f32::min);
                     let least_sag = swing().map(sagittal).fold(f32::INFINITY, f32::min);
                     eprintln!(
@@ -1040,6 +1046,20 @@ fn start_strides() {
                         t.drive,
                     );
                 }
+                super::gait::Event::Held {
+                    leg,
+                    wait_s,
+                    margin_m,
+                } => {
+                    holds.push((wait_s, margin_m));
+                    eprintln!(
+                        "{:6.3} held {} {:.3} s, lifting with {:+.3} m",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        wait_s,
+                        margin_m
+                    );
+                }
                 super::gait::Event::Stumble { leg } | super::gait::Event::Search { leg } => {
                     eprintln!(
                         "{:6.3} {:?} {}",
@@ -1055,6 +1075,28 @@ fn start_strides() {
             break;
         }
     }
+    // The walk-start review's checks: XcoM ≥ 10 mm inside the remaining tripod at every lift and ≥ 0 through
+    // every swing; lifts held longer than 50 ms.
+    let n = lifts.len();
+    let count = |f: &dyn Fn(&(f32, f32, f64)) -> bool| lifts.iter().filter(|l| f(l)).count();
+    eprintln!(
+        "summary: {n} lifts ({:.1} strides), {} with the tripod margin ≥ 10 mm at the lift, {} with ≥ 0 through the swing, {} held > 50 ms; fell {:?}",
+        n as f32 / 4.0,
+        count(&|l| l.0 >= 0.010),
+        count(&|l| l.1 >= 0.0),
+        count(&|l| l.2 > 0.050),
+        run.fell_at,
+    );
+    eprintln!(
+        "holds: {} ({} > 50 ms, {} at the cap), {:.1}% of lifts held > 50 ms by the stability hold",
+        holds.len(),
+        holds.iter().filter(|h| h.0 > 0.050).count(),
+        holds
+            .iter()
+            .filter(|h| h.1 < super::gait::LIFT_MARGIN_M)
+            .count(),
+        100.0 * holds.iter().filter(|h| h.0 > 0.050).count() as f64 / n.max(1) as f64,
+    );
 }
 
 /// The trunk's pitch from the rear half's dorsal axis, deg (+ nose up).

@@ -48,6 +48,13 @@ fn neighbours(leg: usize) -> [usize; 2] {
 }
 /// cᵢ falls linearly to `C_FLOOR` over the last `C_RAMP` of planned stance [E] (§6.1).
 pub const C_RAMP: f64 = 0.15;
+/// The walk's stability hold (deviation from §3.2, after the walk-start review): a walking leg lifts only with
+/// the extrapolated centre of mass this far inside the tripod it leaves, m [E] (the review's margin).
+pub const LIFT_MARGIN_M: f64 = 0.010;
+/// The stability hold's cap, s [E]: about one four-paw window of the slowest walk row (0.131 s), so the
+/// walk can't freeze on it. At the 0.2 m/s row (duty .76–.82) the walk isn't statically stable, and the hold
+/// buys the sway its time.
+pub const LIFT_HOLD_MAX_S: f64 = 0.13;
 pub const C_FLOOR: f64 = 0.05;
 /// The paw-load filter's time constant, s (§3.2): the controller's n̂ and the gate's expected reading both
 /// go through `filter_load`, so an on-time stance reads its plan.
@@ -197,6 +204,9 @@ pub struct Sensed {
     pub contact: [bool; 4],
     /// n̂: each paw's load through `filter_load`, BW.
     pub load: [f64; 4],
+    /// Per leg, the extrapolated centre of mass's margin inside the triangle the other three paws leave if
+    /// it lifts, m (positive inside).
+    pub tripod_margin: [f64; 4],
 }
 
 /// The controller's view of one leg.
@@ -232,6 +242,13 @@ pub enum Event {
         leg: usize,
         phase: f64,
         target: f64,
+    },
+    /// The stability hold ended: the leg waited `wait_s` past its load gate for the tripod margin, lifting
+    /// with `margin_m` (under `LIFT_MARGIN_M` when the cap ran out).
+    Held {
+        leg: usize,
+        wait_s: f64,
+        margin_m: f64,
     },
     /// Contact began before `STRIKE` of the swing: the leg stays in swing.
     Stumble {
@@ -288,6 +305,8 @@ struct PlantedLift {
     standing: f64,
     cap: f64,
     wait_from: Option<f64>,
+    /// When the stability hold began.
+    hold_from: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -298,6 +317,8 @@ struct Stance {
     mean: f64,
     /// Set at the planned lift-off: the gate's cap.
     cap: Option<f64>,
+    /// When the stability hold began.
+    hold_from: Option<f64>,
 }
 
 impl Stance {
@@ -460,15 +481,24 @@ impl Scheduler {
             let window = C_RAMP * t_st;
             C_FLOOR + (1.0 - C_FLOOR) * (left / window).clamp(0.0, 1.0)
         };
+        match (self.legs[leg].state, self.lift_in(leg)) {
+            (State::Planted { lift: Some(p) }, Some(left)) => ramp(left, p.t_st),
+            (State::Stance(st), Some(left)) => ramp(left, st.t_st),
+            (State::Planted { .. }, _) => 1.0,
+            _ => C_FLOOR,
+        }
+    }
+
+    /// Seconds to a leg's planned lift-off, from its stance plan (negative while the lift waits); `None`
+    /// for a leg in the air or planted with no lift planned.
+    pub fn lift_in(&self, leg: usize) -> Option<f64> {
         match self.legs[leg].state {
-            State::Planted { lift: None } => 1.0,
             State::Planted { lift: Some(p) } => {
                 let f = 1.0 / self.timing().period_s;
-                let at = (self.t + (p.phi - self.phi) / f).max(p.earliest);
-                ramp(at - self.t, p.t_st)
+                Some((self.t + (p.phi - self.phi) / f).max(p.earliest) - self.t)
             }
-            State::Stance(st) => ramp(st.lift_at() - self.t, st.t_st),
-            State::Swing { .. } | State::Search => C_FLOOR,
+            State::Stance(st) => Some(st.lift_at() - self.t),
+            _ => None,
         }
     }
 
@@ -598,11 +628,12 @@ impl Scheduler {
                     let cap = *st.cap.get_or_insert_with(|| self.cap(leg));
                     let waited = (t - st.lift_at()).max(0.0);
                     let held = self.neighbours_hold(leg, sensed);
-                    let l = &mut self.legs[leg];
-                    l.state = State::Stance(st);
-                    if held
-                        && (load <= l.plan_filtered + GATE_SHARE * st.mean || waited >= cap - half)
-                    {
+                    let filtered = self.legs[leg].plan_filtered;
+                    let loaded = load > filtered + GATE_SHARE * st.mean && waited < cap - half;
+                    let ready = held && !loaded;
+                    let go = ready && self.stable(leg, &mut st.hold_from, sensed, half);
+                    self.legs[leg].state = State::Stance(st);
+                    if go {
                         self.liftoff(leg, waited);
                     }
                 }
@@ -614,15 +645,39 @@ impl Scheduler {
                 {
                     let from = *p.wait_from.get_or_insert(t);
                     let waited = t - from;
-                    let held = self.neighbours_hold(leg, sensed);
+                    let ready = self.neighbours_hold(leg, sensed)
+                        && (load <= GATE_SHARE * p.standing || waited >= p.cap - half);
+                    let go = ready && self.stable(leg, &mut p.hold_from, sensed, half);
                     self.legs[leg].state = State::Planted { lift: Some(p) };
-                    if held && (load <= GATE_SHARE * p.standing || waited >= p.cap - half) {
+                    if go {
                         self.liftoff(leg, waited);
                     }
                 }
             }
             State::Planted { lift: None } => {}
         }
+    }
+
+    /// The walk's stability hold: once the load gate and the neighbours would let `leg` lift, it waits for
+    /// the extrapolated centre of mass `LIFT_MARGIN_M` inside the tripod it leaves, at most
+    /// `LIFT_HOLD_MAX_S`. Logs the hold when it ends. The trot and the gallop aren't statically stable by
+    /// design, so the hold is the walk's.
+    fn stable(&mut self, leg: usize, from: &mut Option<f64>, sensed: &Sensed, half: f64) -> bool {
+        let margin = sensed.tripod_margin[leg];
+        if self.graph != Graph::Walk {
+            return true;
+        }
+        let since = *from.get_or_insert(self.t);
+        let wait_s = self.t - since;
+        let go = margin >= LIFT_MARGIN_M || wait_s >= LIFT_HOLD_MAX_S - half;
+        if go && wait_s > 0.0 {
+            self.log(Event::Held {
+                leg,
+                wait_s,
+                margin_m: margin,
+            });
+        }
+        go
     }
 
     /// The load gate's second half (§3.2): walking, `leg` lifts only while each neighbour the graph has in
@@ -667,6 +722,7 @@ impl Scheduler {
             t_st,
             mean: share * timing.period_s / (2.0 * t_st),
             cap: None,
+            hold_from: None,
         });
         l.last_td = Some(phase);
         l.stepped = true;
@@ -735,6 +791,7 @@ impl Scheduler {
                 standing: sensed.load[leg],
                 cap: self.cap(leg),
                 wait_from: None,
+                hold_from: None,
             };
             let l = &mut self.legs[leg];
             l.state = State::Planted { lift: Some(lift) };
@@ -949,6 +1006,8 @@ mod tests {
                     paws: PAWS,
                     contact: [true; 4],
                     load: std::array::from_fn(standing),
+                    // Centred: the stability hold never holds the scheduler's own tests.
+                    tripod_margin: [1.0; 4],
                     ..Sensed::default()
                 },
                 loads,
@@ -1366,6 +1425,48 @@ mod tests {
     /// stance-mean planned load" predates the filtered n̂_plan; under it the threshold n̂_plan + 0.5·L̄ at
     /// the planned lift-off is 0.64 / 0.90 / 1.05 / 1.03 L̄ at 0.6 / 2.0 / 2.5 / 3.0 m/s, so a gallop leg
     /// at L̄ lifts on time. Plan + L̄ sits 0.5·L̄ above the threshold at every speed, by construction.
+    #[test]
+    fn the_walk_holds_an_unstable_lift_to_its_cap() {
+        // One walking leg whose lift would leave the extrapolated centre of mass outside its tripod waits the
+        // hold's cap at each lift, logging it; the others aren't held. The trot isn't held at all.
+        for (v, graph) in [(0.6, Graph::Walk), (2.0, Graph::Trot)] {
+            let settle = 6.0;
+            let mut sim = Sim::run_at(v, Loads::Plan, settle);
+            assert_eq!(sim.s.graph(), graph);
+            sim.sensed.tripod_margin = if graph == Graph::Walk {
+                [1.0, -1.0, 1.0, 1.0]
+            } else {
+                [-1.0; 4]
+            };
+            let period = sim.s.timing().period_s;
+            for _ in 0..(10.0 * period / DT) as usize {
+                sim.step(v, v);
+            }
+            let held: Vec<(usize, f64, f64)> = sim
+                .log
+                .iter()
+                .filter(|e| e.t > settle)
+                .filter_map(|e| match e.event {
+                    Event::Held {
+                        leg,
+                        wait_s,
+                        margin_m,
+                    } => Some((leg, wait_s, margin_m)),
+                    _ => None,
+                })
+                .collect();
+            if graph != Graph::Walk {
+                assert!(held.is_empty(), "{v} m/s: {held:?}");
+                continue;
+            }
+            assert!(held.len() >= 8, "{held:?}");
+            for (leg, wait_s, margin_m) in held {
+                assert_eq!((leg, margin_m), (1, -1.0));
+                assert!((wait_s - LIFT_HOLD_MAX_S).abs() <= DT, "waited {wait_s}");
+            }
+        }
+    }
+
     #[test]
     fn load_gate_waits_the_cap_and_only_on_excess_load() {
         let speeds = [

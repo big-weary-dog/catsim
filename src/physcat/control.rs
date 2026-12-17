@@ -96,6 +96,9 @@ pub const TRUNK_DECAY_MIN: f32 = 2.0;
 pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
+/// The least time the sway is given to reach its target, s [E]: a lift close at hand doesn't ask for an
+/// unbounded acceleration.
+const SWAY_MIN_S: f32 = 0.1;
 /// How fast the tracked speed may rise toward v*, m/s² [E]: the start scene's own v* ramp, 0 to
 /// `WALK_MPS` in 1 s.
 const V_REF_ACCEL: f32 = 0.6;
@@ -416,6 +419,8 @@ pub struct Controller {
     drive_delivered: f32,
     /// The lateral offset's integral, m·s: frozen the same way.
     pub lateral_integral: f32,
+    /// The sway reference across the heading: position, velocity, acceleration (m, m/s, m/s²).
+    pub sway: [f32; 3],
     /// Last step's lateral force asked of the QP and what it delivered, N (the integral's anti-windup).
     lateral: f32,
     lateral_delivered: f32,
@@ -604,6 +609,7 @@ impl Controller {
             v_ref: 0.0,
             drive_delivered: 0.0,
             lateral_integral: 0.0,
+            sway: [0.0; 3],
             lateral: 0.0,
             lateral_delivered: 0.0,
             standing_height,
@@ -765,6 +771,10 @@ impl Controller {
             s[i].vel + s[i].ang.cross(contact_of(l) - at)
         };
         let flat = |v: Vec3| [f64::from(v.x), f64::from(v.z)];
+        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
+        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
+        let omega = (G / self.standing_height.max(0.05)).sqrt();
+        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         let sensed_gait = gait::Sensed {
             v_star: f64::from(intent.speed.max(0.0)),
             com: flat(com),
@@ -773,13 +783,17 @@ impl Controller {
             paw_vel: std::array::from_fn(|l| flat(paw_vel(l))),
             contact: self.contact,
             load: self.filtered,
+            // Each swing leg counted at its planned contact, each planted one where it stands.
+            tripod_margin: std::array::from_fn(|lead| {
+                let tri: Vec<Vec2> = (0..4)
+                    .filter(|l| *l != lead)
+                    .map(|l| self.planned[l].xz())
+                    .collect();
+                f64::from(triangle_margin(&tri, xcom))
+            }),
         };
         self.t += dt;
         self.gait.step(f64::from(dt), &sensed_gait);
-        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
-        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
-        let omega = (G / self.standing_height.max(0.05)).sqrt();
-        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         self.xcom = xcom;
         self.postural_start(
             &sensed_gait,
@@ -980,23 +994,85 @@ impl Controller {
                 * (wl * wl * (tripod - trunk.com).dot(heading)
                     - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
             tripod
-        } else if !self.gait.idle() {
-            self.planned.iter().sum::<Vec3>() / 4.0
         } else if stance.is_empty() {
             trunk.com
         } else {
             stance.iter().map(|l| contact_of(*l)).sum::<Vec3>() / stance.len() as f32
         };
-        let offset = (support - trunk.com).dot(right);
+        // Walking: the planned sway (deviation from design §6.1, after the walk-start review). The centre of
+        // mass across the heading follows a reference, its acceleration fed forward; the PD and integral act on
+        // the error. The reference moves only while all four paws are down, toward the next lift's safe
+        // region: for a hind, the part of its tripod that its same-side fore's tripod shares (both inset by
+        // the lift margin), so it holds through the pair; for a fore, its own tripod's incentre. It plans to
+        // arrive by the end of the lift's stability hold. Standing and through the start's shift, it rests at
+        // the centre of mass.
+        let sway = if self.gait.idle() || shifting.is_some() {
+            None
+        } else {
+            (0..4)
+                .filter_map(|l| self.gait.lift_in(l).map(|t| (l, t as f32)))
+                .filter(|(l, _)| matches!(legs[*l], Leg::Stance { .. }))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(lead, t)| {
+                    let stride = self.v_ref * self.gait.timing().period_s as f32;
+                    let paw = |l: usize| {
+                        let at = self.planned[l].xz();
+                        if l == lead {
+                            at + heading.xz() * stride
+                        } else {
+                            at
+                        }
+                    };
+                    let tripod = |without: usize| -> [Vec2; 3] {
+                        let mut tri = (0..4).filter(|l| *l != without).map(paw);
+                        std::array::from_fn(|_| tri.next().expect("three paws"))
+                    };
+                    let own = tripod(lead);
+                    let margin = gait::LIFT_MARGIN_M as f32;
+                    let shared = if lead >= 2 {
+                        inset(own, margin)
+                            .zip(inset(tripod(lead ^ 2), margin))
+                            .map(|(a, b)| clip(&a, &b))
+                            .filter(|region| !region.is_empty())
+                    } else {
+                        None
+                    };
+                    let point = shared.map_or_else(
+                        || incentre(own[0], own[1], own[2]),
+                        |region| region.iter().sum::<Vec2>() / region.len() as f32,
+                    );
+                    let within = (t + gait::LIFT_HOLD_MAX_S as f32).max(SWAY_MIN_S);
+                    (point.dot(right.xz()), within)
+                })
+        };
+        let all_down = legs.iter().all(|l| matches!(l, Leg::Stance { .. }));
+        self.sway = match sway {
+            Some((target, within)) if all_down => quintic_step(self.sway, target, within, dt),
+            Some(_) => [self.sway[0], 0.0, 0.0],
+            None => [trunk.com.dot(right), body_vel.dot(right), 0.0],
+        };
+        let [sway_at, sway_vel, sway_acc] = self.sway;
+        let walking = sway.is_some();
+        let offset = if walking {
+            sway_at - trunk.com.dot(right)
+        } else {
+            (support - trunk.com).dot(right)
+        };
         // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as F_x*'s:
         // last step's lateral force the QP didn't deliver feeds back through K_p = m·ω².
         if self.contact.iter().any(|c| *c) && shifting.is_none() {
             let unmet = back_calculation(self.lateral_delivered, self.lateral, m * wl * wl);
             self.lateral_integral += (offset + unmet) * dt;
         }
+        let (feedforward, vel_ref) = if walking {
+            (sway_acc, sway_vel)
+        } else {
+            (0.0, 0.0)
+        };
         let lateral = m
-            * (wl * wl * (offset + g.lateral_i * self.lateral_integral)
-                - 2.0 * g.lateral_zeta * wl * body_vel.dot(right));
+            * (feedforward
+                + wl * wl * (offset + g.lateral_i * self.lateral_integral)
+                + 2.0 * g.lateral_zeta * wl * (vel_ref - body_vel.dot(right)));
         self.lateral = lateral;
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
@@ -1283,6 +1359,66 @@ impl Controller {
     }
 }
 
+/// The incentre of the triangle `a b c`: the point farthest inside it, each corner weighted by the length
+/// of the side opposite.
+fn incentre(a: Vec2, b: Vec2, c: Vec2) -> Vec2 {
+    let (la, lb, lc) = (b.distance(c), c.distance(a), a.distance(b));
+    let sum = la + lb + lc;
+    if sum <= 0.0 {
+        a
+    } else {
+        (a * la + b * lb + c * lc) / sum
+    }
+}
+
+/// `tri` shrunk by `by` about its incentre: the points at least `by` inside it. `None` if none are.
+fn inset(tri: [Vec2; 3], by: f32) -> Option<[Vec2; 3]> {
+    let centre = incentre(tri[0], tri[1], tri[2]);
+    let r = triangle_margin(&tri, centre);
+    (r > by).then(|| tri.map(|v| centre + (v - centre) * ((r - by) / r)))
+}
+
+/// The convex polygon `poly` clipped to the triangle `tri` (Sutherland–Hodgman); empty if they don't meet.
+fn clip(poly: &[Vec2], tri: &[Vec2; 3]) -> Vec<Vec2> {
+    let sign = (tri[1] - tri[0]).perp_dot(tri[2] - tri[0]).signum();
+    let mut out = poly.to_vec();
+    for i in 0..3 {
+        let (a, b) = (tri[i], tri[(i + 1) % 3]);
+        let side = |p: Vec2| sign * (b - a).perp_dot(p - a);
+        let input = std::mem::take(&mut out);
+        for (k, &p) in input.iter().enumerate() {
+            let q = input[(k + 1) % input.len()];
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                out.push(p + (q - p) * (sp / (sp - sq)));
+            }
+        }
+    }
+    out
+}
+
+/// One `dt` along the quintic from `[p, v, a]` to rest at `target` in `within` seconds (zero velocity and
+/// acceleration on arrival); at rest on the target once `within` ≤ `dt`. Replanned each step, it is a
+/// receding-horizon minimum-jerk path (Flash & Hogan 1985).
+fn quintic_step([p0, v0, a0]: [f32; 3], target: f32, within: f32, dt: f32) -> [f32; 3] {
+    if within <= dt {
+        return [target, 0.0, 0.0];
+    }
+    let (t, d) = (within, target - p0);
+    let c3 = (20.0 * d - 12.0 * v0 * t - 3.0 * a0 * t * t) / (2.0 * t.powi(3));
+    let c4 = (-30.0 * d + 16.0 * v0 * t + 3.0 * a0 * t * t) / (2.0 * t.powi(4));
+    let c5 = (12.0 * d - 6.0 * v0 * t - a0 * t * t) / (2.0 * t.powi(5));
+    let x = dt;
+    [
+        p0 + v0 * x + 0.5 * a0 * x * x + c3 * x.powi(3) + c4 * x.powi(4) + c5 * x.powi(5),
+        v0 + a0 * x + 3.0 * c3 * x * x + 4.0 * c4 * x.powi(3) + 5.0 * c5 * x.powi(4),
+        a0 + 6.0 * c3 * x + 12.0 * c4 * x * x + 20.0 * c5 * x.powi(3),
+    ]
+}
+
 /// A PI integral's back-calculation term (Åström & Hägglund, *Advanced PID Control*, ISA 2006, §3.5) with
 /// the tracking time T_t = T_i: what the actuator `delivered` short of what was `commanded`, over K_p, added
 /// to the integrated error. Nothing for a loop with no proportional gain.
@@ -1456,6 +1592,50 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3, reach: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sway_arrives_at_rest() {
+        // Replanned each step toward a fixed arrival, it lands on the target at rest, and halfway it is
+        // halfway (the minimum-jerk path is symmetric).
+        let dt = 1.0 / 240.0;
+        let mut x = [0.0, 0.0, 0.0];
+        let mut half = None;
+        for k in 0..120 {
+            let within = 0.5 - k as f32 * dt;
+            x = quintic_step(x, 0.02, within, dt);
+            if k == 59 {
+                half = Some(x[0]);
+            }
+        }
+        assert!((x[0] - 0.02).abs() < 1e-6 && x[1].abs() < 1e-4, "{x:?}");
+        assert!((half.unwrap() - 0.01).abs() < 2e-4, "{half:?}");
+    }
+
+    #[test]
+    fn two_tripods_share_their_common_corner() {
+        // Two unit right triangles sharing the edge x = 0..1 at y = 0, one above, one reaching below: their
+        // insets meet in a sliver above the edge, inside both.
+        let a = [Vec2::ZERO, Vec2::X, Vec2::Y];
+        let b = [Vec2::ZERO, Vec2::X, Vec2::new(0.5, 0.5)];
+        let region = clip(&inset(a, 0.01).unwrap(), &inset(b, 0.01).unwrap());
+        assert!(region.len() >= 3, "{region:?}");
+        for p in &region {
+            assert!(
+                triangle_margin(&a, *p) >= 0.01 - 1e-5 && triangle_margin(&b, *p) >= 0.01 - 1e-5
+            );
+        }
+        // Opposite sides of a shared diagonal: nothing is inside both.
+        let c = [Vec2::X, Vec2::Y, Vec2::ONE];
+        assert!(clip(&inset(a, 0.01).unwrap(), &inset(c, 0.01).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_incentre_is_equidistant_from_the_sides() {
+        let (a, b, c) = (Vec2::ZERO, Vec2::new(0.3, 0.0), Vec2::new(0.0, 0.1));
+        let i = incentre(a, b, c);
+        let r = 0.5 * 0.3 * 0.1 / (0.5 * (0.3 + 0.1 + (0.09f32 + 0.01).sqrt()));
+        assert!((i - Vec2::splat(r)).length() < 1e-6, "{i} vs {r}");
+    }
 
     #[test]
     fn an_undelivered_force_unwinds_the_integral() {
