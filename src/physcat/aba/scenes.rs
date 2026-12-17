@@ -144,7 +144,12 @@ fn standing_scene(seconds: f32, push: Option<(f32, Vec3)>) -> Scene {
 
 /// physcat's controller holds the cat on a 0.1 m ledge with its fore paws' centres 3 mm past the edge,
 /// through a push towards it, with nothing sinking into the ledge's edge.
+///
+/// A measurement for now, not a gate: main itself falls off the ledge when the height force is scaled by
+/// 1 ± 1e-7 (the gait wiring's evidence, `shots/m5-1-physcat-gait-wire/ledge-recovery-probe.md`), so one
+/// seed passing or failing says nothing. The physcat ABA retune replaces it with a multi-seed ledge gate.
 #[test]
+#[ignore = "a measurement, not a gate, until physcat-aba-retune"]
 fn stands_on_a_ledge() {
     let top = 0.10;
     let edge = f64::from(BODY.standing_paws()[0].z) + 0.003;
@@ -254,6 +259,7 @@ fn a_ball_bounces_by_its_restitution() {
         axis: DVec3::X,
         lo: 0.0,
         hi: 0.0,
+        slide: false,
         shapes: vec![Shape {
             collider: Collider::sphere(0.1),
             offset: DVec3::ZERO,

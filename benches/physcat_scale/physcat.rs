@@ -170,6 +170,7 @@ fn tree(segs: &[Seg]) -> Tree {
             axis: s.axis.as_dvec3(),
             lo: f64::from(s.lo),
             hi: f64::from(s.hi),
+            slide: false,
             shapes: s
                 .paw
                 .map(|(c, r)| Shape {

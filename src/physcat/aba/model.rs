@@ -37,11 +37,14 @@ pub struct Link {
     pub com: DVec3,
     /// About the centre of mass, root axes.
     pub inertia: DMat3,
-    /// Hinge axis (root space) and angle limits from rest, rad.
+    /// Hinge axis (root space) and angle limits from rest, rad; for a slide, its direction and travel
+    /// limits from rest, m.
     pub axis: DVec3,
     pub lo: f64,
     pub hi: f64,
     pub shapes: Vec<Shape>,
+    /// Whether the joint slides along `axis` (a prismatic joint), not turns about it.
+    pub slide: bool,
 }
 
 impl Link {
@@ -64,6 +67,12 @@ pub fn d3(v: Vec3) -> DVec3 {
 fn dm3(m: Mat3) -> DMat3 {
     m.as_dmat3()
 }
+
+/// How far a slung scapula may slide each way along each axis from rest, m [E: twice the 10–20 mm
+/// vertical travel of `joint_rom.scapula`].
+pub const SLING_TRAVEL_M: f64 = 0.03;
+/// How far a slung scapula may yaw and roll each way from rest, rad [E].
+pub const SLING_TURN_RAD: f64 = 0.17;
 
 /// The trunk halves' capsule radius and span, as physcat's harness collides them (`physcat::TRUNK_RADIUS_M`
 /// and `physcat::trunk_span`), in f64.
@@ -303,6 +312,7 @@ impl Tree {
                 } else {
                     limb_shapes(i, &radii)
                 },
+                slide: false,
             })
             .collect();
         Self { links }
@@ -314,6 +324,18 @@ impl Tree {
     /// segment sits where `BODY`'s body of the same name does, with its hinge (`joint_rom`'s ranges, the
     /// table's `included` angles being the same source in another convention).
     pub fn anatomy31() -> Self {
+        Self::build31(false)
+    }
+
+    /// The 31-body cat with each scapula slung, not hinged: its joint to the thorax is three slides
+    /// (`SLING_TRAVEL_M` each way) then yaw and roll (`SLING_TURN_RAD` each way) before its pitch hinge, as
+    /// massless links named `scapula_<side>.<axis>`, for the sling muscles (soft rows) to hold. The thoracic
+    /// sling: the forelimb has no bony joint to the trunk (the synsarcosis).
+    pub fn anatomy31_slung() -> Self {
+        Self::build31(true)
+    }
+
+    fn build31(sling: bool) -> Self {
         let table = Table::get();
         let kg = table.reference_mass_kg;
         let radii = Radii::get();
@@ -361,14 +383,14 @@ impl Tree {
                         "head" => vec![head_shape(origin, origin, end, *radius)],
                         _ => capsules(origin, &piece(points, a, b), *radius),
                     };
-                    let axes: Vec<(String, DVec3, f64, f64)> = s
+                    let axes: Vec<(String, DVec3, f64, f64, bool)> = s
                         .dofs
                         .iter()
                         .map(|d| {
                             let axis = DVec3::from_array(d.axis);
                             let lo = (d.lo_deg - d.rest_deg).to_radians();
                             let hi = (d.hi_deg - d.rest_deg).to_radians();
-                            (d.name.clone(), axis, lo, hi)
+                            (d.name.clone(), axis, lo, hi, false)
                         })
                         .collect();
                     (origin, com, end - origin, shapes, axes)
@@ -402,18 +424,28 @@ impl Tree {
                     let end = end.expect("an end");
                     let com = origin.lerp(end, s.com_from_proximal_m / s.length_m);
                     let hinge = b.hinge.expect("a limb hinge");
-                    let axes = vec![(
+                    let mut axes = Vec::new();
+                    if sling && s.id.starts_with("scapula_") {
+                        let (t, r) = (SLING_TRAVEL_M, SLING_TURN_RAD);
+                        for (name, axis) in [("x", DVec3::X), ("y", DVec3::Y), ("z", DVec3::Z)] {
+                            axes.push((name.to_string(), axis, -t, t, true));
+                        }
+                        axes.push(("yaw".to_string(), DVec3::Y, -r, r, false));
+                        axes.push(("roll".to_string(), DVec3::Z, -r, r, false));
+                    }
+                    axes.push((
                         "hinge".to_string(),
                         d3(hinge.axis),
                         f64::from(hinge.lo),
                         f64::from(hinge.hi),
-                    )];
+                        false,
+                    ));
                     (origin, com, end - origin, limb_shapes(seg, &radii), axes)
                 }
             };
             let mut parent = s.parent.map(|p| link_of[p]);
             let count = axes.len();
-            for (k, (axis_name, axis, lo, hi)) in axes.into_iter().enumerate() {
+            for (k, (axis_name, axis, lo, hi, slide)) in axes.into_iter().enumerate() {
                 let last = k + 1 == count;
                 links.push(Link {
                     name: if last {
@@ -434,6 +466,7 @@ impl Tree {
                     lo,
                     hi,
                     shapes: if last { shapes.clone() } else { Vec::new() },
+                    slide,
                 });
                 parent = Some(links.len() - 1);
             }
@@ -449,6 +482,7 @@ impl Tree {
                     lo: 0.0,
                     hi: 0.0,
                     shapes,
+                    slide: false,
                 });
             }
             link_of[i] = links.len() - 1;

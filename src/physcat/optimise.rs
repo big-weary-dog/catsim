@@ -4,7 +4,8 @@
 //! `GAINS_PATH`, which nothing else writes.
 //!
 //! The search is in log space about the start: gain i is start_i · exp(x_i), so every gain stays positive
-//! and one step size suits them all.
+//! and one step size suits them all. An objective searches only the gains it exercises (measured-gait
+//! design §7): before P3 (the gallop) the epaxial torques are held at their start, out of the search.
 //!
 //! **Chunks (§6.3).** The whole search, with the start gains it decodes against, is written every
 //! generation (write, then rename) to `target/physcat/<objective>.cma.ron`. `--resume` carries on from it;
@@ -58,8 +59,11 @@ const STEP: f64 = 0.4;
 const SEED: u64 = 1;
 /// The start's height and pitch loops' slowest decay, 1/s [E]: `TRUNK_DECAY_MIN` with a quarter's margin.
 const START_TRUNK_DECAY: f32 = 2.5;
-/// The number of gains searched.
-const DIMENSIONS: usize = 22;
+/// The number of gains (measured-gait design §7): main's 22 less the oscillator's three (σ̂, ω_min, ω_D)
+/// plus the gallop's two epaxial torques.
+const DIMENSIONS: usize = 21;
+/// The epaxial torques' places in `to_array`: exercised only by the gallop, so held before P3.
+const EPAXIAL: [usize; 2] = [19, 20];
 
 /// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
 /// perturbation; footfalls half of 4 per reference stride.
@@ -84,6 +88,12 @@ fn objective(name: &str) -> Result<Vec<&'static str>, String> {
         "p1" => Ok(vec!["p-stand", "p-walk"]),
         other => Err(format!("no physcat objective `{other}` (have: p0, p1)")),
     }
+}
+
+/// The gains `objective` searches, by place in `to_array`: every one but the epaxial torques, which no
+/// objective before P3 exercises (design §7).
+fn searched(_objective: &str) -> Vec<usize> {
+    (0..DIMENSIONS).filter(|i| !EPAXIAL.contains(i)).collect()
 }
 
 /// A scene's rollouts (§6.2 margin): with perturbations, one per direction in `MARGIN_YAWS_DEG`. The pushes
@@ -114,9 +124,6 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
 
 fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
     [
-        g.sigma,
-        g.omega_min,
-        g.omega_drive,
         g.drive_p,
         g.drive_i,
         g.stance_stiffness,
@@ -136,39 +143,44 @@ fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
         g.heading,
         g.clearance_m,
         g.posture,
+        g.tau_ext,
+        g.tau_flex,
     ]
 }
 
 fn from_array(a: [f32; DIMENSIONS]) -> Gains {
     Gains {
-        sigma: a[0],
-        omega_min: a[1],
-        omega_drive: a[2],
-        drive_p: a[3],
-        drive_i: a[4],
-        stance_stiffness: a[5],
-        swing_stiffness: a[6],
-        stance_damping_s: a[7],
-        swing_damping_s: a[8],
-        height_hz: a[9],
-        height_zeta: a[10],
-        pitch_hz: a[11],
-        pitch_zeta: a[12],
-        roll_hz: a[13],
-        roll_zeta: a[14],
-        lateral_hz: a[15],
-        lateral_zeta: a[16],
-        lateral_i: a[17],
-        capture: a[18],
-        heading: a[19],
-        clearance_m: a[20],
-        posture: a[21],
+        drive_p: a[0],
+        drive_i: a[1],
+        stance_stiffness: a[2],
+        swing_stiffness: a[3],
+        stance_damping_s: a[4],
+        swing_damping_s: a[5],
+        height_hz: a[6],
+        height_zeta: a[7],
+        pitch_hz: a[8],
+        pitch_zeta: a[9],
+        roll_hz: a[10],
+        roll_zeta: a[11],
+        lateral_hz: a[12],
+        lateral_zeta: a[13],
+        lateral_i: a[14],
+        capture: a[15],
+        heading: a[16],
+        clearance_m: a[17],
+        posture: a[18],
+        tau_ext: a[19],
+        tau_flex: a[20],
     }
 }
 
-fn decode(start: &Gains, x: &[f64]) -> Gains {
-    let s = to_array(start);
-    from_array(std::array::from_fn(|i| s[i] * (x[i] as f32).exp()))
+/// The gains at search point `x` over the `searched` places; the rest stay at `start`.
+fn decode(start: &Gains, searched: &[usize], x: &[f64]) -> Gains {
+    let mut a = to_array(start);
+    for (&i, x) in searched.iter().zip(x) {
+        a[i] *= (*x as f32).exp();
+    }
+    from_array(a)
 }
 
 /// The reference stride length at `v`, m: v over the stride frequency 1.85·v^0.59 Hz (§7's report line)
@@ -568,6 +580,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
 pub fn main(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
     let scenes = objective(&args.name)?;
+    let searched = searched(&args.name);
     let path = state_path(&args.name);
     let mut saved = match std::fs::read_to_string(&path) {
         Ok(text) if args.resume => {
@@ -577,7 +590,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
             objective: args.name.clone(),
             // The trunk-loop bounds (design §7) at a margin, so the search starts inside them.
             start: gains().with_trunk_decay(START_TRUNK_DECAY),
-            cma: Cma::new(vec![0.0; DIMENSIONS], STEP, POPULATION, SEED),
+            cma: Cma::new(vec![0.0; searched.len()], STEP, POPULATION, SEED),
         },
     };
     let begun = Instant::now();
@@ -611,8 +624,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
             let jobs: Vec<_> = population
                 .iter()
                 .map(|x| {
-                    let scenes = &scenes;
-                    s.spawn(move || evaluate(decode(&start, x), scenes))
+                    let (scenes, searched) = (&scenes, &searched);
+                    s.spawn(move || evaluate(decode(&start, searched, x), scenes))
                 })
                 .collect();
             jobs.into_iter()
@@ -625,7 +638,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         save(&path, &saved)?;
         let (x, best) = saved.cma.best.clone().expect("a best after a generation");
         if before != Some(best) {
-            write_gains(&decode(&saved.start, &x))?;
+            write_gains(&decode(&saved.start, &searched, &x))?;
         }
         longest = longest.max(started.elapsed());
         println!(
@@ -648,7 +661,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         .cma
         .best
         .as_ref()
-        .map(|b| (b.1, decode(&saved.start, &b.0)));
+        .map(|b| (b.1, decode(&saved.start, &searched, &b.0)));
     println!(
         "DONE: {} at generation {}: {best:?}",
         args.name, saved.cma.generation
@@ -694,7 +707,28 @@ mod tests {
     fn gains_round_trip() {
         let g = Gains::default();
         assert_eq!(from_array(to_array(&g)), g);
-        assert_eq!(decode(&g, &[0.0; DIMENSIONS]), g);
+        let all: Vec<usize> = (0..DIMENSIONS).collect();
+        assert_eq!(decode(&g, &all, &[0.0; DIMENSIONS]), g);
+    }
+
+    /// Design §7: 21 gains, and before P3 the epaxial torques are out of the search, held at their start.
+    #[test]
+    fn epaxial_gains_are_held_before_the_gallop() {
+        assert_eq!(DIMENSIONS, 21);
+        let g = Gains::default();
+        assert_eq!(to_array(&g)[EPAXIAL[0]], g.tau_ext);
+        assert_eq!(to_array(&g)[EPAXIAL[1]], g.tau_flex);
+        assert!(
+            g.tau_ext > 0.0 && g.tau_flex > 0.0,
+            "nonzero, so log space can move them"
+        );
+        for name in ["p0", "p1"] {
+            let searched = searched(name);
+            assert_eq!(searched.len(), DIMENSIONS - 2);
+            let moved = decode(&g, &searched, &vec![1.0; searched.len()]);
+            assert_eq!((moved.tau_ext, moved.tau_flex), (g.tau_ext, g.tau_flex));
+            assert!(moved.drive_p > g.drive_p);
+        }
     }
 
     #[test]
