@@ -574,6 +574,38 @@ fn turned(body: &Body, seg: usize, angle: f32) -> std::collections::BTreeMap<Str
         .collect()
 }
 
+/// A limb hinge's joint, as `telemetry::joints` reads its included angle (limb goniometry, 180° straight).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Included {
+    /// The joint's name in `Skeleton::leg`.
+    pub joint: &'static str,
+    /// Its included angle at rest, degrees.
+    pub rest_deg: f32,
+    /// Degrees of included angle per radian of hinge turn at rest: ±57.3, negative when + closes the joint.
+    pub deg_per_rad: f32,
+}
+
+impl Body {
+    /// The joint segment `seg`'s hinge moves and its included angle: for the shoulder, elbow, hip, knee
+    /// (stifle) and ankle (hock) hinges, `None` for the others.
+    pub fn included(&self, seg: usize) -> Option<Included> {
+        let joint = match self.segments[seg].hinge?.group {
+            Group::Shoulder => "shoulder",
+            Group::Elbow => "elbow",
+            Group::Hip => "hip",
+            Group::Knee => "stifle",
+            Group::Ankle => "hock",
+            _ => return None,
+        };
+        let (_, limb, side) = LEGS[self.segments[seg].leg?];
+        Some(Included {
+            joint,
+            rest_deg: Skeleton(&turned(self, seg, 0.0)).leg(limb, side).0[joint],
+            deg_per_rad: included_slope(self, seg, joint),
+        })
+    }
+}
+
 /// Degrees of `joint`'s included angle per radian of segment `seg`'s hinge turn at rest: ±57.3 for a
 /// sagittal hinge, negative when + closes the joint.
 fn included_slope(body: &Body, seg: usize, joint: &str) -> f32 {
@@ -595,7 +627,7 @@ fn limits_of(body: &Body, seg: usize) -> (f32, f32) {
     };
     let reference = CatReference::get();
     let deg = |d: f32| d.to_radians();
-    let (rom, joint) = match hinge.group {
+    let rom = match hinge.group {
         Group::Lumbar => return (-deg(LUMBAR_FLEX_DEG), deg(LUMBAR_EXTEND_DEG)),
         Group::ForeAbduction | Group::HindAbduction => {
             return (-deg(ADDUCTION_DEG), deg(ABDUCTION_DEG));
@@ -606,15 +638,17 @@ fn limits_of(body: &Body, seg: usize) -> (f32, f32) {
             let half = deg(high as f32 / 2.0);
             return (-half, half);
         }
-        Group::Shoulder => ("shoulder", "shoulder"),
-        Group::Elbow => ("elbow", "elbow"),
-        Group::Hip => ("hip", "hip"),
-        Group::Knee => ("stifle", "stifle"),
-        Group::Ankle => ("tarsus", "hock"),
+        Group::Shoulder => "shoulder",
+        Group::Elbow => "elbow",
+        Group::Hip => "hip",
+        Group::Knee => "stifle",
+        Group::Ankle => "tarsus",
     };
-    let (_, limb, side) = LEGS[body.segments[seg].leg.expect("a leg hinge")];
-    let rest = Skeleton(&turned(body, seg, 0.0)).leg(limb, side).0[joint];
-    let slope = included_slope(body, seg, joint);
+    let Included {
+        rest_deg: rest,
+        deg_per_rad: slope,
+        ..
+    } = body.included(seg).expect("a limb hinge");
     let flex = reference.value(&format!("joint_rom.{rom}.flexion_deg")) as f32;
     let ext = reference.value(&format!("joint_rom.{rom}.extension_deg")) as f32;
     let (a, b) = ((flex - rest) / slope, (ext - rest) / slope);

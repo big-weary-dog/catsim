@@ -25,7 +25,7 @@ pub mod geometry;
 pub mod mtu;
 pub mod params;
 #[cfg(test)]
-mod plots;
+pub(crate) mod plots;
 #[cfg(test)]
 mod tests;
 
