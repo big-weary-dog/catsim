@@ -1541,7 +1541,8 @@ mod tests {
 
     /// R9 (design §9.2): `leg_ik` reaches the swing and Search touchdown targets, the paw v·T_st/2 ahead of
     /// its standing place on the ground, at 0.6, 1.5 and 2.5 m/s, from the rest pose. The hind is gated:
-    /// the ankle opens by the least angle within its limit. The fore is reported (scapular reach).
+    /// the ankle opens by the least angle within its limit. The fore's miss is a measurement, not a gate: its forearm is rigid from the elbow to
+    /// the paw, the carpus and the digits fixed at their stance bend (a carpal hinge is its own task).
     #[test]
     fn leg_ik_reaches_touchdown_targets() {
         let s = rest_state();

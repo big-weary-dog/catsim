@@ -382,8 +382,7 @@ pub struct Trace {
     pub held: Vec<(f32, f32)>,
     /// Each paw's filtered load n̂, BW (design §3.2).
     pub filtered: [f64; 4],
-    /// The start's shift while it runs, and the last release (lead, n̂ at it, s) (coupling amendment §4.2).
-    pub start: Option<control::Start>,
+    /// The start's last release: its shift, n̂ at it and s (coupling amendment §4.2).
     pub released: Option<(control::Start, f64, f32)>,
     /// What the controller sensed of the segments, and the commands it gave.
     pub segments: Vec<SegmentState>,
@@ -769,7 +768,6 @@ impl Harness {
             gravity_limited: c.gravity_limited,
             held: c.held.clone(),
             filtered: c.filtered,
-            start: c.start,
             released: c.released,
             commands: self.commands.clone(),
             segments,
