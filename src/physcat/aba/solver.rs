@@ -1263,7 +1263,7 @@ impl Aba {
                 break;
             }
             if cfg.limit_block_every > 0
-                && self.sweeps % cfg.limit_block_every == 0
+                && self.sweeps.is_multiple_of(cfg.limit_block_every)
                 && block(&mut lambda, &mut vel)
             {
                 self.solves += 1;
