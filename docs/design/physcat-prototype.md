@@ -99,8 +99,9 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
 **Stance.** A wanted wrench on the body, from trunk state 50 ms old, shared over the paws by an effort QP
 (coupling amendment §3.2):
 - Height, pitch and roll are PDs on the centre of mass's height over the stance paws and on trunk pitch and roll
-  (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PD on the
-  centre of mass toward the stance paws' centre. Propulsion is the drive's push. Yaw is rate damping only, on the
+  (dorsal side up: the cat's postural system stabilises trunk roll, Deliagina et al. 2006). Lateral is a PID on the
+  centre of mass toward the stance paws' centre, its integral anti-wound as the drive's (frozen with no paw in
+  contact), so a steady side load is held with the centre of mass over the paws rather than drifted off them. Propulsion is the drive's push. Yaw is rate damping only, on the
   trunk's inertia about its girdles at the pitch loop's damping; heading belongs to placement (§4).
 - The QP (`physcat::qp`) asks each paw on the ground for the force that tracks the wrench (weighted 10³ over effort,
   so it dominates) at the least Σ (τ_j / (τmax_j(dir)·cᵢ))² over the leg's hinges, on the friction pyramid. cᵢ is

@@ -113,6 +113,8 @@ pub struct Gains {
     /// Lateral virtual force, the same way for the centre of mass over the stance paws.
     pub lateral_hz: f32,
     pub lateral_zeta: f32,
+    /// Its integral gain, 1/s: per m·s of the offset's integral, as a share of the loop's stiffness.
+    pub lateral_i: f32,
     /// Placement: share of the capture-point offset √(h/g)·(v − v*) stepped to.
     pub capture: f32,
     /// Heading gain K_ψ, 1/s.
@@ -144,6 +146,7 @@ impl Default for Gains {
             roll_zeta: 1.0,
             lateral_hz: 1.0,
             lateral_zeta: 1.0,
+            lateral_i: 1.0,
             capture: 1.0,
             heading: 2.0,
             clearance_m: 0.03,
@@ -249,6 +252,8 @@ pub struct Controller {
     trunks: VecDeque<Trunk>,
     /// The speed error's integral, m: frozen while no paw is in contact Stance.
     pub drive_integral: f32,
+    /// The lateral offset's integral, m·s: frozen the same way.
+    pub lateral_integral: f32,
     /// Each paw's debounced contact state (contact Stance), and how many steps running its load has
     /// disagreed with it.
     pub contact: [bool; 4],
@@ -385,6 +390,7 @@ impl Controller {
             loads: VecDeque::new(),
             trunks: VecDeque::new(),
             drive_integral: 0.0,
+            lateral_integral: 0.0,
             standing_height,
             standing_angles: BODY.standing_angles(),
             standing_paws: BODY.standing_paws(),
@@ -554,9 +560,15 @@ impl Controller {
         } else {
             stance.iter().map(|l| contact_of(*l)).sum::<Vec3>() / stance.len() as f32
         };
+        let offset = (support - trunk.com).dot(right);
+        // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as the
+        // drive's.
+        if self.contact.iter().any(|c| *c) {
+            self.lateral_integral += offset * dt;
+        }
         let wl = TAU * g.lateral_hz;
         let lateral = m
-            * (wl * wl * (support - trunk.com).dot(right)
+            * (wl * wl * (offset + g.lateral_i * self.lateral_integral)
                 - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right));
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
@@ -921,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_integral_holds_with_no_paw_in_contact() {
+    fn the_integrals_hold_with_no_paw_in_contact() {
         let sensed = Sensed {
             segments: rest_state(),
             load: [0.0; 4],
@@ -932,11 +944,13 @@ mod tests {
         };
         let mut air = Controller::new(Gains::default(), 0.2);
         air.drive_integral = 0.3;
+        air.lateral_integral = 0.02;
         air.step(&sensed, intent);
         assert_eq!(
             air.drive_integral, 0.3,
             "no change across a step with no stance paw"
         );
+        assert_eq!(air.lateral_integral, 0.02, "nor in the lateral one");
         let mut ground = Controller::new(Gains::default(), 0.2).spawned([true; 4]);
         ground.drive_integral = 0.3;
         ground.step(&sensed, intent);

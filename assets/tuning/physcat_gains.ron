@@ -16,6 +16,7 @@
     roll_zeta: 0.62902135,
     lateral_hz: 0.867343,
     lateral_zeta: 0.46399567,
+    lateral_i: 1.0,
     capture: 3.3051157,
     heading: 0.20681632,
     clearance_m: 0.06239104,

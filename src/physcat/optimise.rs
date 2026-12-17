@@ -50,7 +50,7 @@ const SEED: u64 = 1;
 /// The start's height and pitch loops' slowest decay, 1/s [E]: `TRUNK_DECAY_MIN` with a quarter's margin.
 const START_TRUNK_DECAY: f32 = 2.5;
 /// The number of gains searched.
-const DIMENSIONS: usize = 21;
+const DIMENSIONS: usize = 22;
 
 /// §6.2's bands: distance (0.9, 1.1)·∫v* after onset + 3 s; mean heading error 5°; back within 2 s of a
 /// perturbation; footfalls half of 4 per reference stride.
@@ -118,6 +118,7 @@ fn to_array(g: &Gains) -> [f32; DIMENSIONS] {
         g.roll_zeta,
         g.lateral_hz,
         g.lateral_zeta,
+        g.lateral_i,
         g.capture,
         g.heading,
         g.clearance_m,
@@ -144,10 +145,11 @@ fn from_array(a: [f32; DIMENSIONS]) -> Gains {
         roll_zeta: a[14],
         lateral_hz: a[15],
         lateral_zeta: a[16],
-        capture: a[17],
-        heading: a[18],
-        clearance_m: a[19],
-        posture: a[20],
+        lateral_i: a[17],
+        capture: a[18],
+        heading: a[19],
+        clearance_m: a[20],
+        posture: a[21],
     }
 }
 
