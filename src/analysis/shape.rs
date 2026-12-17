@@ -64,27 +64,41 @@ impl Skin {
     }
 
     pub fn new(mesh: &CatMeshData) -> Self {
-        let tris = mesh
-            .positions
-            .chunks(3)
-            .zip(mesh.joints.chunks(3).zip(mesh.weights.chunks(3)))
-            .map(|(p, (joints, weights))| {
-                let mut sum: HashMap<u16, f32> = HashMap::new();
-                for (j, w) in joints.iter().zip(weights) {
-                    for k in 0..4 {
-                        *sum.entry(j[k]).or_default() += w[k];
-                    }
+        let mut tris = Vec::new();
+        let mut push_tri = |t: usize| {
+            let b = t * 3;
+            let p = &mesh.positions[b..b + 3];
+            let joints = &mesh.joints[b..b + 3];
+            let weights = &mesh.weights[b..b + 3];
+            let mut sum: HashMap<u16, f32> = HashMap::new();
+            for (j, w) in joints.iter().zip(weights) {
+                for k in 0..4 {
+                    *sum.entry(j[k]).or_default() += w[k];
                 }
-                let (bone, _) = sum
-                    .into_iter()
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .expect("a triangle has weights");
-                (
-                    [p[0], p[1], p[2]].map(Vec3::from_array),
-                    BONES[bone as usize].name,
-                )
-            })
-            .collect();
+            }
+            let (bone, _) = sum
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("a triangle has weights");
+            tris.push((
+                [p[0], p[1], p[2]].map(Vec3::from_array),
+                BONES[bone as usize].name,
+            ));
+        };
+        if mesh.tubes.is_empty() {
+            for t in 0..mesh.positions.len() / 3 {
+                push_tri(t);
+            }
+        } else {
+            for tube in &mesh.tubes {
+                if tube.is_detail {
+                    continue;
+                }
+                for t in tube.first_tri..tube.first_tri + tube.tri_count {
+                    push_tri(t);
+                }
+            }
+        }
         Self {
             tris,
             rest: rest_root_space(),
@@ -459,25 +473,6 @@ pub fn measure(skin: &Skin) -> BTreeMap<String, f32> {
     m
 }
 
-/// The tubes of `mesh::build()` in the order it builds them: the right twin of a pair before the left.
-const TUBES: [&str; 16] = [
-    "torso",
-    "head",
-    "tail",
-    "nose",
-    "foreleg_r",
-    "foreleg_l",
-    "fore_digits_r",
-    "fore_digits_l",
-    "hind_leg_r",
-    "hind_leg_l",
-    "hind_digits_r",
-    "hind_digits_l",
-    "ear_r",
-    "ear_l",
-    "eye_r",
-    "eye_l",
-];
 /// How far the skin of a girdle's limb may stand above the torso's back, m. E: no cat measurement exists
 /// for a low-poly skin; a thigh or shoulder is muscle that rides the flank, so it never rises past the
 /// back, and above it the cap of a limb shows as an angular wedge on the dorsal line.
@@ -583,6 +578,7 @@ pub struct PosedSkin {
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
     bind: Vec<Transform>,
+    tube_names: Vec<&'static str>,
     pub rings: Vec<Ring>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
@@ -662,11 +658,9 @@ impl PosedSkin {
         Self::of(&mesh::build())
     }
 
-    /// The tubes are told apart by the cap triangle that opens each block of `2n` triangles (`n` rings),
-    /// `m` blocks (the ring's vertices) to a tube; see `mesh::Tube::build`.
+    /// Builds the ring, edge and face structure directly from `mesh.tubes` metadata (`mesh::Tube::build`
+    /// emits `ring` blocks of `2 * sections` triangles per tube).
     pub fn of(mesh: &CatMeshData) -> Self {
-        let at = |i: usize| Vec3::from_array(mesh.positions[i]);
-        let tris = mesh.positions.len() / 3;
         let mut skin = Self {
             rest: mesh
                 .positions
@@ -676,23 +670,25 @@ impl PosedSkin {
             joints: mesh.joints.clone(),
             weights: mesh.weights.clone(),
             bind: rest_root_space_ordered(),
+            tube_names: mesh.tubes.iter().map(|t| t.name).collect(),
             rings: Vec::new(),
             edges: Vec::new(),
             faces: Vec::new(),
             rest_crossings: HashSet::new(),
         };
-        let mut first = 0;
-        let mut tube = 0;
-        while first < tris {
-            let start = at(3 * first);
-            let block = (1..tris - first)
-                .find(|d| at(3 * (first + d)) == start)
-                .unwrap_or(tris - first);
-            let sections = block / 2;
-            let mut blocks = 1;
-            while first + blocks * block < tris && at(3 * (first + blocks * block)) == start {
-                blocks += 1;
-            }
+        for (tube, meta) in mesh.tubes.iter().enumerate() {
+            let first = meta.first_tri;
+            let sections = meta.sections;
+            let blocks = meta.ring;
+            let block = 2 * sections;
+            assert_eq!(
+                meta.tri_count,
+                blocks * block,
+                "tube {} has {} triangles, expected {}",
+                meta.name,
+                meta.tri_count,
+                blocks * block
+            );
             let ring_vertex = |k: usize, j: usize| {
                 let t = if k == 0 {
                     first + j * block
@@ -740,10 +736,7 @@ impl PosedSkin {
                     });
                 }
             }
-            first += blocks * block;
-            tube += 1;
         }
-        assert_eq!(tube, TUBES.len(), "the mesh has {tube} tubes");
         let rest: Vec<Vec3> = skin.rest.clone();
         skin.rest_crossings = skin.crossings(&rest).into_iter().collect();
         skin
@@ -772,7 +765,7 @@ impl PosedSkin {
 
     /// The name of tube `tube`.
     pub fn tube(&self, tube: usize) -> &'static str {
-        TUBES[tube]
+        self.tube_names[tube]
     }
 
     /// Every vertex of the mesh at the rest pose.
@@ -886,7 +879,7 @@ impl PosedSkin {
     fn spine(&self, pose: &[Vec3]) -> Vec<(Vec3, Vec3, f32)> {
         self.rings
             .iter()
-            .filter(|r| r.tube == 0)
+            .filter(|r| self.tube(r.tube) == "torso")
             .map(|r| {
                 let points = self.points(pose, r);
                 let n = points.len();
@@ -928,7 +921,7 @@ impl PosedSkin {
         for ring in self.rings.iter().filter(|r| {
             GIRDLE
                 .iter()
-                .any(|(tube, sections)| TUBES[r.tube] == *tube && r.section < *sections)
+                .any(|(tube, sections)| self.tube(r.tube) == *tube && r.section < *sections)
         }) {
             for &v in &ring.vertices {
                 let e = Self::above_back(&spine, pose[v]);
@@ -1313,15 +1306,42 @@ mod tests {
 
     #[test]
     fn the_mesh_is_parsed_into_its_tubes_and_rings() {
+        let data = mesh::build();
         let skin = posed();
         let tubes = skin.rings.iter().map(|r| r.tube).max().unwrap() + 1;
-        assert_eq!(tubes, TUBES.len());
-        let rings = |tube| skin.rings.iter().filter(|r| r.tube == tube).count();
-        assert_eq!(rings(0), 9, "torso");
-        assert_eq!(rings(2), 9, "tail");
-        assert_eq!(rings(12), 1, "ear");
-        let torso = skin.rings.iter().find(|r| r.tube == 0).unwrap();
-        assert_eq!(torso.vertices.len(), 12);
+        assert_eq!(tubes, data.tubes.len());
+        for (i, meta) in data.tubes.iter().enumerate() {
+            assert_eq!(skin.tube(i), meta.name);
+            let tube_rings: Vec<&Ring> = skin.rings.iter().filter(|r| r.tube == i).collect();
+            assert_eq!(tube_rings.len(), meta.sections, "{}", meta.name);
+            for ring in tube_rings {
+                assert_eq!(ring.vertices.len(), meta.ring, "{}", meta.name);
+            }
+        }
+        // All primary anatomical tubes are present.
+        for required in [
+            "torso",
+            "head",
+            "tail",
+            "nose",
+            "foreleg_l",
+            "foreleg_r",
+            "fore_digits_l",
+            "fore_digits_r",
+            "hind_leg_l",
+            "hind_leg_r",
+            "hind_digits_l",
+            "hind_digits_r",
+            "ear_l",
+            "ear_r",
+            "eye_l",
+            "eye_r",
+        ] {
+            assert!(
+                data.tubes.iter().any(|t| t.name == required),
+                "missing tube {required}"
+            );
+        }
         // Every vertex of a ring lies on its section: a ring is a closed loop of near neighbours.
         for ring in &skin.rings {
             let points: Vec<Vec3> = ring.vertices.iter().map(|v| skin.rest()[*v]).collect();
@@ -1371,9 +1391,20 @@ mod tests {
             }
         }
         let pose = skin.pose_with(&dqs);
-        let rigid_tubes = [1, 3, 12, 13, 14, 15]; // head, nose, ear_r, ear_l, eye_r, eye_l
+        let is_rigid_head_tube = |tube: usize| {
+            let name = skin.tube(tube);
+            matches!(
+                name,
+                "head" | "nose" | "ear_r" | "ear_l" | "eye_r" | "eye_l"
+            ) || name.starts_with("pupil_")
+                || name.starts_with("highlight_")
+                || name.starts_with("mouth_")
+                || name.starts_with("whisker_")
+                || name.starts_with("cheek_tuft_")
+                || name.starts_with("ear_tuft_")
+        };
         for f in &skin.faces {
-            if !rigid_tubes.contains(&f.tube) {
+            if !is_rigid_head_tube(f.tube) {
                 continue;
             }
             let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
@@ -1388,7 +1419,7 @@ mod tests {
             );
         }
         for ring in &skin.rings {
-            if !rigid_tubes.contains(&ring.tube) {
+            if !is_rigid_head_tube(ring.tube) {
                 continue;
             }
             let n = newell(&skin.points(&pose, ring)).normalize_or_zero();
@@ -1408,7 +1439,7 @@ mod tests {
         let target = skin
             .rings
             .iter()
-            .find(|r| r.tube == 1 && r.section == 2)
+            .find(|r| skin.tube(r.tube) == "head" && r.section == 2)
             .expect("head ring 2");
         let pts = skin.points(&inverted, target);
         let centre = pts.iter().sum::<Vec3>() / pts.len() as f32;
