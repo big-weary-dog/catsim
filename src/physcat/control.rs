@@ -416,6 +416,9 @@ pub struct Controller {
     drive_delivered: f32,
     /// The lateral offset's integral, m·s: frozen the same way.
     pub lateral_integral: f32,
+    /// Last step's lateral force asked of the QP and what it delivered, N (the integral's anti-windup).
+    lateral: f32,
+    lateral_delivered: f32,
     /// Each paw's debounced contact state (contact Stance), and how many steps running its load has
     /// disagreed with it.
     pub contact: [bool; 4],
@@ -601,6 +604,8 @@ impl Controller {
             v_ref: 0.0,
             drive_delivered: 0.0,
             lateral_integral: 0.0,
+            lateral: 0.0,
+            lateral_delivered: 0.0,
             standing_height,
             standing_angles: BODY.standing_angles(),
             standing_paws: paws,
@@ -862,13 +867,8 @@ impl Controller {
         // the heading feeds back at 1/T_t, with the tracking time T_t = T_i = K_v/K_x, their PI rule. A
         // force the paws can't give then winds nothing up to throw the cat when the load goes.
         if self.contact.iter().any(|c| *c) && shifting.is_none() && !pending {
-            let tracking = if g.drive_i > 0.0 && g.drive_p > 0.0 {
-                let t_t = g.drive_p / g.drive_i;
-                (self.drive_delivered - self.drive) / (g.drive_i * t_t)
-            } else {
-                0.0
-            };
-            self.drive_integral += (error + tracking) * dt;
+            self.drive_integral +=
+                (error + back_calculation(self.drive_delivered, self.drive, g.drive_p)) * dt;
         }
         // While the start shifts the centre of mass (§4.2 step 2), the fore–aft force is the shift's, below.
         let drive = if shifting.is_some() || pending {
@@ -988,13 +988,16 @@ impl Controller {
             stance.iter().map(|l| contact_of(*l)).sum::<Vec3>() / stance.len() as f32
         };
         let offset = (support - trunk.com).dot(right);
-        // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as F_x*'s.
+        // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as F_x*'s:
+        // last step's lateral force the QP didn't deliver feeds back through K_p = m·ω².
         if self.contact.iter().any(|c| *c) && shifting.is_none() {
-            self.lateral_integral += offset * dt;
+            let unmet = back_calculation(self.lateral_delivered, self.lateral, m * wl * wl);
+            self.lateral_integral += (offset + unmet) * dt;
         }
         let lateral = m
             * (wl * wl * (offset + g.lateral_i * self.lateral_integral)
                 - 2.0 * g.lateral_zeta * wl * body_vel.dot(right));
+        self.lateral = lateral;
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
         let wr = TAU * g.roll_hz;
@@ -1074,6 +1077,7 @@ impl Controller {
         });
         self.gravity_limited = gravity_limited;
         self.drive_delivered = self.forces.forces.iter().sum::<Vec3>().dot(heading) / (m * G);
+        self.lateral_delivered = self.forces.forces.iter().sum::<Vec3>().dot(right);
         // What the QP asked of each of its hinges with the limb's weight, against the cap that way.
         self.held = vec![(0.0, 0.0); body.segments.len()];
         for (leg, paw) in paws.iter().enumerate() {
@@ -1278,6 +1282,17 @@ impl Controller {
     }
 }
 
+/// A PI integral's back-calculation term (Åström & Hägglund, *Advanced PID Control*, ISA 2006, §3.5) with
+/// the tracking time T_t = T_i: what the actuator `delivered` short of what was `commanded`, over K_p, added
+/// to the integrated error. Nothing for a loop with no proportional gain.
+fn back_calculation(delivered: f32, commanded: f32, k_p: f32) -> f32 {
+    if k_p > 0.0 {
+        (delivered - commanded) / k_p
+    } else {
+        0.0
+    }
+}
+
 /// The extrapolated centre of mass `t` from now, on the linear inverted pendulum about a fixed centre of
 /// pressure `cop`: it runs away from the pressure point at e^{ωt} (Hof, Gazendam & Sinke 2005, eq. 11).
 fn predicted_xcom(xi: f32, cop: f32, omega: f32, t: f32) -> f32 {
@@ -1440,6 +1455,18 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3, reach: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_undelivered_force_unwinds_the_integral() {
+        // Delivered as asked: the error alone. Delivered short: the shortfall over K_p comes off, so an
+        // error the stance can't act on integrates to nothing.
+        assert_eq!(back_calculation(5.0, 5.0, 100.0), 0.0);
+        let error = 0.02;
+        let k_p = 100.0;
+        let commanded = k_p * error;
+        assert!((error + back_calculation(0.0, commanded, k_p)).abs() < 1e-7);
+        assert_eq!(back_calculation(0.0, 3.0, 0.0), 0.0);
+    }
 
     #[test]
     fn the_xcom_runs_away_from_the_pressure_point() {
