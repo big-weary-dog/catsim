@@ -970,7 +970,6 @@ fn energy() {
 #[test]
 #[ignore = "a measurement"]
 fn cost() {
-    let g = gains();
     let mut text = String::from(
         "| bodies | substeps | PGS sweeps | ms/frame (median of 3) | stood | max paw depth (mm) |\n|---|---|---|---|---|---|\n",
     );
@@ -984,13 +983,8 @@ fn cost() {
                     substeps,
                     ..Settings::default()
                 };
-                let mut aba = harness::stance(
-                    tree.clone(),
-                    settings,
-                    &g,
-                    vec![harness::ground()],
-                    Vec3::ZERO,
-                );
+                let mut aba =
+                    harness::stance(tree.clone(), settings, vec![harness::ground()], Vec3::ZERO);
                 let y0 = aba.root_at.y;
                 let t = Instant::now();
                 let steps = (4.0 * PHYSICS_HZ) as usize;
@@ -1065,7 +1059,6 @@ fn landing() {
                     let mut aba = harness::stance(
                         tree.clone(),
                         settings,
-                        &gains(),
                         vec![harness::ground()],
                         Vec3::Y * cm as f32 / 100.0,
                     );
@@ -1138,7 +1131,7 @@ fn sweeps() {
                 } else {
                     (vec![harness::ground()], Vec3::ZERO)
                 };
-                let mut aba = harness::stance(tree.clone(), settings, &gains(), obstacles, offset);
+                let mut aba = harness::stance(tree.clone(), settings, obstacles, offset);
                 if limp {
                     for d in aba.drives.iter_mut().skip(1) {
                         *d = Drive::Law {

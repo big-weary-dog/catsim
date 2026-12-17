@@ -43,13 +43,7 @@ struct Stood {
 }
 
 fn stand(tree: Tree, settings: Settings, seconds: f64) -> Stood {
-    let mut aba = harness::stance(
-        tree,
-        settings,
-        &gains(),
-        vec![harness::ground()],
-        Vec3::ZERO,
-    );
+    let mut aba = harness::stance(tree, settings, vec![harness::ground()], Vec3::ZERO);
     let steps = (seconds * HZ) as usize;
     let (mut deepest, mut pad, mut on_paws, mut n) = (0.0f64, 0.0f64, 0.0, 0);
     let mut settled = None;
@@ -203,7 +197,6 @@ fn a_limp_cat_falls_across_an_edge() {
         let mut aba = harness::stance(
             tree,
             Settings::default(),
-            &gains(),
             vec![
                 harness::ground(),
                 Obstacle::cuboid(
