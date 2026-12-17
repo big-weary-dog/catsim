@@ -142,20 +142,18 @@ fn report() {
     let reference = CatReference::get();
     let plan = Plan::tuned();
     let step_s = step();
-    let keep_momentum = std::env::var("RIGHTING_KEEP_MOMENTUM").as_deref() != Ok("0");
     let caps = super::super::aba::caps::Caps::current();
     let tree = Tree::anatomy31();
     let mut md = String::new();
     let _ = writeln!(
         md,
-        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step, caps `{caps:?}`, momentum keeping {}. Released on its back, at rest, zero angular momentum.\n",
+        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step, caps `{caps:?}`. Released on its back, at rest, zero angular momentum.\n",
         step_s * 1e3,
         if step_s == ENGINE_STEP_S {
             "the engine's 240 Hz × 2"
         } else {
             "fine, exploratory"
         },
-        if keep_momentum { "on" } else { "off" }
     );
 
     // 1. Flight: rotation against time, the sequence, momentum.
@@ -163,15 +161,6 @@ fn report() {
         &plan,
         Run {
             step_s,
-            keep_momentum,
-            ..Run::flight(0.45)
-        },
-    );
-    let free = drop(
-        &plan,
-        Run {
-            step_s,
-            keep_momentum: false,
             ..Run::flight(0.45)
         },
     );
@@ -214,9 +203,7 @@ fn report() {
          | front half turned at | {} | |\n\
          | rear half turned at | {} | |\n\
          | front before rear | {} | {} ms ({} ms) |\n\
-         | largest |L| about the centre of mass, momentum kept | {:.1e} N·m·s | 0 |\n\
-         | largest |L|, solver's momentum keeping off | {:.1e} N·m·s | 0 |\n\
-         | righted at, momentum keeping off | {} | |\n",
+         | largest |L| about the centre of mass | {:.1e} N·m·s | 0 |\n",
         deg(RIGHTED_TILT_RAD),
         deg(RIGHTED_TILT_RAD),
         ms(flight.righted_at()),
@@ -229,8 +216,6 @@ fn report() {
         lag_ref["value"],
         span(&lag_ref["range"]),
         l_max(&flight),
-        l_max(&free),
-        ms(free.righted_at()),
     );
     sequence(&mut md, &flight, &tree, &reference.righting["marey1894"]);
 
@@ -295,7 +280,6 @@ fn report() {
             &plan,
             Run {
                 step_s,
-                keep_momentum,
                 // Past the free fall: the reaching limbs are flexed, so the paws are higher than standing.
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.2)
             },
@@ -336,7 +320,6 @@ fn report() {
             &plan,
             Run {
                 step_s,
-                keep_momentum,
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.4)
             },
         );

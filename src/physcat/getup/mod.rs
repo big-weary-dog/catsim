@@ -1,0 +1,1542 @@
+//! physcat's get-up controller on the reduced-coordinate engine (`aba`), for the 31-body cat (`anatomy31`).
+//!
+//! From any resting or tumbling fallen pose on the ground (lateral, supine, sprawled sternal, pitched
+//! head-down, shoved, or near a ledge edge), the controller drives the cat back to a stable stand using only
+//! the engine's muscle-capped joint drives (`Drive::Law` with `Caps::Hill` through the plant): no external
+//! forces and no root forcing.
+//!
+//! ## Biological sequence and citations
+//!
+//! 1. **Detect down (`DownState` / `Getup::is_down`).** Trunk tilt (`pelvis` and `thorax_2` dorsal axes vs
+//!    `UPRIGHT_DEG`, 30° from `analysis::metrics`), COM height over the paws' surface, and paw loading.
+//! 2. **Roll to sternal (`Phase::RollToSternal`).** Real cats right from supine or lateral recumbency in a
+//!    cranial-to-caudal wave: head first (labyrinthine/body-righting reflexes, Magnus 1924), then forequarters
+//!    via cervical and thoracic spine torsion (Kane & Scher 1969; Marey 1894; Higurashi 2026,
+//!    `righting.sequence` in `assets/reference/cat-reference.json`), then hindquarters. On the ground, the
+//!    shortest roll direction toward the legs is chosen; the uphill/push-side limbs abduct and extend to push
+//!    off the ground while the target-side limbs tuck to clear the roll, and the neck/head actively lifts away
+//!    from the ground so the head is never driven into it [E: ground-roll limb coordination and gains; no
+//!    quantitative feline floor-getup kinematics in `cat-reference.json`].
+//! 3. **Gather legs (`Phase::Gather`).** Once sternal, splayed or trailing limbs adduct and flex into a
+//!    crouched sphinx/sternal-tuck posture beneath the shoulder and hip girdles [E: feline sternal gather
+//!    posture and 0.25–0.4 s settle window, analogous to quadruped sit-to-stand preparation, Feeney et al.
+//!    2007].
+//! 4. **Stand fore then hind (`Phase::StandFore`, `Phase::StandAll`).** Real cats elevate the forequarters
+//!    first, then the hindquarters, keeping the head clear throughout [E: 0.18 s fore-lead ramp]. Each girdle
+//!    uses a critically damped vertical spring plus gentle horizontal COM stabilization mapped onto grounded
+//!    paws via Jacobian transpose (`−Jᵀ·F`), blended onto the stance hold (`landing::Tuning`'s hold law).
+//! 5. **Hand-off (`Phase::HandOff` / `Status::HandOffToStance`).** Once the stance controller's standing
+//!    criteria hold continuously for `Tuning::settle_s`, `step` returns `Status::HandOffToStance` while
+//!    maintaining the stance hold so `landing` or the game can take over cleanly on any step.
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the game and landing will step it once the engine is the game's plant"
+    )
+)]
+
+#[cfg(test)]
+mod draw;
+#[cfg(test)]
+mod scenes;
+
+use bevy::math::{DQuat, DVec3};
+
+use super::aba::solver::{Aba, Drive};
+use super::landing::{
+    Leg, Mark, Pose, Role, States, TOUCH_BW, centre_of_mass, ground_under, sternum,
+};
+use super::muscle::{self, Group};
+use crate::analysis::metrics::UPRIGHT_DEG;
+use crate::physcat::body::BODY;
+
+/// Standing speed threshold, m/s (matches `landing::scenes::STILL_MPS` and `metrics::SETTLED_MPS`).
+pub const STILL_MPS: f64 = 0.05;
+/// Standing COM height share over the paws' surface (matches `landing::scenes::HEIGHT_SHARE`).
+pub const HEIGHT_SHARE: f64 = 0.85;
+/// Maximum allowed time to reach a stable stand from any fallen pose, s [E].
+pub const MAX_GETUP_S: f64 = 3.0;
+/// Fraction of a joint's range a posture target may use so it never drives into the inelastic stop [E].
+const REACH: f64 = 0.88;
+
+/// Which phase of the get-up sequence the controller is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    /// Already standing stably; no get-up active.
+    Standing,
+    /// Rolling from supine or lateral recumbency to sternal, in `dir` (+1 about +Z / right-side-down toward
+    /// sternal; -1 about -Z / left-side-down toward sternal). `untwist` latches true once the pelvis rolls
+    /// past lateral so the hindlimbs anchor and the thoracic spine untwists the forequarters to sternal.
+    RollToSternal { dir: f64, untwist: bool },
+    /// Sternal: adducting and tucking all four limbs under the girdles into a crouched ready pose.
+    Gather,
+    /// Lifting the forequarters first while hind limbs anchor and begin gathering load.
+    StandFore,
+    /// Lifting both fore and hind girdles to standing height and stabilizing COM.
+    StandAll,
+    /// Standing criteria met; ready for explicit hand-off to the stance controller.
+    HandOff,
+}
+
+/// Result of one controller step, exposing explicit hand-off to `landing` and the game.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Status {
+    /// Get-up is actively running in `Phase`.
+    Active(Phase),
+    /// The cat satisfies the stance controller's standing criteria and is ready for hand-off.
+    HandOffToStance,
+}
+
+/// Instantaneous "down" detection readout from trunk orientation, COM height, and paw loading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DownState {
+    pub pelvis_up_y: f64,
+    pub thorax_up_y: f64,
+    /// Signed roll of the trunk from upright, rad (`+` = left side down, `-` = right side down).
+    pub roll_rad: f64,
+    /// Signed pitch of the trunk from level, rad (`+` = nose up, `-` = nose down).
+    pub pitch_rad: f64,
+    pub paws_loaded: usize,
+    pub com_above_paws_m: f64,
+    pub is_down: bool,
+}
+
+/// One keyframe of the ground-roll posture sequence (`RollPlan`), in channel shares `[-1, 1]` mapped onto
+/// each joint's `[lo, hi] * REACH` (so targets never drive past joint limits). Mirror-symmetric by `dir`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RollKey {
+    pub spine_roll: f64,
+    pub spine_pitch: f64,
+    pub spine_yaw: f64,
+    pub tgt_fore_abd: f64,
+    pub tgt_fore_sh: f64,
+    pub tgt_fore_el: f64,
+    pub tgt_hind_abd: f64,
+    pub tgt_hind_hip: f64,
+    pub tgt_hind_kn: f64,
+    pub opp_fore_abd: f64,
+    pub opp_fore_sh: f64,
+    pub opp_fore_el: f64,
+    pub opp_hind_abd: f64,
+    pub opp_hind_hip: f64,
+    pub opp_hind_kn: f64,
+}
+
+impl RollKey {
+    pub const N: usize = 15;
+
+    pub fn from_slice(v: &[f64]) -> Self {
+        let c = |i: usize| v[i].clamp(-1.0, 1.0);
+        Self {
+            spine_roll: c(0),
+            spine_pitch: c(1),
+            spine_yaw: c(2),
+            tgt_fore_abd: c(3),
+            tgt_fore_sh: c(4),
+            tgt_fore_el: c(5),
+            tgt_hind_abd: c(6),
+            tgt_hind_hip: c(7),
+            tgt_hind_kn: c(8),
+            opp_fore_abd: c(9),
+            opp_fore_sh: c(10),
+            opp_fore_el: c(11),
+            opp_hind_abd: c(12),
+            opp_hind_hip: c(13),
+            opp_hind_kn: c(14),
+        }
+    }
+
+    fn lerp(a: Self, b: Self, u: f64) -> Self {
+        let m = |x: f64, y: f64| x + (y - x) * u;
+        Self {
+            spine_roll: m(a.spine_roll, b.spine_roll),
+            spine_pitch: m(a.spine_pitch, b.spine_pitch),
+            spine_yaw: m(a.spine_yaw, b.spine_yaw),
+            tgt_fore_abd: m(a.tgt_fore_abd, b.tgt_fore_abd),
+            tgt_fore_sh: m(a.tgt_fore_sh, b.tgt_fore_sh),
+            tgt_fore_el: m(a.tgt_fore_el, b.tgt_fore_el),
+            tgt_hind_abd: m(a.tgt_hind_abd, b.tgt_hind_abd),
+            tgt_hind_hip: m(a.tgt_hind_hip, b.tgt_hind_hip),
+            tgt_hind_kn: m(a.tgt_hind_kn, b.tgt_hind_kn),
+            opp_fore_abd: m(a.opp_fore_abd, b.opp_fore_abd),
+            opp_fore_sh: m(a.opp_fore_sh, b.opp_fore_sh),
+            opp_fore_el: m(a.opp_fore_el, b.opp_fore_el),
+            opp_hind_abd: m(a.opp_hind_abd, b.opp_hind_abd),
+            opp_hind_hip: m(a.opp_hind_hip, b.opp_hind_hip),
+            opp_hind_kn: m(a.opp_hind_kn, b.opp_hind_kn),
+        }
+    }
+}
+
+/// Three-keyframe dynamic roll plan (`k1` at `t1`, `k2` at `t2`, `k3` at `t3`), mirror-symmetric via `dir = ±1`.
+/// Follows the biological cranial-first righting sequence (Magnus 1924; Kane & Scher 1969):
+/// `k1` wind-up, `k2` forequarters to sternal, `k3` spine untwist and hindquarters to sternal [E].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RollPlan {
+    pub t1: f64,
+    pub t2: f64,
+    pub t3: f64,
+    pub k1: RollKey,
+    pub k2: RollKey,
+    pub k3: RollKey,
+}
+
+impl Default for RollPlan {
+    fn default() -> Self {
+        Self {
+            t1: 0.48,
+            t2: 1.08,
+            t3: 1.73,
+            k1: RollKey {
+                spine_roll: -1.0,
+                spine_pitch: 1.0,
+                spine_yaw: 1.0,
+                tgt_fore_abd: -1.0,
+                tgt_fore_sh: 1.0,
+                tgt_fore_el: 0.799,
+                tgt_hind_abd: -1.0,
+                tgt_hind_hip: -1.0,
+                tgt_hind_kn: 1.0,
+                opp_fore_abd: -1.0,
+                opp_fore_sh: -0.293,
+                opp_fore_el: -1.0,
+                opp_hind_abd: 0.299,
+                opp_hind_hip: 1.0,
+                opp_hind_kn: 1.0,
+            },
+            k2: RollKey {
+                spine_roll: 1.0,
+                spine_pitch: 1.0,
+                spine_yaw: -1.0,
+                tgt_fore_abd: -1.0,
+                tgt_fore_sh: 1.0,
+                tgt_fore_el: 1.0,
+                tgt_hind_abd: -1.0,
+                tgt_hind_hip: -1.0,
+                tgt_hind_kn: 1.0,
+                opp_fore_abd: 1.0,
+                opp_fore_sh: 1.0,
+                opp_fore_el: -1.0,
+                opp_hind_abd: 1.0,
+                opp_hind_hip: -0.239,
+                opp_hind_kn: 1.0,
+            },
+            k3: RollKey {
+                spine_roll: 0.150,
+                spine_pitch: -0.136,
+                spine_yaw: -0.882,
+                tgt_fore_abd: 1.0,
+                tgt_fore_sh: -1.0,
+                tgt_fore_el: 0.865,
+                tgt_hind_abd: 1.0,
+                tgt_hind_hip: -0.766,
+                tgt_hind_kn: -0.850,
+                opp_fore_abd: -0.650,
+                opp_fore_sh: 0.262,
+                opp_fore_el: 1.0,
+                opp_hind_abd: 1.0,
+                opp_hind_hip: 1.0,
+                opp_hind_kn: -1.0,
+            },
+        }
+    }
+}
+
+/// Controller tuning parameters. All values are [E] fitted on the 31-body ABA fallen poses in `scenes`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuning {
+    /// Two-keyframe roll sequence for `Phase::RollToSternal`.
+    pub roll: RollPlan,
+    /// Gathered crouch posture (rad from rest) for fore and hind limbs.
+    pub gather: Pose,
+    /// Tucked limb posture on the target (downhill) side during roll.
+    pub roll_tuck: Pose,
+    /// Extended/pushing limb posture on the uphill (opposite) side during supine/lateral roll.
+    pub roll_push: Pose,
+    /// Stance hold stiffness per N·m of group mean strength (N·m/rad) and damping time (s), matching `landing`.
+    pub hold: f64,
+    pub hold_damping_s: f64,
+    /// Limb stiffness multiplier during roll and gather (share of `hold`).
+    pub roll_share: f64,
+    pub gather_share: f64,
+    /// Axial spine/neck stiffness multiplier (share of `hold`).
+    pub spine_share: f64,
+    /// Minimum time spent gathering legs once sternal before starting the rise, s.
+    pub gather_min_s: f64,
+    /// Maximum time in gather before forcing the rise (prevents stalling), s.
+    pub gather_max_s: f64,
+    /// Fore-quarter lead time before hind-quarter rise begins, s.
+    pub fore_lead_s: f64,
+    /// Rise ramp duration for each girdle, s.
+    pub rise_s: f64,
+    /// Vertical girdle spring natural frequency during rise, Hz (critically damped).
+    pub rise_hz: f64,
+    /// Horizontal COM damping gain during rise and hold, 1/s.
+    pub horiz_damp: f64,
+    /// Horizontal COM centering stiffness toward support polygon centroid, 1/s².
+    pub horiz_center: f64,
+    /// Continuous time standing criteria must hold before declaring `HandOffToStance`, s.
+    pub settle_s: f64,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            roll: RollPlan::default(),
+            gather: Pose {
+                scapula: 1.400,
+                shoulder: 1.173,
+                elbow: 2.000,
+                hip: 0.541,
+                knee: -0.095,
+                ankle: 0.812,
+            },
+            roll_tuck: Pose {
+                scapula: -0.20,
+                shoulder: -0.35,
+                elbow: 1.30,
+                hip: 0.85,
+                knee: -1.15,
+                ankle: 0.85,
+            },
+            roll_push: Pose {
+                scapula: -0.30,
+                shoulder: 0.70,
+                elbow: -0.45,
+                hip: -0.15,
+                knee: 0.40,
+                ankle: -0.35,
+            },
+            hold: 7.9,
+            hold_damping_s: 0.15,
+            roll_share: 1.0,
+            gather_share: 1.0,
+            spine_share: 0.95,
+            gather_min_s: 0.350,
+            gather_max_s: 0.55,
+            fore_lead_s: 0.090,
+            rise_s: 0.222,
+            rise_hz: 3.772,
+            horiz_damp: 4.62,
+            horiz_center: 13.63,
+            settle_s: 0.08,
+        }
+    }
+}
+
+/// Which axial region and axis a non-limb hinge belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Axial {
+    SpineRoll,
+    SpinePitch,
+    SpineYaw,
+    NeckHeadRoll,
+    NeckHeadPitch,
+    NeckHeadYaw,
+    Tail,
+}
+
+fn axial_of(name: &str) -> Option<Axial> {
+    if name.starts_with("tail") {
+        return Some(Axial::Tail);
+    }
+    let (body, axis) = name.split_once('.').unwrap_or((name, "roll"));
+    match (body, axis) {
+        ("lumbar_1" | "lumbar_2" | "lumbar_3" | "thorax_1" | "thorax_2", "roll") => {
+            Some(Axial::SpineRoll)
+        }
+        ("lumbar_1" | "lumbar_2" | "lumbar_3" | "thorax_1" | "thorax_2", "pitch") => {
+            Some(Axial::SpinePitch)
+        }
+        ("lumbar_1" | "lumbar_2" | "lumbar_3" | "thorax_1" | "thorax_2", "yaw") => {
+            Some(Axial::SpineYaw)
+        }
+        ("neck_1" | "neck_2" | "head", "roll") => Some(Axial::NeckHeadRoll),
+        ("neck_1" | "neck_2" | "head", "pitch") => Some(Axial::NeckHeadPitch),
+        ("neck_1" | "neck_2" | "head", "yaw") => Some(Axial::NeckHeadYaw),
+        _ => None,
+    }
+}
+
+fn mean_strength(group: Group) -> f64 {
+    let s = muscle::strength(group);
+    f64::from(0.5 * (s.plus.tau_max + s.minus.tau_max))
+}
+
+fn clamp_to_range(target: f64, lo: f64, hi: f64) -> f64 {
+    let lo_s = lo * REACH;
+    let hi_s = hi * REACH;
+    target.clamp(lo_s.min(hi_s), lo_s.max(hi_s))
+}
+
+fn share_angle(share: f64, lo: f64, hi: f64) -> f64 {
+    let s = share.clamp(-1.0, 1.0) * REACH;
+    if s >= 0.0 {
+        s * hi.max(0.0)
+    } else {
+        -s * lo.min(0.0)
+    }
+}
+
+fn smoothstep(u: f64) -> f64 {
+    let x = u.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn role_of(group: Group) -> Role {
+    match group {
+        Group::Scapula => Role::Scapula,
+        Group::ForeAbduction | Group::HindAbduction => Role::Abduction,
+        Group::Shoulder => Role::Shoulder,
+        Group::Elbow => Role::Elbow,
+        Group::Hip => Role::Hip,
+        Group::Knee => Role::Knee,
+        Group::Ankle => Role::Ankle,
+        Group::Lumbar => unreachable!("not a limb hinge"),
+    }
+}
+
+fn pose_angle(role: Role, pose: &Pose, abduction: f64) -> f64 {
+    match role {
+        Role::Scapula => pose.scapula,
+        Role::Abduction => abduction,
+        Role::Shoulder => pose.shoulder,
+        Role::Elbow => pose.elbow,
+        Role::Hip => pose.hip,
+        Role::Knee => pose.knee,
+        Role::Ankle => pose.ankle,
+    }
+}
+
+/// Signed roll of a link from upright, rad (`+` = left side down, `-` = right side down).
+pub fn body_roll(rot: DQuat) -> f64 {
+    let right = rot * DVec3::X;
+    let up = rot * DVec3::Y;
+    right.y.atan2(up.y)
+}
+
+/// Signed pitch of a link from level, rad (`+` = nose up, `-` = nose down; cat faces `-Z`).
+pub fn body_pitch(rot: DQuat) -> f64 {
+    let fwd = rot * DVec3::NEG_Z;
+    fwd.y.clamp(-1.0, 1.0).asin()
+}
+
+/// Shortest roll direction toward sternal (`+1.0` rolls about `+Z`, `-1.0` rolls about `-Z`).
+/// Deterministic tie-break at exact ±π: rolls over the left side (`-1.0`).
+pub fn choose_roll_dir(roll_rad: f64) -> f64 {
+    if roll_rad >= 0.0 { -1.0 } else { 1.0 }
+}
+
+/// Girdle geometry for vertical lifting during stand.
+#[derive(Debug, Clone, Copy)]
+struct Girdle {
+    mark: Mark,
+    mass: f64,
+    stand_m: f64,
+}
+
+/// The get-up controller for the 31-body ABA cat.
+#[derive(Debug, Clone)]
+pub struct Getup {
+    pub tuning: Tuning,
+    pub legs: [Leg; 4],
+    /// Standing joint angles, rad.
+    stand: Vec<f64>,
+    /// Limb muscle group per link (`None` for axial links).
+    groups: Vec<Option<Group>>,
+    /// Axial classification per link.
+    axial: Vec<Option<Axial>>,
+    /// Key body link indices.
+    pelvis: usize,
+    thorax: usize,
+    head: usize,
+    /// Front (sternum) and rear (pelvis) girdles.
+    girdles: [Girdle; 2],
+    /// Standing COM height over the four paws, m.
+    standing_com_m: f64,
+    /// Total cat weight, N.
+    weight: f64,
+    /// Current phase.
+    phase: Phase,
+    /// Time spent in the current phase, s.
+    phase_t: f64,
+    /// Total elapsed controller time, s.
+    t: f64,
+    /// Girdle heights when `StandFore` / `StandAll` started.
+    rise_from: [f64; 2],
+    /// Continuous time standing criteria have held, s.
+    stood_for: f64,
+}
+
+fn legs_of(aba: &Aba) -> ([Leg; 4], Vec<Option<Group>>) {
+    let tree = &aba.tree;
+    let groups: Vec<Option<Group>> = tree
+        .links
+        .iter()
+        .map(|l| {
+            BODY.segments
+                .iter()
+                .find(|s| s.name == l.name)
+                .and_then(|s| s.hinge)
+                .map(|h| h.group)
+        })
+        .collect();
+    let legs = std::array::from_fn(|leg| {
+        let (paw_link, shape) = tree
+            .links
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| l.shapes.iter().find(|s| s.paw == Some(leg)).map(|s| (i, s)))
+            .expect("a paw");
+        let radius = f64::from(
+            shape
+                .collider
+                .shape_scaled()
+                .as_ball()
+                .map_or(0.0, |b| b.radius),
+        );
+        let mut hinges = Vec::new();
+        let mut at = Some(paw_link);
+        while let Some(i) = at {
+            match groups[i] {
+                Some(Group::Lumbar) => break,
+                Some(g) => hinges.push((i, g, role_of(g))),
+                None => {}
+            }
+            at = tree.links[i].parent;
+        }
+        hinges.reverse();
+        Leg {
+            fore: hinges.iter().any(|h| h.2 == Role::Elbow),
+            hinges,
+            paw: (paw_link, shape.offset, radius),
+        }
+    });
+    (legs, groups)
+}
+
+impl Getup {
+    /// Builds the controller for `aba`'s cat, referencing `standing` (the same tree standing on level ground).
+    pub fn new(aba: &Aba, standing: &mut Aba, tuning: Tuning) -> Self {
+        let (legs, groups) = legs_of(aba);
+        let axial: Vec<Option<Axial>> = aba.tree.links.iter().map(|l| axial_of(&l.name)).collect();
+        let link = |n: &str| {
+            aba.tree
+                .index(n)
+                .unwrap_or_else(|| panic!("no link named {n}"))
+        };
+        let pelvis = link("pelvis");
+        let thorax = link("thorax_2");
+        let head = link("head");
+
+        let states = standing.states();
+        let (mass, com, _) = centre_of_mass(standing, &states);
+        let paws: [DVec3; 4] = std::array::from_fn(|leg| {
+            let (l, offset, r) = legs[leg].paw;
+            let (at, rot, ..) = states[l];
+            at + rot * offset - DVec3::Y * r
+        });
+        let floor = paws.iter().map(|p| p.y).sum::<f64>() / 4.0;
+        let standing_com_m = com.y - floor;
+        let (fz, hz) = ((paws[0].z + paws[1].z) / 2.0, (paws[2].z + paws[3].z) / 2.0);
+        let front = ((hz - com.z) / (hz - fz)).clamp(0.0, 1.0);
+        let sternum_mark = sternum(aba)[0];
+        let pelvis_mark = Mark {
+            link: pelvis,
+            rest: aba.tree.links[pelvis].origin,
+        };
+        let height = |m: Mark| m.at(standing, &states).0.y - floor;
+        let girdles = [
+            Girdle {
+                mark: sternum_mark,
+                mass: mass * front,
+                stand_m: height(sternum_mark),
+            },
+            Girdle {
+                mark: pelvis_mark,
+                mass: mass * (1.0 - front),
+                stand_m: height(pelvis_mark),
+            },
+        ];
+
+        Self {
+            tuning,
+            legs,
+            stand: standing.q.clone(),
+            groups,
+            axial,
+            pelvis,
+            thorax,
+            head,
+            girdles,
+            standing_com_m,
+            weight: mass * aba.settings.gravity,
+            phase: Phase::Standing,
+            phase_t: 0.0,
+            t: 0.0,
+            rise_from: [girdles[0].stand_m, girdles[1].stand_m],
+            stood_for: 0.0,
+        }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    pub fn weight(&self) -> f64 {
+        self.weight
+    }
+
+    pub fn standing_com_m(&self) -> f64 {
+        self.standing_com_m
+    }
+
+    /// True once the cat has met the stance controller's standing criteria continuously for `settle_s`.
+    pub fn ready_for_stance(&self) -> bool {
+        matches!(self.phase, Phase::HandOff | Phase::Standing)
+    }
+
+    /// Each paw's lowest point and velocity, world.
+    pub fn paws(&self, aba: &Aba, states: &States) -> [(DVec3, DVec3); 4] {
+        std::array::from_fn(|leg| {
+            let (link, offset, r) = self.legs[leg].paw;
+            let c = Mark {
+                link,
+                rest: aba.tree.links[link].origin + offset,
+            }
+            .at(aba, states);
+            (c.0 - DVec3::Y * r, c.1)
+        })
+    }
+
+    /// Detects whether the cat is currently "down" from trunk orientation, COM height, and paw loading.
+    pub fn sense_down(&self, aba: &Aba, states: &States) -> DownState {
+        let pelvis_rot = states[self.pelvis].1;
+        let thorax_rot = states[self.thorax].1;
+        let pelvis_up_y = (pelvis_rot * DVec3::Y).y;
+        let thorax_up_y = (thorax_rot * DVec3::Y).y;
+        let roll_rad = body_roll(thorax_rot);
+        let pitch_rad = 0.5 * (body_pitch(pelvis_rot) + body_pitch(thorax_rot));
+        let paws_loaded = aba
+            .paw_forces
+            .iter()
+            .filter(|f| f.y > TOUCH_BW * self.weight)
+            .count();
+        let (_, com, _) = centre_of_mass(aba, states);
+        let paws = self.paws(aba, states);
+        let paws_y = paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0;
+        let com_above_paws_m = com.y - paws_y;
+        let upright_cos = f64::from(UPRIGHT_DEG).to_radians().cos();
+        let tilted = pelvis_up_y < upright_cos || thorax_up_y < upright_cos;
+        let low = com_above_paws_m < 0.72 * self.standing_com_m;
+        let unsupported = paws_loaded < 3 && com_above_paws_m < 0.85 * self.standing_com_m;
+        DownState {
+            pelvis_up_y,
+            thorax_up_y,
+            roll_rad,
+            pitch_rad,
+            paws_loaded,
+            com_above_paws_m,
+            is_down: tilted || low || unsupported,
+        }
+    }
+
+    /// Convenience predicate for `landing` and the game: true if the cat is down and needs get-up.
+    pub fn is_down(&self, aba: &mut Aba) -> bool {
+        let states = aba.states();
+        self.sense_down(aba, &states).is_down
+    }
+
+    /// Stance controller's standing criteria (matches `landing::scenes` standing gate).
+    pub fn is_standing(&self, aba: &Aba, states: &States) -> bool {
+        let (_, com, com_v) = centre_of_mass(aba, states);
+        let paws = self.paws(aba, states);
+        let paws_y = paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0;
+        let upright_cos = f64::from(UPRIGHT_DEG).to_radians().cos();
+        let pelvis_up = (states[self.pelvis].1 * DVec3::Y).y;
+        let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
+        aba.paw_forces.iter().all(|f| f.y > TOUCH_BW * self.weight)
+            && pelvis_up > upright_cos
+            && thorax_up > upright_cos
+            && com_v.length() < STILL_MPS
+            && com.y - paws_y > HEIGHT_SHARE * self.standing_com_m
+    }
+
+    /// Explicitly engages the get-up controller from `aba`'s current state (for `landing` or game hand-off).
+    pub fn engage(&mut self, aba: &mut Aba) {
+        let states = aba.states();
+        let down = self.sense_down(aba, &states);
+        self.stood_for = 0.0;
+        self.phase_t = 0.0;
+        if !down.is_down && self.is_standing(aba, &states) {
+            self.phase = Phase::HandOff;
+            return;
+        }
+        let pelvis_roll = body_roll(states[self.pelvis].1);
+        let thorax_roll = body_roll(states[self.thorax].1);
+        let max_roll = pelvis_roll.abs().max(thorax_roll.abs());
+        if max_roll > 38.0_f64.to_radians() {
+            // Choose shortest roll direction toward the legs (preferring thorax orientation when split).
+            let dir = choose_roll_dir(if thorax_roll.abs() >= 15.0_f64.to_radians() {
+                thorax_roll
+            } else {
+                pelvis_roll
+            });
+            self.phase = Phase::RollToSternal {
+                dir,
+                untwist: false,
+            };
+        } else {
+            self.phase = Phase::Gather;
+        }
+    }
+
+    fn set_phase(&mut self, next: Phase) {
+        if self.phase != next {
+            self.phase = next;
+            self.phase_t = 0.0;
+        }
+    }
+
+    /// Steps the get-up controller by `dt`, setting `aba.drives` (all muscle-capped) and returning `Status`.
+    pub fn step(&mut self, aba: &mut Aba, dt: f64) -> Status {
+        let states = aba.states();
+        let down = self.sense_down(aba, &states);
+        let standing_now = self.is_standing(aba, &states);
+
+        // Auto-engage if called while Standing and the cat has been knocked down.
+        if self.phase == Phase::Standing && down.is_down {
+            self.engage(aba);
+        }
+
+        // Track continuous standing duration once rising or handed off.
+        if standing_now {
+            self.stood_for += dt;
+        } else {
+            self.stood_for = 0.0;
+            if self.phase == Phase::HandOff && down.is_down {
+                self.engage(aba);
+            }
+        }
+
+        // Phase transitions.
+        let pelvis_roll = body_roll(states[self.pelvis].1);
+        let thorax_roll = body_roll(states[self.thorax].1);
+        let pelvis_up = (states[self.pelvis].1 * DVec3::Y).y;
+        let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
+        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 20°)
+        // so Gather never interrupts the roll mid-way while the pelvis is still at 35°.
+        let sternal = thorax_roll.abs() < 20.0_f64.to_radians()
+            && pelvis_roll.abs() < 20.0_f64.to_radians()
+            && thorax_up > 0.50
+            && pelvis_up > 0.50;
+
+        match self.phase {
+            Phase::Standing => {}
+            Phase::RollToSternal { dir, untwist: _ } => {
+                if sternal {
+                    self.set_phase(Phase::Gather);
+                } else if self.phase_t > 0.45
+                    && pelvis_roll.abs() < 145.0_f64.to_radians()
+                    && thorax_roll.abs() < 145.0_f64.to_radians()
+                    && choose_roll_dir(pelvis_roll) != dir
+                    && choose_roll_dir(thorax_roll) != dir
+                {
+                    // Tumbling momentum carried both girdles past ±180° onto the other side:
+                    // switch roll direction to the new shortest path toward sternal.
+                    self.set_phase(Phase::RollToSternal {
+                        dir: choose_roll_dir(pelvis_roll),
+                        untwist: false,
+                    });
+                } else if self.phase_t > 1.25 && pelvis_roll.abs() > 135.0_f64.to_radians() {
+                    // Break supine deadlock if still upside-down after a full roll cycle [E].
+                    self.set_phase(Phase::RollToSternal {
+                        dir: -dir,
+                        untwist: false,
+                    });
+                }
+            }
+            Phase::Gather => {
+                if pelvis_roll.abs() > 80.0_f64.to_radians()
+                    || thorax_roll.abs() > 80.0_f64.to_radians()
+                {
+                    let dir = choose_roll_dir(thorax_roll);
+                    self.set_phase(Phase::RollToSternal {
+                        dir,
+                        untwist: false,
+                    });
+                } else {
+                    let paws = self.paws(aba, &states);
+                    let fore_near = [0, 1]
+                        .iter()
+                        .filter(|&&l| {
+                            let g = ground_under(&aba.obstacles, paws[l].0);
+                            (paws[l].0.y - g).abs() < 0.05
+                                || aba.paw_forces[l].y > 0.02 * self.weight
+                        })
+                        .count();
+                    let hind_near = [2, 3]
+                        .iter()
+                        .filter(|&&l| {
+                            let g = ground_under(&aba.obstacles, paws[l].0);
+                            (paws[l].0.y - g).abs() < 0.05
+                                || aba.paw_forces[l].y > 0.02 * self.weight
+                        })
+                        .count();
+                    let pitch_ok = down.pitch_rad > -25.0_f64.to_radians();
+                    let roll_ok = pelvis_roll.abs() < 28.0_f64.to_radians()
+                        && thorax_roll.abs() < 28.0_f64.to_radians();
+                    if (self.phase_t >= self.tuning.gather_min_s
+                        && fore_near >= 1
+                        && hind_near >= 1
+                        && pitch_ok
+                        && roll_ok)
+                        || (self.phase_t >= self.tuning.gather_max_s && roll_ok)
+                        || self.phase_t >= self.tuning.gather_max_s + 0.35
+                    {
+                        self.rise_from = self.girdle_heights(aba, &states);
+                        self.set_phase(Phase::StandFore);
+                    }
+                }
+            }
+            Phase::StandFore => {
+                if pelvis_roll.abs() > 80.0_f64.to_radians()
+                    || thorax_roll.abs() > 80.0_f64.to_radians()
+                {
+                    let dir = choose_roll_dir(thorax_roll);
+                    self.set_phase(Phase::RollToSternal {
+                        dir,
+                        untwist: false,
+                    });
+                } else if self.phase_t >= self.tuning.fore_lead_s {
+                    self.rise_from[1] = self.girdle_heights(aba, &states)[1];
+                    self.set_phase(Phase::StandAll);
+                }
+            }
+            Phase::StandAll => {
+                if pelvis_roll.abs() > 80.0_f64.to_radians()
+                    || thorax_roll.abs() > 80.0_f64.to_radians()
+                {
+                    let dir = choose_roll_dir(thorax_roll);
+                    self.set_phase(Phase::RollToSternal {
+                        dir,
+                        untwist: false,
+                    });
+                } else if self.stood_for >= self.tuning.settle_s {
+                    self.set_phase(Phase::HandOff);
+                }
+            }
+            Phase::HandOff => {}
+        }
+
+        // Compute and apply muscle-capped joint drives for the active phase.
+        match self.phase {
+            Phase::Standing | Phase::HandOff => self.drive_stance_hold(aba, &states),
+            Phase::RollToSternal { dir, untwist } => self.drive_roll(aba, &states, dir, untwist),
+            Phase::Gather => self.drive_gather(aba, &states, down.pitch_rad),
+            Phase::StandFore => self.drive_stand(aba, &states, true),
+            Phase::StandAll => self.drive_stand(aba, &states, false),
+        }
+
+        self.phase_t += dt;
+        self.t += dt;
+
+        if matches!(self.phase, Phase::HandOff | Phase::Standing) && standing_now {
+            Status::HandOffToStance
+        } else {
+            Status::Active(self.phase)
+        }
+    }
+
+    fn girdle_heights(&self, aba: &Aba, states: &States) -> [f64; 2] {
+        let paws = self.paws(aba, states);
+        std::array::from_fn(|k| {
+            let (p, _) = self.girdles[k].mark.at(aba, states);
+            let pair = if k == 0 { [0, 1] } else { [2, 3] };
+            let floor = pair
+                .iter()
+                .map(|&l| {
+                    let g = ground_under(&aba.obstacles, paws[l].0);
+                    if g.is_finite() { g } else { paws[l].0.y }
+                })
+                .sum::<f64>()
+                / 2.0;
+            (p.y - floor).max(0.02)
+        })
+    }
+
+    /// Drives the neck and head to lift away from the ground and orient upright, so the head is never
+    /// driven into the ground in any phase.
+    fn head_lift_target(
+        &self,
+        aba: &Aba,
+        states: &States,
+        i: usize,
+        ax: Axial,
+        roll_dir: f64,
+    ) -> f64 {
+        let l = &aba.tree.links[i];
+        let (head_at, head_rot, ..) = states[self.head];
+        let head_com =
+            head_at + head_rot * (aba.tree.links[self.head].com - aba.tree.links[self.head].origin);
+        let (j_at, j_rot, ..) = states[i];
+        let axis_w = j_rot * l.axis;
+        // Positive torque about `axis_w` lifts the head COM if `(axis_w × (head_com - j_at)).y > 0`.
+        let lift_sens = axis_w.cross(head_com - j_at).y;
+        let head_clear = head_com.y - ground_under(&aba.obstacles, head_com);
+
+        match ax {
+            Axial::NeckHeadPitch => {
+                // Always lift head away from ground when low or pitched nose-down.
+                let base = if head_clear < 0.14 {
+                    if lift_sens >= 0.0 { 0.65 } else { -0.45 }
+                } else {
+                    0.20
+                };
+                share_angle(base, l.lo, l.hi)
+            }
+            Axial::NeckHeadRoll => {
+                // Cranial-first righting: roll head toward upright.
+                let head_roll = body_roll(head_rot);
+                let target_share = if head_roll.abs() > 15.0_f64.to_radians() {
+                    roll_dir * (head_roll.abs() / std::f64::consts::FRAC_PI_2).clamp(0.3, 0.85)
+                } else {
+                    0.0
+                };
+                share_angle(target_share, l.lo, l.hi)
+            }
+            Axial::NeckHeadYaw => {
+                // When very low on side/back, slight yaw lift away from floor; otherwise centered.
+                if head_clear < 0.10 && lift_sens.abs() > 0.02 {
+                    share_angle(0.45 * lift_sens.signum(), l.lo, l.hi)
+                } else {
+                    self.stand[i]
+                }
+            }
+            _ => self.stand[i],
+        }
+    }
+
+    fn drive_roll(&self, aba: &mut Aba, states: &States, dir: f64, _pelvis_ready: bool) {
+        let tune = self.tuning;
+        let plan = tune.roll;
+        // Smooth 3-keyframe cranial-first dynamic roll:
+        // [0..t1]: neutral -> k1 (wind-up), [t1..t2]: k1 -> k2 (forequarters to sternal),
+        // [t2..t3]: k2 -> k3 (spine untwist, hindquarters follow to sternal),
+        // [t3..t3+0.40]: hold k3, then cycle smoothly ONLY if still far from sternal.
+        let near_sternal = body_roll(states[self.thorax].1).abs() < 30.0_f64.to_radians()
+            && body_roll(states[self.pelvis].1).abs() < 40.0_f64.to_radians();
+        let cycle = plan.t3 + 0.40;
+        let tc = if near_sternal && self.phase_t >= plan.t3 {
+            plan.t3
+        } else {
+            self.phase_t % cycle
+        };
+        let key = if self.phase_t < plan.t1 {
+            let u = smoothstep(self.phase_t / plan.t1.max(0.05));
+            RollKey::lerp(RollKey::from_slice(&[0.0; RollKey::N]), plan.k1, u)
+        } else if tc < plan.t1 {
+            let u = smoothstep(tc / plan.t1.max(0.05));
+            RollKey::lerp(plan.k3, plan.k1, u)
+        } else if tc < plan.t2 {
+            let u = smoothstep((tc - plan.t1) / (plan.t2 - plan.t1).max(0.05));
+            RollKey::lerp(plan.k1, plan.k2, u)
+        } else {
+            let u = smoothstep((tc - plan.t2) / (plan.t3 - plan.t2).max(0.05));
+            RollKey::lerp(plan.k2, plan.k3, u)
+        };
+
+        let lumbar_s = mean_strength(Group::Lumbar);
+        for i in 1..aba.n() {
+            if aba.tree.is_sling(i) || self.groups[i].is_some() {
+                continue;
+            }
+            let l = &aba.tree.links[i];
+            let ax = match self.axial[i] {
+                Some(a) => a,
+                None => continue,
+            };
+            if ax == Axial::Tail {
+                aba.drives[i] = Drive::Law {
+                    k: 1.2,
+                    c: 0.15,
+                    theta_eq: self.stand[i],
+                    group: None,
+                };
+                continue;
+            }
+            let is_lumbar = l.name.starts_with("lumbar");
+            let is_neck = matches!(
+                ax,
+                Axial::NeckHeadPitch | Axial::NeckHeadRoll | Axial::NeckHeadYaw
+            );
+            let k = tune.hold
+                * tune.spine_share
+                * lumbar_s
+                * if is_lumbar && ax == Axial::SpineRoll {
+                    0.35
+                } else if is_lumbar {
+                    0.55
+                } else if is_neck {
+                    0.40
+                } else {
+                    1.0
+                };
+            let damp_s = if is_neck {
+                0.22
+            } else if is_lumbar {
+                0.14
+            } else {
+                0.10
+            };
+            let theta_eq = match ax {
+                Axial::SpineRoll => {
+                    let s = if is_lumbar {
+                        key.spine_roll * 0.40
+                    } else {
+                        key.spine_roll
+                    };
+                    share_angle(dir * s, l.lo, l.hi)
+                }
+                Axial::SpinePitch => {
+                    let s = if is_lumbar {
+                        key.spine_pitch * 0.70
+                    } else {
+                        key.spine_pitch * 0.85
+                    };
+                    share_angle(s, l.lo, l.hi)
+                }
+                Axial::SpineYaw => {
+                    let s = if is_lumbar {
+                        key.spine_yaw * 0.70
+                    } else {
+                        key.spine_yaw * 0.85
+                    };
+                    share_angle(dir * s, l.lo, l.hi)
+                }
+                Axial::NeckHeadPitch | Axial::NeckHeadRoll | Axial::NeckHeadYaw => {
+                    self.head_lift_target(aba, states, i, ax, dir)
+                }
+                Axial::Tail => self.stand[i],
+            };
+            aba.drives[i] = Drive::Law {
+                k,
+                c: k * damp_s,
+                theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
+                group: Some(Group::Lumbar),
+            };
+        }
+
+        // Jacobian roll-assist on any grounded paw whose upward ground reaction force creates
+        // torque in the desired `dir * spine_z` roll direction.
+        let paws = self.paws(aba, states);
+        let (_, com, _) = centre_of_mass(aba, states);
+        let spine_z = (states[self.pelvis].1 * DVec3::Z).normalize_or(DVec3::Z);
+        let tau_dir = spine_z * dir;
+
+        // dir < 0 => rolling over LEFT side (target = LEFT [0,2], opposite = RIGHT [1,3]).
+        // dir > 0 => rolling over RIGHT side (target = RIGHT [1,3], opposite = LEFT [0,2]).
+        let target_is_left = dir < 0.0;
+        for leg in 0..4 {
+            let is_left = leg == 0 || leg == 2;
+            let is_target = is_left == target_is_left;
+            let p = paws[leg].0;
+            let grounded = aba.paw_forces[leg].y > 0.01 * self.weight;
+            let f_assist = if grounded {
+                let r = p - com;
+                let dir_f = tau_dir.cross(r);
+                if dir_f.y > 0.01 {
+                    let unit = dir_f.normalize();
+                    let fy = (unit.y * 0.40 * self.weight).max(0.0);
+                    let fh = DVec3::new(unit.x, 0.0, unit.z) * (0.40 * self.weight);
+                    let max_h = 0.6 * fy;
+                    let fh = if fh.length() > max_h {
+                        fh.normalize() * max_h
+                    } else {
+                        fh
+                    };
+                    DVec3::new(fh.x, fy, fh.z)
+                } else {
+                    DVec3::ZERO
+                }
+            } else {
+                DVec3::ZERO
+            };
+
+            for &(i, group, role) in &self.legs[leg].hinges {
+                let l = &aba.tree.links[i];
+                let s = mean_strength(group);
+                let k = tune.hold * tune.roll_share * s;
+                let share = match (is_target, role) {
+                    (true, Role::Abduction) => key.tgt_fore_abd,
+                    (false, Role::Abduction) => key.opp_fore_abd,
+                    (true, Role::Scapula) => -0.25 * key.tgt_fore_sh,
+                    (true, Role::Shoulder) => key.tgt_fore_sh,
+                    (true, Role::Elbow) => key.tgt_fore_el,
+                    (true, Role::Hip) => key.tgt_hind_hip,
+                    (true, Role::Knee) => key.tgt_hind_kn,
+                    (true, Role::Ankle) => -key.tgt_hind_kn,
+                    (false, Role::Scapula) => -0.25 * key.opp_fore_sh,
+                    (false, Role::Shoulder) => key.opp_fore_sh,
+                    (false, Role::Elbow) => key.opp_fore_el,
+                    (false, Role::Hip) => key.opp_hind_hip,
+                    (false, Role::Knee) => key.opp_hind_kn,
+                    (false, Role::Ankle) => -key.opp_hind_kn,
+                };
+                let share = if role == Role::Abduction && !self.legs[leg].fore {
+                    if is_target {
+                        key.tgt_hind_abd
+                    } else {
+                        key.opp_hind_abd
+                    }
+                } else {
+                    share
+                };
+                let (at, rot, ..) = states[i];
+                let axis = rot * l.axis;
+                let tau = -axis.cross(p - at).dot(f_assist);
+                let base = share_angle(share, l.lo, l.hi);
+                let theta_eq = clamp_to_range(base + tau / k, l.lo, l.hi);
+                aba.drives[i] = Drive::Law {
+                    k,
+                    c: k * 0.11,
+                    theta_eq,
+                    group: Some(group),
+                };
+            }
+        }
+    }
+
+    fn drive_gather(&self, aba: &mut Aba, states: &States, pitch_rad: f64) {
+        let tune = self.tuning;
+        let lumbar_s = mean_strength(Group::Lumbar);
+        let head_down = pitch_rad < -18.0_f64.to_radians();
+        let paws = self.paws(aba, states);
+        let (_, _, com_v) = centre_of_mass(aba, states);
+        let pelvis_roll = body_roll(states[self.pelvis].1);
+        let thorax_roll = body_roll(states[self.thorax].1);
+        let settled_roll =
+            pelvis_roll.abs() < 28.0_f64.to_radians() && thorax_roll.abs() < 28.0_f64.to_radians();
+        let flat_and_still = pelvis_roll.abs() < 15.0_f64.to_radians()
+            && thorax_roll.abs() < 15.0_f64.to_radians()
+            && com_v.length() < 0.25
+            && states[self.pelvis].3.length() < 1.0;
+        // Smooth entry ramp when arriving from a dynamic roll so the spine/limbs never snap;
+        // full authority immediately when already flat and still (e.g. belly-sprawled-flat)
+        // or bracing out of a nose-down pitch.
+        let ramp = if flat_and_still || head_down {
+            1.0
+        } else {
+            0.35 + 0.65 * smoothstep(self.phase_t / 0.20)
+        };
+
+        // Axial: smoothly straighten spine roll/yaw, lift head/neck if nose is low.
+        for i in 1..aba.n() {
+            if aba.tree.is_sling(i) || self.groups[i].is_some() {
+                continue;
+            }
+            let l = &aba.tree.links[i];
+            let ax = match self.axial[i] {
+                Some(a) => a,
+                None => continue,
+            };
+            if ax == Axial::Tail {
+                aba.drives[i] = Drive::Law {
+                    k: 1.5,
+                    c: 0.25,
+                    theta_eq: self.stand[i],
+                    group: None,
+                };
+                continue;
+            }
+            let is_lumbar = l.name.starts_with("lumbar");
+            let is_neck = matches!(
+                ax,
+                Axial::NeckHeadPitch | Axial::NeckHeadRoll | Axial::NeckHeadYaw
+            );
+            let k = tune.hold
+                * tune.spine_share
+                * lumbar_s
+                * if is_neck {
+                    0.75
+                } else if is_lumbar && ax == Axial::SpineRoll {
+                    0.35 * ramp
+                } else if is_lumbar {
+                    0.60 * ramp
+                } else {
+                    0.85 * ramp
+                };
+            let damp_s = if is_neck { 0.22 } else { 0.18 };
+            let theta_eq = match ax {
+                Axial::SpineRoll | Axial::SpineYaw => self.stand[i],
+                Axial::SpinePitch => {
+                    if head_down {
+                        // Dorsiflex spine gently to pull front end up out of a nose-down pitch.
+                        share_angle(0.35, l.lo, l.hi)
+                    } else {
+                        self.stand[i]
+                    }
+                }
+                Axial::NeckHeadPitch | Axial::NeckHeadRoll | Axial::NeckHeadYaw => {
+                    self.head_lift_target(aba, states, i, ax, 0.0)
+                }
+                Axial::Tail => self.stand[i],
+            };
+            aba.drives[i] = Drive::Law {
+                k,
+                c: k * damp_s,
+                theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
+                group: Some(Group::Lumbar),
+            };
+        }
+
+        // Limbs: settle sternal posture with soft damped compliance first, then gather paws under trunk.
+        let fore_push = if head_down {
+            0.35 * self.weight * ramp
+        } else if settled_roll {
+            0.22 * self.weight * ramp
+        } else {
+            0.0
+        };
+
+        // Gentle per-girdle differential roll stabilization only once nearly level.
+        let girdle_roll_df = |link_idx: usize, max_share: f64| -> f64 {
+            let r = body_roll(states[link_idx].1);
+            let z = (states[link_idx].1 * DVec3::Z).normalize_or(DVec3::Z);
+            let w = states[link_idx].3.dot(z);
+            ((0.30 * r + 0.06 * w) * self.weight)
+                .clamp(-max_share * self.weight, max_share * self.weight)
+        };
+        let roll_df_fore = if settled_roll {
+            girdle_roll_df(self.thorax, 0.12)
+        } else {
+            0.0
+        };
+        let roll_df_hind = if settled_roll {
+            girdle_roll_df(self.pelvis, 0.12)
+        } else {
+            0.0
+        };
+
+        for leg in 0..4 {
+            let is_fore = self.legs[leg].fore;
+            let is_left = leg == 0 || leg == 2;
+            let roll_df = if is_fore { roll_df_fore } else { roll_df_hind };
+            let p = paws[leg].0;
+            let grounded = aba.paw_forces[leg].y > 0.02 * self.weight;
+            // Gentle horizontal braking on grounded paws to stop sliding/tumbling.
+            let f_horiz = if grounded {
+                DVec3::new(-com_v.x, 0.0, -com_v.z) * (self.weight / aba.settings.gravity) * 0.8
+            } else {
+                DVec3::ZERO
+            };
+            let base_y = if is_fore {
+                fore_push
+            } else if settled_roll {
+                0.20 * self.weight * ramp
+            } else {
+                0.0
+            };
+            let need_tuck = flat_and_still && self.phase_t < 0.24;
+            let push_y = if grounded {
+                (base_y + if is_left { roll_df } else { -roll_df }).max(0.0)
+            } else {
+                0.0
+            };
+            let f_push = DVec3::new(f_horiz.x, push_y, f_horiz.z);
+            for &(i, group, role) in &self.legs[leg].hinges {
+                let l = &aba.tree.links[i];
+                let s = mean_strength(group);
+                let k = tune.hold * tune.gather_share * s * ramp;
+                let (at, rot, ..) = states[i];
+                let axis = rot * l.axis;
+                let tau = -axis.cross(p - at).dot(f_push);
+                // If the pelvis is still finishing its roll (> 22°) while the thorax is sternal,
+                // tuck the downside hind leg out from underneath so spine untwisting flattens the pelvis.
+                let hind_downside = !is_fore
+                    && pelvis_roll.abs() > 22.0_f64.to_radians()
+                    && ((pelvis_roll > 0.0) == is_left);
+                let target_pose = if is_fore && head_down {
+                    Pose {
+                        scapula: self.stand[i],
+                        shoulder: 0.35,
+                        elbow: 0.55,
+                        hip: tune.gather.hip,
+                        knee: tune.gather.knee,
+                        ankle: tune.gather.ankle,
+                    }
+                } else if hind_downside || need_tuck {
+                    // Brief tight tuck unweights stretched-out or splayed paws so they slide under the girdles.
+                    tune.roll_tuck
+                } else {
+                    tune.gather
+                };
+                let abd = if hind_downside || need_tuck {
+                    share_angle(-0.35, l.lo, l.hi)
+                } else {
+                    self.stand[i]
+                };
+                let base = pose_angle(role, &target_pose, abd);
+                let theta_eq = clamp_to_range(base + tau / k, l.lo, l.hi);
+                let limb_damp = if need_tuck { 0.10 } else { 0.16 };
+                aba.drives[i] = Drive::Law {
+                    k,
+                    c: k * limb_damp,
+                    theta_eq,
+                    group: Some(group),
+                };
+            }
+        }
+    }
+
+    fn drive_stand(&self, aba: &mut Aba, states: &States, fore_only: bool) {
+        let tune = self.tuning;
+        let g = aba.settings.gravity;
+        let paws = self.paws(aba, states);
+        let (mass, com, com_v) = centre_of_mass(aba, states);
+        let lumbar_s = mean_strength(Group::Lumbar);
+
+        // Axial hinges: return smoothly to standing posture while keeping head clear of ground.
+        for i in 1..aba.n() {
+            if aba.tree.is_sling(i) || self.groups[i].is_some() {
+                continue;
+            }
+            let l = &aba.tree.links[i];
+            let ax = match self.axial[i] {
+                Some(a) => a,
+                None => continue,
+            };
+            if ax == Axial::Tail {
+                aba.drives[i] = Drive::Law {
+                    k: 1.5,
+                    c: 0.25,
+                    theta_eq: self.stand[i],
+                    group: None,
+                };
+                continue;
+            }
+            let k = tune.hold * lumbar_s;
+            let theta_eq = match ax {
+                Axial::NeckHeadPitch => {
+                    let (head_at, head_rot, ..) = states[self.head];
+                    let head_com = head_at
+                        + head_rot
+                            * (aba.tree.links[self.head].com - aba.tree.links[self.head].origin);
+                    let clear = head_com.y - ground_under(&aba.obstacles, head_com);
+                    if clear < 0.12 {
+                        self.head_lift_target(aba, states, i, ax, 0.0)
+                    } else {
+                        self.stand[i]
+                    }
+                }
+                _ => self.stand[i],
+            };
+            aba.drives[i] = Drive::Law {
+                k,
+                c: k * tune.hold_damping_s,
+                theta_eq: clamp_to_range(theta_eq, l.lo, l.hi),
+                group: Some(Group::Lumbar),
+            };
+        }
+
+        // Progress [0..1] for fore girdle (0) and hind girdle (1): fore leads by `fore_lead_s`.
+        let u_fore = if fore_only {
+            (self.phase_t / tune.rise_s).clamp(0.0, 1.0)
+        } else {
+            ((self.phase_t + tune.fore_lead_s) / tune.rise_s).clamp(0.0, 1.0)
+        };
+        let u_hind = if fore_only {
+            0.0
+        } else {
+            (self.phase_t / tune.rise_s).clamp(0.0, 1.0)
+        };
+        let u = [u_fore, u_hind];
+
+        // Vertical girdle forces (critically damped spring along smoothstep ramp, as in `landing`).
+        let heights = self.girdle_heights(aba, states);
+        let w = std::f64::consts::TAU * tune.rise_hz;
+        let fy: [f64; 2] = std::array::from_fn(|k| {
+            let gd = &self.girdles[k];
+            let (_, v) = gd.mark.at(aba, states);
+            let s = smoothstep(u[k]);
+            let ds = if (0.0..1.0).contains(&u[k]) {
+                6.0 * u[k] * (1.0 - u[k]) / tune.rise_s
+            } else {
+                0.0
+            };
+            let target = self.rise_from[k] + (gd.stand_m * 1.04 - self.rise_from[k]) * s;
+            let rate = (gd.stand_m * 1.04 - self.rise_from[k]) * ds;
+            gd.mass * (g + w * w * (target - heights[k]) + 2.0 * w * (rate - v.y)).max(0.0)
+        });
+
+        // Horizontal COM stabilization over the grounded paws' centroid.
+        let grounded_paws: Vec<DVec3> = (0..4)
+            .filter(|&l| aba.paw_forces[l].y > 0.02 * self.weight)
+            .map(|l| paws[l].0)
+            .collect();
+        let n_ground = grounded_paws.len();
+        let f_horiz_total = if n_ground >= 2 {
+            let center = grounded_paws.iter().copied().sum::<DVec3>() / n_ground as f64;
+            let err = DVec3::new(center.x - com.x, 0.0, center.z - com.z);
+            let vel = DVec3::new(com_v.x, 0.0, com_v.z);
+            let f = mass * (tune.horiz_center * err - tune.horiz_damp * vel);
+            // Cap horizontal virtual force to friction cone (~0.45 BW) so paws don't slip.
+            let max_h = 0.45 * self.weight;
+            if f.length() > max_h {
+                f.normalize() * max_h
+            } else {
+                f
+            }
+        } else {
+            DVec3::ZERO
+        };
+
+        // Gentle per-girdle differential roll stabilization during rise.
+        let girdle_roll_df = |link_idx: usize, max_share: f64| -> f64 {
+            let r = body_roll(states[link_idx].1);
+            let z = (states[link_idx].1 * DVec3::Z).normalize_or(DVec3::Z);
+            let w = states[link_idx].3.dot(z);
+            ((0.40 * r + 0.07 * w) * self.weight)
+                .clamp(-max_share * self.weight, max_share * self.weight)
+        };
+        let roll_df_fore = girdle_roll_df(self.thorax, 0.15);
+        let roll_df_hind = girdle_roll_df(self.pelvis, 0.15);
+
+        for leg in 0..4 {
+            let k_girdle = if self.legs[leg].fore { 0 } else { 1 };
+            let is_left = leg == 0 || leg == 2;
+            let roll_df = if k_girdle == 0 {
+                roll_df_fore
+            } else {
+                roll_df_hind
+            };
+            let pair = if self.legs[leg].fore { [0, 1] } else { [2, 3] };
+            let pair_grounded = pair
+                .iter()
+                .filter(|&&l| aba.paw_forces[l].y > 0.02 * self.weight)
+                .count()
+                .max(1);
+            let is_grounded = aba.paw_forces[leg].y > 0.02 * self.weight;
+            let push_y = if is_grounded {
+                (fy[k_girdle] / pair_grounded as f64 + if is_left { roll_df } else { -roll_df })
+                    .max(0.0)
+            } else {
+                0.0
+            };
+            let push_h = if is_grounded && n_ground > 0 {
+                f_horiz_total / n_ground as f64
+            } else {
+                DVec3::ZERO
+            };
+            let push = DVec3::new(push_h.x, push_y, push_h.z);
+            let s_ramp = smoothstep(u[k_girdle]);
+            let p = paws[leg].0;
+            for &(i, group, role) in &self.legs[leg].hinges {
+                let l = &aba.tree.links[i];
+                let s = mean_strength(group);
+                let hold_k = tune.hold * s;
+                let k = hold_k * (tune.gather_share + (1.0 - tune.gather_share) * s_ramp);
+                let (at, rot, ..) = states[i];
+                let axis = rot * l.axis;
+                let tau = -axis.cross(p - at).dot(push);
+                let gather_a = pose_angle(role, &tune.gather, self.stand[i]);
+                let s_joint = if role == Role::Ankle {
+                    smoothstep((u[k_girdle] * 1.5).min(1.0))
+                } else {
+                    s_ramp
+                };
+                let mut base = gather_a + (self.stand[i] - gather_a) * s_joint;
+                if role == Role::Ankle && heights[1] < self.girdles[1].stand_m * 0.92 {
+                    base -= 0.25 * s_joint;
+                }
+                // Do not clamp `base + tau / k` to `[l.lo, l.hi]`: as in `landing::Landing`,
+                // `theta_eq` is a virtual spring target producing gravity-compensation torque `tau`
+                // (capped by `Caps::Hill` in the plant); clamping chops off support torque near limits.
+                let theta_eq = clamp_to_range(base, l.lo, l.hi) + (tau / k).clamp(-1.5, 1.5);
+                aba.drives[i] = Drive::Law {
+                    k,
+                    c: k * tune.hold_damping_s,
+                    theta_eq,
+                    group: Some(group),
+                };
+            }
+        }
+    }
+
+    fn drive_stance_hold(&self, aba: &mut Aba, states: &States) {
+        let tune = self.tuning;
+        let lumbar_s = mean_strength(Group::Lumbar);
+        for i in 1..aba.n() {
+            if aba.tree.is_sling(i) || self.groups[i].is_some() {
+                continue;
+            }
+            if self.axial[i] == Some(Axial::Tail) {
+                aba.drives[i] = Drive::Law {
+                    k: 1.5,
+                    c: 0.25,
+                    theta_eq: self.stand[i],
+                    group: None,
+                };
+                continue;
+            }
+            let k = tune.hold * lumbar_s;
+            aba.drives[i] = Drive::Law {
+                k,
+                c: k * tune.hold_damping_s,
+                theta_eq: self.stand[i],
+                group: Some(Group::Lumbar),
+            };
+        }
+        // Hold standing posture with gentle vertical + horizontal support damping so the cat stays still.
+        let paws = self.paws(aba, states);
+        let (mass, com, com_v) = centre_of_mass(aba, states);
+        let grounded: Vec<DVec3> = (0..4)
+            .filter(|&l| aba.paw_forces[l].y > 0.02 * self.weight)
+            .map(|l| paws[l].0)
+            .collect();
+        let n_ground = grounded.len();
+        let f_horiz = if n_ground >= 2 {
+            let center = grounded.iter().copied().sum::<DVec3>() / n_ground as f64;
+            let err = DVec3::new(center.x - com.x, 0.0, center.z - com.z);
+            let vel = DVec3::new(com_v.x, 0.0, com_v.z);
+            mass * (tune.horiz_center * err - tune.horiz_damp * vel)
+        } else {
+            DVec3::ZERO
+        };
+
+        let heights = self.girdle_heights(aba, states);
+        let fy: [f64; 2] = std::array::from_fn(|k| {
+            let gd = &self.girdles[k];
+            let (_, v) = gd.mark.at(aba, states);
+            gd.mass
+                * (aba.settings.gravity + 28.0 * (gd.stand_m * 1.02 - heights[k]) - 12.0 * v.y)
+                    .max(0.0)
+        });
+
+        for leg in 0..4 {
+            let k_girdle = if self.legs[leg].fore { 0 } else { 1 };
+            let push_y = fy[k_girdle] / 2.0;
+            let push_h = if n_ground > 0 && aba.paw_forces[leg].y > 0.02 * self.weight {
+                f_horiz / n_ground as f64
+            } else {
+                DVec3::ZERO
+            };
+            let push = DVec3::new(push_h.x, push_y, push_h.z);
+            let p = paws[leg].0;
+            for &(i, group, _) in &self.legs[leg].hinges {
+                let l = &aba.tree.links[i];
+                let k = tune.hold * mean_strength(group);
+                let (at, rot, ..) = states[i];
+                let axis = rot * l.axis;
+                let tau = -axis.cross(p - at).dot(push);
+                aba.drives[i] = Drive::Law {
+                    k,
+                    c: k * tune.hold_damping_s,
+                    theta_eq: self.stand[i] + tau / k,
+                    group: Some(group),
+                };
+            }
+        }
+    }
+}

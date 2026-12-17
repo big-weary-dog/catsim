@@ -27,9 +27,14 @@
 //!    each other along the light chains, are solved together with the contacts held: subspace minimisation
 //!    with a primal-dual active-set update (`Settings::active_set_passes`), kept only if it lowers the error.
 //! 3. **Integration**: q̇ then q; the root's pose along its twist's screw (the exponential map on SE(3)).
-//!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
-//!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no
-//!    moment there, so it is exactly conserved.
+//!    The base's state across substeps is the cat's momentum about its centre of mass, angular and linear
+//!    (`Held`), not its root's twist: the root's position and orientation are cyclic coordinates (the
+//!    Lagrangian does not depend on them), so their momenta change only by the external impulses, which
+//!    each substep sums exactly into them (gravity, the contacts' rows and the applied forces; limits and
+//!    drives are internal). The root's twist is rebuilt from them and the hinges' rates through the whole
+//!    cat's inertia at the new configuration (reduction by the base's symmetry, the mechanical connection:
+//!    Marsden & Ratiu 1999, *Introduction to Mechanics and Symmetry*, §2.9 and Routh's method). So the
+//!    momentum about the centre of mass is conserved in flight to rounding, whatever the shape does.
 
 use avian3d::parry::shape::SharedShape;
 use avian3d::prelude::{ColliderAabb, ContactManifold, SimpleCollider};
@@ -117,8 +122,6 @@ pub struct Settings {
     /// Fixed-point passes of the velocity-product terms at the substep's mean velocity; 1 takes them at
     /// its start (semi-implicit Euler).
     pub midpoint_passes: usize,
-    /// Whether flight keeps the cat's momentum about its centre of mass exactly.
-    pub keep_momentum: bool,
     /// The paws' pad, or rigid paws.
     pub pad: Option<Pad>,
     /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
@@ -143,7 +146,6 @@ impl Default for Settings {
             angle_margin: 0.05,
             bounce_threshold: 0.1,
             midpoint_passes: 2,
-            keep_momentum: true,
             pad: None,
             caps: Caps::current(),
         }
@@ -505,6 +507,10 @@ pub struct Aba {
     pub paw_forces: PawForces,
     pub max_penetration: f64,
     pub max_pad: f64,
+    /// The base's state: the momentum the last substep left, and the rates it was rebuilt into.
+    held: Option<Held>,
+    /// The last constraint solve's impulse from outside the cat (its contacts'), about the origin.
+    contact_impulse: Force,
     /// Whether the last substep's torque on each hinge was held at its muscles' cap (`true`) or its law.
     pub capped: Vec<bool>,
     /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
@@ -561,6 +567,17 @@ struct Motor {
     caps: FvBox,
 }
 
+/// The cat's momentum about its centre of mass, angular and linear, carried from one substep to the next,
+/// with the root twist and hinge rates it was rebuilt into: if those are changed from outside (a push, a
+/// set rate) the momentum is taken from them again.
+#[derive(Debug, Clone)]
+struct Held {
+    ang: DVec3,
+    lin: DVec3,
+    root_vel: Motion,
+    qd: Vec<f64>,
+}
+
 /// The ABA's down pass result: the root's motion and each hinge's.
 struct Response {
     root: Motion,
@@ -609,6 +626,8 @@ impl Aba {
             paw_forces: [DVec3::ZERO; 4],
             max_penetration: 0.0,
             max_pad: 0.0,
+            held: None,
+            contact_impulse: Force::ZERO,
             capped: vec![false; n],
             drive_torque: vec![0.0; n],
             spring_tension: Vec::new(),
@@ -1122,8 +1141,13 @@ impl Aba {
         let cfg = self.settings;
         self.kinematics();
         self.velocities();
-        let (mass, _, ang0, lin0) = self.momentum();
-        let pushed = self.applied.iter().any(|f| *f != Force::ZERO);
+        let (mass, c0, ang_now, lin_now) = self.momentum();
+        let (ang0, lin0) = match &self.held {
+            Some(held) if held.root_vel == self.root_vel && held.qd == self.qd => {
+                (held.ang, held.lin)
+            }
+            _ => (ang_now, lin_now),
+        };
 
         // Each drive's law acts implicitly, spring and damper at the substep's end. A muscle-driven hinge
         // whose implicit torque at the end rate, k·(θ_eq − θ) − (c + h·k)·θ̇⁺, passes its muscles' cap that
@@ -1136,7 +1160,7 @@ impl Aba {
         self.cap_rates.clone_from(&qd_start);
         let mut boxed = vec![false; n];
         let mut muscles = Vec::new();
-        let contacts = loop {
+        loop {
             // 1. Free motion.
             let motors = self.free_motion_boxed(h, &qd_start, &mut boxed, root_start);
             // The muscle rows, from the predicted rates.
@@ -1158,11 +1182,11 @@ impl Aba {
             let contacts = self.contacts(h);
             self.constrain(h, &contacts, &motors, &muscles);
             if !self.box_over_cap(h, &mut boxed) {
-                break contacts;
+                break;
             }
             (self.root_vel, self.qd) = (root_start, qd_start.clone());
             self.velocities();
-        };
+        }
         for i in 1..n {
             match self.drives[i] {
                 _ if boxed[i] => {}
@@ -1173,8 +1197,14 @@ impl Aba {
             }
             self.capped[i] &= boxed[i];
         }
-        // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
-        let flight = contacts.is_empty() && !pushed;
+        // The impulse from outside: the contacts', the applied forces' and gravity's (no moment about the
+        // centre of mass), all at the substep's starting configuration, where they acted.
+        let outside = self
+            .applied
+            .iter()
+            .fold(self.contact_impulse, |sum, f| sum + *f * h);
+        let ang = ang0 + outside.n - c0.cross(outside.f);
+        let lin = lin0 + outside.f + DVec3::NEG_Y * mass * cfg.gravity * h;
         let v_end: Vec<f64> = muscles
             .iter()
             .map(|row| row.joints.iter().map(|&(j, d)| d * self.qd[j]).sum())
@@ -1184,9 +1214,13 @@ impl Aba {
             let impulses = &self.pull_impulse[self.springs.len()..];
             actuators.after(&self.q, &self.qd, impulses, &v_end, h);
         }
-        if cfg.keep_momentum && flight {
-            self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
-        }
+        self.rebuild_base(mass, ang, lin);
+        self.held = Some(Held {
+            ang,
+            lin,
+            root_vel: self.root_vel,
+            qd: self.qd.clone(),
+        });
     }
 
     /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
@@ -1293,6 +1327,7 @@ impl Aba {
         let mut target = Vec::new();
         self.max_penetration = 0.0;
         self.max_pad = 0.0;
+        self.contact_impulse = Force::ZERO;
         for (k, c) in contacts.iter().enumerate() {
             let t = c.touch;
             let pad = cfg.pad.filter(|_| c.paw.is_some());
@@ -1821,7 +1856,10 @@ impl Aba {
         let mut joints = Vec::new();
         for (row, l) in rows {
             match row {
-                Row::Body { body, force, .. } => bodies.push((*body, *force * l)),
+                Row::Body { body, force, .. } => {
+                    self.contact_impulse += *force * l;
+                    bodies.push((*body, *force * l));
+                }
                 Row::Joint { joint, sign } => joints.push((*joint, sign * l)),
                 Row::Parts(parts) => {
                     for part in parts {
@@ -1846,9 +1884,10 @@ impl Aba {
         self.spring_tension = self.pull_impulse[..springs].iter().map(|l| l / h).collect();
     }
 
-    /// Sets the cat's momentum about its centre of mass to `ang`, `lin` by a uniform twist of the whole cat
-    /// (its root's velocity alone), at the configuration `integrate` left.
-    fn keep(&mut self, mass: f64, ang: DVec3, lin: DVec3) {
+    /// The root's twist that gives the cat momentum `ang` about its centre of mass and `lin`, with the
+    /// hinges' rates as they are, at the configuration `integrate` left: the whole cat's locked inertia
+    /// solved for the twist to add to the root's.
+    fn rebuild_base(&mut self, mass: f64, ang: DVec3, lin: DVec3) {
         self.kinematics();
         self.velocities();
         let (_, c, ang1, lin1) = self.momentum();
@@ -2272,6 +2311,48 @@ mod tests {
                 "momentum {p0} → {p1}"
             );
         }
+    }
+
+    /// A force from outside on one body, mid-tumble, changes the cat's momentum by exactly its impulse: the
+    /// linear by F·h, the angular about the centre of mass by (r − c) × F·h, the base carrying it.
+    #[test]
+    fn an_applied_force_gives_exactly_its_impulse() {
+        let mut aba = tumbling(
+            Tree::anatomy31(),
+            Settings {
+                gravity: 0.0,
+                ..Settings::default()
+            },
+        );
+        let h = 1.0 / 240.0;
+        for _ in 0..24 {
+            aba.step(h);
+        }
+        let (l0, p0) = aba.momenta();
+        let (_, c, _, _) = aba.momentum();
+        let body = aba.n() - 1;
+        let point = aba.com(body) + DVec3::new(0.01, 0.02, 0.0);
+        let force = DVec3::new(0.3, -0.2, 0.5);
+        aba.applied[body] = Force::at(point, force);
+        aba.step(h);
+        let (l1, p1) = aba.momenta();
+        let want_p = p0 + force * h;
+        assert!(
+            p1.distance(want_p) < 1e-9 * want_p.length(),
+            "{p1} vs {want_p}"
+        );
+        // The force is a fixed world wrench over the step's substeps; the centre of mass moves a little
+        // under it, so its moment about the centre of mass is near (point − c) × F·h.
+        let want_l = l0 + (point - c).cross(force) * h;
+        assert!(
+            l1.distance(want_l) < 0.05 * (want_l - l0).length() + 1e-9 * l0.length(),
+            "{l1} vs {want_l}"
+        );
+        for _ in 0..240 {
+            aba.step(h);
+        }
+        let (l2, _) = aba.momenta();
+        assert!(l2.distance(l1) < 1e-9 * l1.length(), "{l1} → {l2}");
     }
 
     /// Falling under gravity the cat keeps its angular momentum about its centre of mass, and its linear

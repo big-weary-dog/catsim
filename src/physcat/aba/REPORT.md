@@ -90,7 +90,8 @@ both engines hold the cat with a paw 3 mm over the edge and agree on where the p
 |---|---|---|
 | prototype (semi-implicit Euler) | 12.9 % | 6.6e-2 |
 | midpoint velocity | 0.47 % | 6.5e-3 |
-| midpoint velocity with momentum kept (the default) | 0.84 % | 1.3e-12 |
+| midpoint velocity with momentum kept (projected after each flight substep, until #94) | 0.84 % | 1.3e-12 |
+| midpoint velocity, the base carrying the momentum (the default) | 0.43 % | 1.9e-14 |
 | avian | −14.7 % | (not measured) |
 
 Momentum, not energy, is what aerial righting needs. The 31-body cat in the same tumble loses 35 % of its
