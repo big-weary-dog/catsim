@@ -8,6 +8,7 @@
 //! paw contacts, sets every hinge motor (`muscle::motor_setting`), and the scene script perturbs; after
 //! avian's step the harness measures (fall, slip, work, head motion) and, with `record`, writes a
 //! `telemetry::Record` from the segments' bones (`Record::from_bones`), so `analysis::metrics` scores it.
+//! `Live` is the same app stepped by its caller, the game's physcat view (`physview`).
 //!
 //! `optimise` is `catsim --physcat-optimise <p0|p1>`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
 //! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
@@ -298,8 +299,8 @@ struct Harness {
     max_joint_gap: f32,
 }
 
-/// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
-pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
+/// The harness app for `scene`, with the cat spawned and nothing stepped yet.
+fn harness_app(scene: &Scene, gains: Gains, record: bool) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -353,7 +354,12 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         cost: Cost::default(),
         max_joint_gap: 0.0,
     });
+    app
+}
 
+/// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
+pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
+    let mut app = harness_app(scene, gains, record);
     let steps = (f64::from(scene.seconds) * PHYSICS_HZ).round() as usize;
     let start = Instant::now();
     let mut updates = 0;
@@ -376,6 +382,66 @@ pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
         fell_at: h.fell_at,
         max_joint_gap: h.max_joint_gap,
         step_seconds,
+    }
+}
+
+/// The harness stepped by its caller, one physics step per `step`, for the game's physcat view: `run`'s app
+/// on its own ground, standing at yaw 0, with the intent and pushes given from outside and no record.
+pub struct Live(App);
+
+impl Live {
+    pub fn new(gains: Gains) -> Self {
+        let scene = Scene {
+            name: "live",
+            seconds: f32::INFINITY,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        Self(harness_app(&scene, gains, false))
+    }
+
+    /// One physics step towards `intent`.
+    pub fn step(&mut self, intent: Intent) {
+        let mut h = self.0.world_mut().resource_mut::<Harness>();
+        h.scene.speed = vec![(0.0, intent.speed)];
+        h.scene.yaw = intent.heading;
+        self.0.update();
+    }
+
+    /// A velocity change given to both trunk halves at once, as `Perturbation::Push`.
+    pub fn push(&mut self, dv: Vec3) {
+        let world = self.0.world_mut();
+        let halves = [REAR, FRONT].map(|i| world.resource::<Harness>().bodies[i]);
+        for e in halves {
+            if let Some(mut v) = world.get_mut::<LinearVelocity>(e) {
+                v.0 += dv;
+            }
+        }
+    }
+
+    /// Every segment's state, by segment index.
+    pub fn segments(&mut self) -> Vec<SegmentState> {
+        let world = self.0.world_mut();
+        let mut states = world.query::<BodyState>();
+        let h = world.resource::<Harness>();
+        h.bodies
+            .iter()
+            .map(|e| {
+                let (p, r, v, w) = states.get(world, *e).expect("segment body");
+                SegmentState {
+                    pos: p.0,
+                    rot: r.0,
+                    vel: v.0,
+                    ang: w.0,
+                }
+            })
+            .collect()
+    }
+
+    /// When a trunk half first tipped past `UPRIGHT_DEG`, s.
+    pub fn fell_at(&self) -> Option<f32> {
+        self.0.world().resource::<Harness>().fell_at
     }
 }
 

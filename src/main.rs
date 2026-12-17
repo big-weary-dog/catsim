@@ -7,6 +7,7 @@ mod cat;
 mod input;
 mod movement;
 mod physcat;
+mod physview;
 mod pose;
 #[allow(dead_code, reason = "reference data is consumed by later tasks")]
 mod reference;
@@ -46,6 +47,7 @@ fn main() -> AppExit {
             capture::CapturePlugin,
             telemetry::TelemetryPlugin,
             analysis::AnalysisPlugin,
+            physview::PhysViewPlugin,
         ))
         .run()
 }
