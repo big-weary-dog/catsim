@@ -12,10 +12,11 @@ use std::path::PathBuf;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
-use super::{Landing, Phase};
+use super::{Landing, Tuning, centre_of_mass, ground_under, sternum};
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::physcat::PHYSICS_HZ;
 use crate::physcat::aba::harness;
+use crate::physcat::plant;
 use crate::physcat::aba::model::Tree;
 use crate::physcat::aba::solver::{Aba, Pad, Settings};
 use crate::physcat::aba::world::Obstacle;
@@ -25,7 +26,8 @@ use crate::telemetry::record::{LastPaws, Record, RecordKind, SCHEMA_VERSION, Tel
 /// The release's nose-down pitch, rad [E]: Wang 2019's cats fall from a flip board, which tips them nose
 /// down; the landing's fore-first order (`landing.contact_order`) follows from it.
 pub const PITCH_RAD: f64 = 0.25;
-/// The ledge: its top over the ground, m, and its edge ahead of the lower fore paw, m [E].
+/// The ledge: its top over the ground, m, and its edge ahead of where the fore paws touch down in the same
+/// drop onto flat ground, m [E].
 pub const LEDGE_TOP_M: f64 = 0.3;
 pub const LEDGE_EDGE_M: f64 = 0.03;
 /// Every drop runs this long after its first touchdown, s.
@@ -47,6 +49,23 @@ pub const WANG_M: [f64; 4] = [0.3, 0.5, 0.7, 0.9];
 pub enum Surface {
     Flat,
     Ledge,
+}
+
+impl Surface {
+    /// The landing surface's height, m.
+    pub fn top(self) -> f64 {
+        match self {
+            Surface::Flat => 0.0,
+            Surface::Ledge => LEDGE_TOP_M,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Surface::Flat => "flat",
+            Surface::Ledge => "ledge",
+        }
+    }
 }
 
 /// A drop's measures.
@@ -74,56 +93,29 @@ pub struct Drop {
     pub telemetry: Telemetry,
 }
 
-/// The sternum's points on the chest, rest root space, by link name: the skin at chest depth below the
-/// withers (`body_shape.chest_depth_over_withers_height` × `body.withers_height_m`, [E]), from the
-/// shoulder joints back to the thoracolumbar junction.
-fn sternum_points(tree: &Tree) -> Vec<(usize, DVec3)> {
-    let r = CatReference::get();
-    let y = r.value("body.withers_height_m")
-        * (1.0 - r.value("body_shape.measures.chest_depth_over_withers_height"));
-    let link = |n: &str| tree.links.iter().position(|l| l.name == n).expect(n);
-    let (t1, t2, hum) = (link("thorax_1"), link("thorax_2"), link("humerus_l"));
-    let front = tree.links[hum].origin.z;
-    let mid = tree.links[t2].origin.z;
-    let back = tree.links[t1].origin.z;
-    vec![
-        (t2, DVec3::new(0.0, y, front)),
-        (t2, DVec3::new(0.0, y, mid)),
-        (t1, DVec3::new(0.0, y, (mid + back) / 2.0)),
-    ]
+/// The cat standing on level ground, as the engine's bench stands it.
+pub fn standing(settings: Settings) -> Aba {
+    harness::stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO)
 }
 
 /// The cat posed for the drop: standing, turned `PITCH_RAD` nose down about its centre of mass, its lowest
-/// paw `height` over the landing surface; and the obstacles.
-pub fn release(height: f64, surface: Surface, settings: Settings) -> Aba {
-    let mut aba = harness::stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
-    let stand = aba.q.clone();
+/// paw `height` over the landing surface; and the obstacles. A ledge's edge is at `edge_z`.
+pub fn release(height: f64, surface: Surface, edge_z: f64, settings: Settings) -> Aba {
+    let mut aba = standing(settings);
     // Turn about the centre of mass (the cat faces −Z; a turn about −X takes the nose down).
     let turn = DQuat::from_rotation_x(-PITCH_RAD);
     let states = aba.states();
-    let mass: f64 = aba.tree.links.iter().map(|l| l.mass).sum();
-    let com = aba
-        .tree
-        .links
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (states[i].0 + states[i].1 * (l.com - l.origin)) * l.mass)
-        .sum::<DVec3>()
-        / mass;
+    let (_, com, _) = centre_of_mass(&aba, &states);
     aba.root_at = com + turn * (aba.root_at - com);
     aba.root_rot = (turn * aba.root_rot).normalize();
-    let control = Landing::new(&aba, stand);
-    let paws = control.paws(&aba.states());
+    let control = Landing::new(&aba, &mut standing(settings), Tuning::default());
+    let states = aba.states();
+    let paws = control.paws(&aba, &states);
     let lowest = paws.iter().map(|p| p.0.y).fold(f64::INFINITY, f64::min);
-    let fore_z = paws[0].0.z.min(paws[1].0.z);
-    let top = match surface {
-        Surface::Flat => 0.0,
-        Surface::Ledge => LEDGE_TOP_M,
-    };
-    aba.root_at.y += top + height - lowest;
-    aba.obstacles = vec![harness::ground()];
+    aba.root_at.y += surface.top() + height - lowest;
+    aba.obstacles = vec![plant::ground()];
     if surface == Surface::Ledge {
-        let edge = fore_z - LEDGE_EDGE_M;
+        let edge = edge_z;
         let depth = 1.0;
         aba.obstacles.push(Obstacle::cuboid(
             DVec3::new(0.0, LEDGE_TOP_M / 2.0, edge + depth / 2.0),
@@ -132,6 +124,24 @@ pub fn release(height: f64, surface: Surface, settings: Settings) -> Aba {
         ));
     }
     aba
+}
+
+/// Where the foremost fore paw touches down in the same drop onto flat ground, z.
+fn fore_touchdown_z(height: f64, tuning: Tuning) -> f64 {
+    let s = settings();
+    let mut aba = release(height, Surface::Flat, 0.0, s);
+    let mut control = Landing::new(&aba, &mut standing(s), tuning);
+    let dt = 1.0 / PHYSICS_HZ;
+    for _ in 0..(3.0 / dt) as usize {
+        control.step(&mut aba, dt);
+        aba.step(dt);
+        let states = aba.states();
+        let paws = control.paws(&aba, &states);
+        if aba.paw_forces[0].y > 0.0 || aba.paw_forces[1].y > 0.0 {
+            return paws[0].0.z.min(paws[1].0.z);
+        }
+    }
+    panic!("no fore touchdown from {height} m");
 }
 
 /// The engine's settings for the drops: its defaults, paws on the pad.
@@ -143,36 +153,37 @@ pub fn settings() -> Settings {
 }
 
 /// One drop, the controller stepping at `PHYSICS_HZ` and the engine at `settings().substeps` per step.
-/// Each substep is stepped on its own (the same motion: drives are set per step) to read its paw forces.
-pub fn drop(height: f64, surface: Surface) -> Drop {
+/// Each substep is stepped on its own (the same motion: drives are set once a step) to read its paw forces.
+pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
     let s = settings();
     let substeps = s.substeps;
+    let edge_z = match surface {
+        Surface::Flat => 0.0,
+        Surface::Ledge => fore_touchdown_z(height, tuning) - LEDGE_EDGE_M,
+    };
     let mut aba = release(
         height,
         surface,
+        edge_z,
         Settings {
             substeps: 1,
             ..s
         },
     );
-    let stand = harness::stance(Tree::anatomy31(), s, Vec::new(), Vec3::ZERO).q;
-    let mut control = Landing::new(&aba, stand.clone());
+    let mut stand = standing(s);
+    let mut control = Landing::new(&aba, &mut stand, tuning);
     let weight = control.weight();
     let dt = 1.0 / PHYSICS_HZ;
     let h = dt / f64::from(substeps);
-    let sternum = sternum_points(&aba.tree);
+    let sternum = sternum(&aba);
     let elbows: Vec<usize> = ["forearm_l", "forearm_r"]
         .iter()
         .map(|n| aba.tree.links.iter().position(|l| l.name == *n).expect("elbow"))
         .collect();
     let standing_com = {
-        let mut st = harness::stance(Tree::anatomy31(), s, Vec::new(), Vec3::ZERO);
-        let paws = control.paws(&st.states());
-        com(&mut st).0.y - paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0
-    };
-    let surface_top = match surface {
-        Surface::Flat => 0.0,
-        Surface::Ledge => LEDGE_TOP_M,
+        let states = stand.states();
+        let paws = control.paws(&stand, &states);
+        centre_of_mass(&stand, &states).1.y - paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0
     };
     let mut forces: Vec<[f64; 4]> = Vec::new();
     let mut peak = [0.0f64; 4];
@@ -182,14 +193,7 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
     let mut stood_since: Option<f64> = None;
     let mut telemetry = Telemetry {
         version: SCHEMA_VERSION,
-        scene: format!(
-            "p-land-{}-{:.0}cm",
-            match surface {
-                Surface::Flat => "flat",
-                Surface::Ledge => "ledge",
-            },
-            height * 100.0
-        ),
+        scene: format!("p-land-{}-{:.0}cm", surface.name(), height * 100.0),
         course: "physcat".into(),
         render_hz: PHYSICS_HZ as f32,
         fixed_hz: PHYSICS_HZ as f32,
@@ -198,6 +202,7 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
     let mut last: LastPaws = None;
     let mut step = 0usize;
     let first = |c: &Landing| c.touchdown.iter().flatten().copied().reduce(f64::min);
+    let trace = std::env::var_os("TRACE").is_some();
     loop {
         let t = step as f64 * dt;
         if first(&control).is_some_and(|t0| t > t0 + AFTER_S) || t > 3.0 {
@@ -210,22 +215,10 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
             for leg in 0..4 {
                 peak[leg] = peak[leg].max(f[leg]);
             }
-            if std::env::var("TRACE").is_ok() && f.iter().any(|x| *x > 0.0) && forces.iter().filter(|x| x.iter().any(|y| *y > 0.0)).count() < 14 {
-                let st = aba.states();
-                let (c, v) = com(&mut aba);
-                println!("sub F {:.2?} pad {:.4} pen {:.4} rows {} res {:.4} comvy {:.2} thorax2 vy {:.2} y {:.3}", f, aba.max_pad, aba.max_penetration, aba.rows, aba.residual, v.y, st[15].2.y, c.y);
-            }
             forces.push(f);
         }
         step += 1;
-        if std::env::var("TRACE").is_ok() && first(&control).is_some_and(|t0| step as f64 * dt < t0 + 0.12) {
-            let name = |i: usize| aba.tree.links[i].name.clone();
-            let l = &control.legs[0];
-            let parts: Vec<String> = l.hinges.iter().map(|(i, _, _)| format!("{} {:.2} {:.1}{}", &name(*i)[..4], aba.q[*i], aba.qd[*i], if aba.capped[*i] {"C"} else {""})).collect();
-            let h = &control.legs[2];
-            let hp: Vec<String> = h.hinges.iter().map(|(i, _, _)| format!("{} {:.2} {:.1}{}", &name(*i)[..4], aba.q[*i], aba.qd[*i], if aba.capped[*i] {"C"} else {""})).collect();
-            println!("{:.4} F {:.2} {:.2} | {} | {}", step as f64 * dt, aba.paw_forces[0].y / weight, aba.paw_forces[2].y / weight, parts.join(" "), hp.join(" "));
-        }
+        let t = step as f64 * dt;
         // Ranges, sternum, elbows, standing.
         for (i, l) in aba.tree.links.iter().enumerate().skip(1) {
             let over = (aba.q[i] - l.hi).max(l.lo - aba.q[i]);
@@ -234,47 +227,55 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
             }
         }
         let states = aba.states();
-        for (link, p) in &sternum {
-            let (at, rot, ..) = states[*link];
-            let w = at + rot * (*p - aba.tree.links[*link].origin);
-            let under = aba
-                .obstacles
-                .iter()
-                .filter_map(|o| o.top_below(w, 0.0))
-                .fold(f64::NEG_INFINITY, f64::max);
-            sternum_min = sternum_min.min(w.y - under);
+        for m in &sternum {
+            let (w, _) = m.at(&aba, &states);
+            sternum_min = sternum_min.min(w.y - ground_under(&aba.obstacles, w));
         }
-        if first(&control).is_some() && control.phase.iter().all(|p| *p != Phase::Reach) {
+        if first(&control).is_some() {
             let flex = elbows.iter().map(|i| aba.q[*i]).sum::<f64>() / 2.0;
-            elbow_track.push((step as f64 * dt, flex));
+            elbow_track.push((t, flex));
         }
-        let (c, v) = com(&mut aba);
-        let paws = control.paws(&states);
+        let (_, c, v) = centre_of_mass(&aba, &states);
+        let paws = control.paws(&aba, &states);
         let paws_y = paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0;
         let up = |n: &str| {
             let i = aba.tree.links.iter().position(|l| l.name == n).expect(n);
             (states[i].1 * DVec3::Y).y
         };
-        let upright = (f64::from(UPRIGHT_DEG)).to_radians().cos();
+        let upright = f64::from(UPRIGHT_DEG).to_radians().cos();
         let standing = aba.paw_forces.iter().all(|f| f.y > super::TOUCH_BW * weight)
             && up("pelvis") > upright
             && up("thorax_2") > upright
             && v.length() < STILL_MPS
             && c.y - paws_y > HEIGHT_SHARE * standing_com
-            && (paws_y - surface_top).abs() < 0.03;
+            && (paws_y - surface.top()).abs() < 0.03;
         if !standing {
             stood_since = None;
         } else if stood_since.is_none() {
-            stood_since = Some(step as f64 * dt);
+            stood_since = Some(t);
+        }
+        if trace && first(&control).is_some_and(|t0| t < t0 + 0.4) && step % 2 == 0 {
+            let f = aba.paw_forces.map(|f| f.y / weight);
+            println!(
+                "{t:.3} {:?} F {:.2} {:.2} {:.2} {:.2} com y {:.3} vy {:.2} sternum {:.3} q {}",
+                control.phase[0],
+                f[0], f[1], f[2], f[3],
+                c.y - surface.top(),
+                v.y,
+                sternum.iter().map(|m| m.at(&aba, &states).0.y).fold(f64::INFINITY, f64::min) - surface.top(),
+                control.legs[0].hinges.iter().chain(&control.legs[2].hinges)
+                    .map(|(i, _, _)| format!("{:.2}{}", aba.q[*i], if aba.capped[*i] { "C" } else { "" }))
+                    .collect::<Vec<_>>().join(" "),
+            );
         }
         let (bones, root) = harness::tree_bones(&mut aba);
         let mut record = Record::from_bones(
             RecordKind::Fixed,
-            (step as f64 * dt) as f32,
+            t as f32,
             &bones,
             root,
             None,
-            &harness::BoxGround(&aba.obstacles),
+            &plant::BoxGround(&aba.obstacles),
             &mut last,
         );
         record.state = "Physcat".into();
@@ -295,10 +296,11 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
     };
     let fore = earliest(td[0], td[1]);
     let hind = earliest(td[2], td[3]);
+    // Buffering ends at the elbows' deepest flexion before recovery.
     let (deepest_t, deepest) = elbow_track
         .iter()
         .copied()
-        .take_while(|(t, _)| control.recover_from.as_ref().is_none_or(|r| *t <= r.0 + 0.1))
+        .take_while(|(t, _)| control.recover_from.as_ref().is_none_or(|r| *t <= r.0))
         .fold((0.0, f64::NEG_INFINITY), |a, b| if b.1 > a.1 { b } else { a });
     let at_touch = elbow_track.first().map_or(0.0, |e| e.1);
     Drop {
@@ -316,19 +318,6 @@ pub fn drop(height: f64, surface: Surface) -> Drop {
         stood: t0.zip(stood_since).map(|(t0, s)| s - t0),
         telemetry,
     }
-}
-
-/// The cat's centre of mass and its velocity.
-fn com(aba: &mut Aba) -> (DVec3, DVec3) {
-    let states = aba.states();
-    let (mut m, mut c, mut v) = (0.0, DVec3::ZERO, DVec3::ZERO);
-    for (i, l) in aba.tree.links.iter().enumerate() {
-        let (at, rot, vel, _) = states[i];
-        m += l.mass;
-        c += (at + rot * (l.com - l.origin)) * l.mass;
-        v += vel * l.mass;
-    }
-    (c / m, v / m)
 }
 
 /// Wang 2019's band at `cm` for a limb: the union of left and right mean ± SD, BW
@@ -483,7 +472,7 @@ fn out_dir() -> Option<PathBuf> {
 fn landing_report() {
     let mut text = String::from(HEADER);
     for (height, surface) in scenes() {
-        let d = drop(height, surface);
+        let d = drop(height, surface, Tuning::default());
         text += &row(&d);
         println!("{}", row(&d));
         let Some(dir) = out_dir() else { continue };
@@ -517,7 +506,7 @@ fn landing_report() {
 fn landing_gates() {
     let mut failed = Vec::new();
     for (height, surface) in scenes() {
-        let d = drop(height, surface);
+        let d = drop(height, surface, Tuning::default());
         let f = failures(&d);
         if !f.is_empty() {
             failed.push(format!("{surface:?} {height} m: {}", f.join("; ")));
@@ -533,8 +522,55 @@ fn probe() {
     let ledge = std::env::var("LEDGE").is_ok();
     print!("{HEADER}");
     for h in hs {
-        let d = drop(h, if ledge { Surface::Ledge } else { Surface::Flat });
+        let d = drop(h, if ledge { Surface::Ledge } else { Surface::Flat }, tuning());
         print!("{}", row(&d));
         println!("td {:?} pre {:?}", d.touchdown, d.preactivated);
+    }
+}
+
+/// Scratch: the default tuning with `T=field=value,...` overrides.
+fn tuning() -> Tuning {
+    let mut t = Tuning::default();
+    for kv in std::env::var("T").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap();
+        let v: f64 = v.parse().unwrap();
+        match k {
+            "rs" => t.reach.scapula = v, "rsh" => t.reach.shoulder = v, "re" => t.reach.elbow = v,
+            "rh" => t.reach.hip = v, "rk" => t.reach.knee = v, "ra" => t.reach.ankle = v,
+            "cs" => t.crouch.scapula = v, "csh" => t.crouch.shoulder = v, "ce" => t.crouch.elbow = v,
+            "ch" => t.crouch.hip = v, "ck" => t.crouch.knee = v, "ca" => t.crouch.ankle = v,
+            "reach" => t.reach_share = v, "pre" => t.preactive_share = v,
+            "ab" => t.absorb = v, "abd" => t.absorb_damping_s = v,
+            "sl" => t.sternum_low_m = v, "pl" => t.pelvis_low_m = v,
+            "rec" => t.recover_s = v, "hz" => t.recover_hz = v,
+            _ => panic!("{k}"),
+        }
+    }
+    t
+}
+
+#[test]
+#[ignore = "scratch"]
+fn hill_vs_cap() {
+    use crate::physcat::hill;
+    use crate::physcat::muscle::{self, Group};
+    let m = hill::model();
+    for (j, group, rest, sign) in [(4usize, Group::Elbow, 127.0f64, 1.0f64), (1, Group::Knee, 115.0, -1.0), (2, Group::Ankle, 114.0, 1.0), (0, Group::Hip, 100.0, 1.0), (3, Group::Shoulder, 105.0, -1.0)] {
+        for incl in [rest + 10.0, rest, rest - 20.0, rest - 40.0, rest - 60.0, rest - 80.0] {
+            let mut q = [100f64.to_radians(), 115f64.to_radians(), 114f64.to_radians(), 105f64.to_radians(), 127f64.to_radians()];
+            q[j] = incl.to_radians();
+            let act: [f64; hill::MUSCLES] = std::array::from_fn(|k| if m.muscles[k].arm(hill::geometry::Joint::ALL[j], &q) > 0.0 { 1.0 } else { 0.01 });
+            let iso = hill::joint_torques(&q, &[0.0; 5], &act)[j];
+            let mut qd = [0.0; 5];
+            qd[j] = -3.0;
+            let ecc = hill::joint_torques(&q, &qd, &act)[j];
+            // The hinge: + flexion for the elbow (closes); theta from rest.
+            let theta = (sign * (rest - incl).to_radians()) as f32;
+            // Extensor pulling against flexion: tau sign opposite to the flexing direction.
+            let tau = -sign as f32;
+            let cap_iso = muscle::cap(group, tau, theta, 0.0);
+            let cap_ecc = muscle::cap(group, tau, theta, sign as f32 * 3.0);
+            println!("{group:?} incl {incl:.0} hill iso {iso:.2} ecc {ecc:.2} | cap iso {cap_iso:.2} ecc {cap_ecc:.2}");
+        }
     }
 }
