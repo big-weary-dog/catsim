@@ -125,17 +125,18 @@ impl Plant for AbaCat {
     }
 }
 
+/// The bench's own stance hold, per radian per N·m of the hinge group's mean strength [E: the shipped
+/// avian gains when the bench was built]. The bench's, not the shipped gains, so retuning those for avian does
+/// not move the solver's tests; fitting the hold to the ABA cat will replace it.
+pub const HOLD_STIFFNESS: f64 = 7.9;
+/// The stance hold's damping time, c = k × this (s) [E: as `HOLD_STIFFNESS`].
+pub const HOLD_DAMPING_S: f64 = 0.03;
+
 /// `tree` standing on `obstacles` facing `yaw`, moved by `offset`: its root where `AbaCat::new` puts the
 /// 18-body cat's, the limb hinges at `BODY`'s standing angles (by name) and the rest at rest, and every hinge
-/// held there by the stance law, as the scale bench holds it: k = `stance_stiffness` × the hinge group's
-/// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `stance_damping_s`.
-pub fn stance(
-    tree: Tree,
-    settings: Settings,
-    gains: &Gains,
-    obstacles: Vec<Obstacle>,
-    offset: Vec3,
-) -> Aba {
+/// held there by the stance law, as the scale bench holds it: k = `HOLD_STIFFNESS` × the hinge group's
+/// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `HOLD_DAMPING_S`.
+pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: Vec3) -> Aba {
     let cat = AbaCat::new(settings, 0.0, 0.0, offset);
     let standing = BODY.standing_angles();
     let n = tree.links.len();
@@ -161,10 +162,10 @@ pub fn stance(
             let s = muscle::strength(g);
             0.5 * (s.plus.tau_max + s.minus.tau_max)
         });
-        let k = f64::from(gains.stance_stiffness * strength);
+        let k = HOLD_STIFFNESS * f64::from(strength);
         aba.drives[i] = Drive::Law {
             k,
-            c: k * f64::from(gains.stance_damping_s),
+            c: k * HOLD_DAMPING_S,
             theta_eq: angles[i],
             group: None,
         };
