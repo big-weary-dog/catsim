@@ -19,7 +19,10 @@
 //!    response through the articulated inertia (the test-impulse method, solved only along the row's path
 //!    to the root and down to the links the rows read; a body with many rows takes its six unit forces')
 //!    builds the Delassus matrix J·(M + h·D)⁻¹·Jᵀ, and projected Gauss–Seidel solves it, warm-started per
-//!    contact, until its error is under `Settings::converged` or `Settings::iterations` sweeps.
+//!    contact, limit and capped drive, until its error is under `Settings::converged` or
+//!    `Settings::iterations` sweeps. Every `Settings::limit_block_every` sweeps the limit rows, which fight
+//!    each other along the light chains, are solved together with the contacts held: subspace minimisation
+//!    with a primal-dual active-set update (`Settings::active_set_passes`), kept only if it lowers the error.
 //! 3. **Integration**: q̇ then q; the root's pose along its twist's screw (the exponential map on SE(3)).
 //!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
 //!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no

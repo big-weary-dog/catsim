@@ -22,7 +22,7 @@ use crate::physcat::control::{SegmentState, hinge_angle};
 use crate::physcat::{self, PHYSICS_HZ, Perturbation, SUBSTEPS, Scene, gains, muscle, scene};
 use crate::reference::CatReference;
 use crate::telemetry::joints::{LEGS, Limb, bone_of};
-use crate::telemetry::record::{Record, Telemetry};
+use crate::telemetry::record::{LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry};
 
 /// G1's harness measures (`gate.rs`, private there): joint gap, how far and how soon the pelvis is back.
 const MAX_JOINT_GAP_M: f32 = 0.001;
@@ -1265,4 +1265,39 @@ fn same_problems() {
         }
     }
     write("same-problems", &text);
+}
+
+/// Clips of the 31-body limp drop, 2 s, under stage 2's plain PGS and under the default solve.
+#[test]
+#[ignore = "a measurement"]
+fn limp_clips() {
+    let variants = solve_variants();
+    for (tag, settings) in [("pgs", variants[0].1), ("block", Settings::default())] {
+        let mut aba = limp_drop(Tree::anatomy31(), settings);
+        let mut telemetry = Telemetry {
+            version: SCHEMA_VERSION,
+            scene: format!("limp-drop-31-{tag}"),
+            course: "physcat".into(),
+            render_hz: PHYSICS_HZ as f32,
+            fixed_hz: PHYSICS_HZ as f32,
+            records: Vec::new(),
+        };
+        let mut last: LastPaws = None;
+        for step in 0..(2.0 * PHYSICS_HZ) as usize {
+            aba.step(1.0 / PHYSICS_HZ);
+            let (bones, root) = harness::tree_bones(&mut aba);
+            let mut record = Record::from_bones(
+                RecordKind::Fixed,
+                (step + 1) as f32 / PHYSICS_HZ as f32,
+                &bones,
+                root,
+                None,
+                &harness::BoxGround(&aba.obstacles),
+                &mut last,
+            );
+            record.state = "Physcat".into();
+            telemetry.records.push(record);
+        }
+        clips(&telemetry, &telemetry.scene.clone(), 0.0, 2.1);
+    }
 }

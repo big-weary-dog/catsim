@@ -21,6 +21,8 @@ them yet:
 - **Rigid contact.** Contacts are searched for as far as each shape can move in a substep. Each response is
   solved only along the paths it touches. The sweeps stop on the constraint error.
 
+Stage 3 solves the 31-body cat's limits together, so its light chains converge (below).
+
 It runs physcat's own standing controller unchanged through a small `Plant` adapter (test-only, as is the
 avian rig). Nothing is migrated.
 
@@ -119,23 +121,55 @@ n = 1.5 [E]. K comes from the metacarpal pad's 7.96 MPa modulus at 50 N (Wu et a
 2019:2183712), over a pad 5.5 mm deep and a contact area of 2.5 cm² [E]. Damping α takes that paper's 29 %
 loss per loading cycle as e = 0.84 at the impact speed of a 0.5 m drop [E].
 
-**PGS at 31 bodies.** Standing, warm starts leave nothing to solve. The residual is 0 from 10 sweeps, with
-37 rows. A limp cat (joints only damped) dropped 0.3 m across a box edge piles 250–290 rows of contacts and
-limits onto its light head, tail and limb chains, where PGS converges slowly. The residual is the worst
-velocity error left, m/s:
+**The solve at 31 bodies.** Standing, warm starts leave nothing to solve. The residual is 0 from 10
+sweeps, with 37 rows. A limp cat (joints only damped) dropped 0.3 m across a box edge piles 240–280 rows
+of contacts and limits onto its light head, tail and limb chains. There plain PGS converges slowly: the
+limits on a three-hinge joint carry the light links beyond it, so an impulse at one stop moves every
+other stop on the chain. Stage 3 adds two things:
 
-| bodies | sweeps | median residual | worst residual | ms/frame |
-|---|---|---|---|---|
-| 18 | 30 | 0.0013 | 0.36 | 0.89 |
-| 18 | 120 | 0.0001 | 0.007 | 1.61 |
-| 31 | 30 | 0.23 | 2.8 | 4.1 |
-| 31 | 120 | 0.012 | 0.17 | 11.1 |
+- **Warm-started limits.** A limit's impulse carries over from the last substep, as a contact's does.
+- **A block solve of the limits.** Every third sweep, the limit rows are solved together, holding the
+  contacts fixed. The method is subspace minimisation with a primal-dual active-set update (4 passes at
+  most): a dense Cholesky solve of the active limits, which leaves out a row whose pivot falls under 1e-6
+  of its diagonal (a stop that depends on the ones before it). The result is kept only if it lowers the
+  error.
 
-Even so, nothing in that drop sinks past 1.4 mm, and the cat comes to rest under 2 mJ, a chatter floor 0.2–1.7 mJ
-against 12 J at impact (unit test). The light chains' conditioning is the solver's weak point. A
-pile-up worth handling well (a cat lying down, a fall onto its side) wants a better solve there before it
-ships. Options are a block solve per body, a direct solve of the small chains, or splitting the solve by
-mass ratio [E]. Standing and walking do not hit it.
+A block over all rows, or over the pushing contacts too, diverges: near-dependent capsule points and the
+friction cones make the dense matrix too ill-conditioned. Symmetric sweeps and over-relaxation made the
+error worse.
+
+The table below compares the variants on the same problems. One reference run is stepped, and each
+variant solves a copy of every step's problem once. The residual is the worst velocity error left, in m/s.
+The 30 sweeps are an upper bound, and a solve stops early on an error under 0.1 mm/s:
+
+| bodies | solve | median residual | 90th percentile | worst residual | mean sweeps | ms/frame |
+|---|---|---|---|---|---|---|
+| 18 | PGS (stage 2) | 0.0016 | 0.010 | 0.36 | 19.9 | 0.70 |
+| 18 | + warm limits | 0.0001 | 0.0009 | 0.33 | 11.8 | 0.57 |
+| 18 | + limit block every 3 sweeps (the default) | 0.0001 | 0.0007 | 0.16 | 11.3 | 0.58 |
+| 31 | PGS (stage 2) | 0.098 | 0.20 | 3.3 | 28.5 | 5.2 |
+| 31 | + warm limits | 0.0073 | 0.15 | 2.9 | 28.5 | 5.3 |
+| 31 | + limit block every 5 sweeps | 0.0003 | 0.0085 | 0.16 | 25.3 | 5.1 |
+| 31 | + limit block every 3 sweeps (the default) | 0.0003 | 0.0067 | 0.14 | 24.4 | 5.1 |
+| 31 | + limit block every sweep | 0.0002 | 0.0053 | 0.12 | 23.3 | 5.4 |
+
+At 31 bodies the median error falls about 300-fold and the worst 23-fold, at the same cost. Each variant
+on its own trajectory (`sweeps`) tells the same story. At 30 sweeps the 31-body median is 0.20 m/s with
+plain PGS and 0.0003 m/s with the default. Plain PGS at 120 sweeps (9.6 ms) still leaves 0.009 m/s.
+
+Standing, the ledge and physcat's scenes are unchanged to the last digit of their tables: pelvis
+243.3 mm, slip 1.14 mm, the strong push falls at 10.56 s. The cost table is unchanged too: 0.27 ms per
+frame for 31 bodies standing.
+
+The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
+a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went
+missing, so its sink was never countered, nor counted in the penetration measure. A box now meets each
+shape only as its part near the shape, clipped in the box's frame (PR #78). In the drop nothing now sinks
+past 0.3 mm, against the 2 mm bound and 5 mm before the clip.
+
+Clips of the 31-body limp drop under both solves (`limp_clips`, as `limp-drop-31-pgs` and
+`limp-drop-31-block`) are in the shots. The skeleton's bones ride the 31 links: each limb bone rides its
+named link, and each axial bone the nearest spine, neck, head or tail link.
 
 **Cost.** Standing, the solver takes 0.20 ms per frame at 18 bodies and 0.34 ms at 31, against avian's
 2.69 and 4.22 ms on the bench. The whole ABA step in physcat's scenes is 0.33–0.40 ms against avian's 3.0–3.6
@@ -170,8 +204,8 @@ Remaining stages, each checked against the gate:
    motor, so it is not a cost of the ABA alone.
 3. **The game.** Step the ABA in `FixedUpdate`, write the cat's transforms from it, and couple it to avian
    dynamic bodies, one-way at first. About 1 PR [E].
-4. **Before lying down or falling on its side ships:** a better solve on the light chains (above), and the
-   loop-closure rows below.
+4. **Before lying down or falling on its side ships:** the loop-closure rows below. The better solve on
+   the light chains is built (above).
 
 That makes 4–6 PRs in total [E]. Until stage 2 lands, avian stays the engine of record.
 
@@ -207,15 +241,16 @@ stiffness and a damping).
     the tendon couples them passively, as the gastrocnemius couples knee and ankle in the cat's stance.
   - Cost: up to 6 rows per limb pair, active only when taut.
   - Check: in quiet standing, the knee and ankle torques it carries against the reference's [E].
-- **Both** need PGS to converge on soft, coupled rows. That is the same weakness as the light chains above,
-  so the better solve should come first.
+- **Both** need the solve to converge on soft, coupled rows. The limits' block solve (above) is the
+  pattern: a small dense solve of the rows that fight each other, inside the sweeps.
 
 ## Limits
 
 - No self-collision, and no coupling to other dynamic bodies.
 - Rigid paws' raw landing peaks depend on the step. The pad bounds them but does not fully converge at
   240 Hz × 2.
-- PGS converges slowly on pile-ups that involve the 31-body cat's light chains (above).
+- The limits' block solve leaves the contacts to PGS. A pile-up that is mostly contacts, such as a cat
+  lying on its side, can still leave 0.1 m/s on a light link at 30 sweeps.
 - Limit rows are inelastic, so a tumbling 31-body cat that meets its limits loses energy. Momentum is still
   conserved.
 - The overdamped-damping fit uses the slow pole of the release, c = k/λ + I·λ. That fit is valid only for
