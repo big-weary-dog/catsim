@@ -115,8 +115,8 @@ struct HillHinge {
 const TABLE_ANGLE_STEP: f64 = 2.0 * std::f64::consts::PI / 180.0;
 const TABLE_ANGLES: usize = 91;
 const TABLE_RATE_SCALE: f64 = 2.0;
-const TABLE_RATE_STEP: f64 = 0.25;
-const TABLE_RATE_NODES: usize = 18;
+const TABLE_RATE_STEP: f64 = 0.125;
+const TABLE_RATE_NODES: usize = 36;
 
 /// A hinge's table: by (angle node, rate node), its caps closing then opening.
 #[derive(Debug)]
