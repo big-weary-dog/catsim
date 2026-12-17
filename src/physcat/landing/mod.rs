@@ -7,24 +7,29 @@
 //! 2. **Preactivation.** A leg stiffens `preactivation_s` before its paw's predicted touchdown, from its
 //!    height over the ground under it and its fall speed (what a cat sees). Extensor EMG starts 50–100 ms
 //!    before contact (`landing.pre_activation_ms`; Prochazka 1977 and McKinley 1983 not read: [E]).
-//! 3. **Absorb.** From its touchdown a leg pushes on the ground with its girdle's share of the force that
-//!    stops the girdle at a constant deceleration just above the ground under its paws (what its legs push
+//! 3. **Absorb.** From its touchdown a leg pushes on the ground with its share of the vertical force that
+//!    stops each girdle at a constant deceleration just above the ground under its paws (what its legs push
 //!    on; past a ledge's edge the ground under the girdle itself is a step lower): the front girdle's sternum
-//!    `Tuning::sternum_low_m` over it, the pelvis `Tuning::pelvis_low_m` over it. Each step that
-//!    deceleration is the one that stops the girdle's present fall in the height left, a = v²/(2·Δy), so
-//!    the force stays flat over the whole stroke, the least peak for the stroke. The leg's hinges carry it
-//!    as the torques that hold that ground force (Jᵀ·F); a weak spring towards a crouch
-//!    (`Tuning::crouch`) shapes how the leg folds. The legs flex while their extensors pull: eccentric work,
-//!    the elbow foremost (Wu et al. 2019, Table 4). The fore legs land first because the drop releases the
-//!    cat nose down (the scene's).
+//!    `Tuning::sternum_low_m` over it, the pelvis `Tuning::pelvis_low_m` over it. The girdles' vertical
+//!    forces and the roll, yaw and lateral restoring wrench are distributed across the stance paws through
+//!    the body-force QP (`qp::Solver`), so an asymmetric or rolled landing carries a restoring moment
+//!    without an early paw taking 100%. Each step the vertical deceleration is the one that stops the
+//!    girdle's present fall in the height left, a = v²/(2·Δy), so the force stays flat over the whole
+//!    stroke, the least peak for the stroke. The leg's hinges carry their paw's force as the torques that
+//!    hold it (Jᵀ·F); a weak spring towards a crouch (`Tuning::crouch`) shapes how the leg folds. The legs
+//!    flex while their extensors pull: eccentric work, the elbow foremost (Wu et al. 2019, Table 4). The
+//!    fore legs land first because the drop releases the cat nose down (the scene's).
 //! 4. **Recover.** Once the trunk stops falling, each girdle is raised back to its standing height on a
 //!    critically damped vertical spring, and the hinges' set points return to the standing posture on the
 //!    stance hold's stiffness, both along a `Tuning::recover_s` ramp.
 //!
-//! The spine, neck, head and tail are held at their standing angles throughout. No axial muscle group has a
-//! strength in `muscle` but the lumbar one, so every axial hinge is capped by it [E]. That includes the
-//! thoracic hinge the scapulae hang from, which carries the whole front's load: from 0.7 m it folds to its
-//! stop and the head touches down, until the slung scapula (#93) carries the trunk between the forelimbs.
+//! The spine, neck, head and tail are held at their standing angles throughout. `muscle` has no cited
+//! domestic-cat epaxial or cervical extensor group (Cuff et al. 2016 I gives felid scaling fits only and
+//! the primary tables are paywalled), so the landing hold caps `thorax_1`/`thorax_2` at `THORAX_HOLD_NM`
+//! (12.0 N·m [E], carrying the forelimb-to-trunk bending moment in 0.7–1.0 m drops) and the cervical/head
+//! hinges at `NECK_HOLD_NM` (5.0 N·m [E]) — strong enough to keep the anterior thorax and head clear of
+//! the ground across flat 0.7–1.0 m drops without folding to the joint stops. The remaining axial hinges
+//! (lumbar, tail) stay capped by `Group::Lumbar` [E].
 //!
 //! Nothing outside tests steps it yet: the engine is not yet the game's plant. `scenes` holds the drops,
 //! their gates and the report.
@@ -99,7 +104,7 @@ impl Default for Tuning {
                 shoulder: 0.84,
                 elbow: -0.62,
                 hip: -0.1,
-                knee: 0.56,
+                knee: 0.60,
                 ankle: -0.52,
             },
             crouch: Pose {
@@ -116,8 +121,8 @@ impl Default for Tuning {
             preactive_share: 0.60,
             absorb: 3.2,
             absorb_damping_s: 0.030,
-            sternum_low_m: 0.082,
-            pelvis_low_m: 0.132,
+            sternum_low_m: 0.080,
+            pelvis_low_m: 0.140,
             recover_s: 0.3,
             recover_hz: 3.0,
             roll_hz: 11.0,
@@ -517,8 +522,8 @@ impl Landing {
         // stance paws through the body-force QP (`qp::Solver`).
         let (_, com, _) = centre_of_mass(aba, &states);
         let (front_link, rear_link) = (self.girdles[0].mark.link, self.girdles[1].mark.link);
-        let fwd_raw = (states[front_link].1 * DVec3::NEG_Z + states[rear_link].1 * DVec3::NEG_Z)
-            .with_y(0.0);
+        let fwd_raw =
+            (states[front_link].1 * DVec3::NEG_Z + states[rear_link].1 * DVec3::NEG_Z).with_y(0.0);
         let heading = fwd_raw.try_normalize().unwrap_or(DVec3::NEG_Z);
         let right = heading.cross(DVec3::Y).normalize();
         let up_front = states[front_link].1 * DVec3::Y;
@@ -536,9 +541,8 @@ impl Landing {
             .max(rear_roll.abs())
             .max((roll + 0.08 * roll_rate).abs());
 
-        let stance_paws: [bool; 4] = std::array::from_fn(|leg| {
-            matches!(self.phase[leg], Phase::Absorb | Phase::Recover)
-        });
+        let stance_paws: [bool; 4] =
+            std::array::from_fn(|leg| matches!(self.phase[leg], Phase::Absorb | Phase::Recover));
         let (mut f_y, mut m_pitch) = (0.0, 0.0);
         for (k, pair) in [[0, 1], [2, 3]].into_iter().enumerate() {
             let landed: Vec<usize> = pair.into_iter().filter(|&l| stance_paws[l]).collect();
@@ -639,16 +643,19 @@ impl Landing {
         });
         let solution = self.forces;
 
-        // Axial hinges: held at their standing angles. `thorax_2` and the cervical/head hinges use [E]
-        // epaxial / neck extensor strengths (felid epaxial and neck extensor PCSA data are paywalled,
-        // Cuff et al. 2016 I) so the anterior thorax and head–neck do not fold under 0.7–1.0 m landing
-        // loads; the remaining axial hinges (lumbar, thorax_1, tail) stay capped by `Group::Lumbar`.
-        const THORAX_HOLD_NM: f64 = 6.0;
-        const NECK_HOLD_NM: f64 = 4.0;
+        // Axial hinges: held at their standing angles. `thorax_1`/`thorax_2` and the cervical/head
+        // hinges use [E] epaxial / neck extensor strengths: the project's papers have no domestic-cat
+        // neck or thoracic extensor values (Cuff et al. 2016 I gives felid scaling fits only; primary
+        // tables paywalled), so 12.0 N·m on `thorax_1`/`thorax_2` (carrying the forelimb-to-trunk
+        // bending moment) and 5.0 N·m on neck/head [E] keep the anterior thorax and head clear across
+        // flat 0.7–1.0 m drops without folding to their stops. The remaining axial hinges (lumbar,
+        // tail) stay capped by `Group::Lumbar`.
+        const THORAX_HOLD_NM: f64 = 12.0;
+        const NECK_HOLD_NM: f64 = 5.0;
         for i in 1..aba.n() {
             if self.groups[i].is_none() {
                 let name = aba.tree.links[i].name.as_str();
-                let axial_cap = if name.starts_with("thorax_2") {
+                let axial_cap = if name.starts_with("thorax") {
                     Some(THORAX_HOLD_NM)
                 } else if name.starts_with("neck") || name.starts_with("head") {
                     Some(NECK_HOLD_NM)
@@ -659,11 +666,12 @@ impl Landing {
                     let k = tune.hold * tau_max;
                     let c = k * tune.hold_damping_s;
                     let (q, qd) = (aba.q[i], aba.qd[i]);
-                    let tau_cmd = k * (self.stand[i] - q) - c * qd;
+                    let target = self.stand[i];
+                    let tau_cmd = k * (target - q) - c * qd;
                     let theta_eq = if tau_cmd.abs() > tau_max {
                         q + (tau_cmd.clamp(-tau_max, tau_max) + c * qd) / k
                     } else {
-                        self.stand[i]
+                        target
                     };
                     aba.drives[i] = Drive::Law {
                         k,
@@ -705,10 +713,7 @@ impl Landing {
                         // centre of mass at 5–15° roll or after righting.
                         let (k_limb, target) = if role == Role::Abduction {
                             let l = &aba.tree.links[i];
-                            (
-                                hold,
-                                (self.stand[i] + 2.0 * roll_spread).clamp(l.lo, l.hi),
-                            )
+                            (hold, (self.stand[i] + 2.0 * roll_spread).clamp(l.lo, l.hi))
                         } else {
                             (share * hold, role.angle(&tune.reach, self.stand[i]))
                         };

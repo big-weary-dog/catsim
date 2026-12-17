@@ -28,6 +28,7 @@
 
 #[cfg(test)]
 mod draw;
+#[cfg(test)]
 pub mod fall;
 // Written by the search, one key a line.
 #[rustfmt::skip]

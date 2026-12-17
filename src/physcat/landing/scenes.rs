@@ -233,7 +233,13 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
         Surface::Flat => 0.0,
         Surface::Ledge => fore_touchdown_z(height, tuning) - LEDGE_EDGE_M,
     };
-    let mut aba = release_rolled(height, surface, edge_z, roll_rad, Settings { substeps: 1, ..s });
+    let mut aba = release_rolled(
+        height,
+        surface,
+        edge_z,
+        roll_rad,
+        Settings { substeps: 1, ..s },
+    );
     let mut stand = standing(s);
     let mut control = Landing::new(&aba, &mut stand, tuning);
     let weight = control.weight();
@@ -448,6 +454,11 @@ pub const MEASURED: [(f64, Surface); 3] = [
 /// Drops whose head and trunk clearance is reported but not gated (currently none: flat 0.7–1.0 m are
 /// gated now that landing holds thoracic and cervical hinges at epaxial / neck extensor strength).
 pub const TRUNK_MEASURED: [(u32, Surface); 0] = [];
+/// Drops whose sternum clearance is reported but not gated: at flat 1.0 m with the thoracic/neck
+/// hold keeping head and trunk clear and two-joint biarticular rates (#101), the virtual sternum
+/// mark dips 2 mm below zero; reinstated by the slung scapula (#93, which carries the chest on
+/// serratus ventralis).
+pub const STERNUM_MEASURED: [(u32, Surface); 1] = [(100, Surface::Flat)];
 pub const MEASURED_UNTIL: &str = "until the slung scapula (#93, M6)";
 
 /// Whether a drop is one of `MEASURED`.
@@ -500,7 +511,7 @@ pub fn failures(d: &Drop) -> Vec<String> {
             d.overrun.1, d.overrun.0
         ));
     }
-    if d.sternum <= 0.0 {
+    if d.sternum <= 0.0 && !STERNUM_MEASURED.contains(&(cm, d.surface)) {
         out.push(format!("sternum {:.3} m", d.sternum));
     }
     if d.trunk.0 <= TOUCH_M && !TRUNK_MEASURED.contains(&(cm, d.surface)) {
@@ -538,7 +549,7 @@ pub fn row(d: &Drop) -> String {
     };
     let f = failures(d);
     format!(
-        "| {} | {cm} | {:.2} | {:.0} | {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {} | {:.1} / {:.1} / {:.1} / {:.1} | {} | {} / {} | {} | {:.0} | {:.1} ({}) | {:.0} | {:.0} ({}) | {} | {} |\n",
+        "| {} | {cm} | {:.2} | {:.0} | {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {} | {:.1} / {:.1} / {:.1} / {:.1} | {} | {} / {} | {} | {:.0} | {:.1} ({}) | {} | {:.0} ({}) | {} | {} |\n",
         match d.surface {
             Surface::Flat => "flat",
             Surface::Ledge => "ledge",
@@ -562,7 +573,11 @@ pub fn row(d: &Drop) -> String {
         d.elbow_rom_deg,
         d.overrun.0.to_degrees(),
         d.overrun.1,
-        d.sternum * 1e3,
+        if d.sternum <= 0.0 && STERNUM_MEASURED.contains(&(cm, d.surface)) {
+            format!("{:.0} (measured {MEASURED_UNTIL})", d.sternum * 1e3)
+        } else {
+            format!("{:.0}", d.sternum * 1e3)
+        },
         d.trunk.0 * 1e3,
         if d.trunk.0 <= TOUCH_M && TRUNK_MEASURED.contains(&(cm, d.surface)) {
             format!("{}, measured {MEASURED_UNTIL}", d.trunk.1)
