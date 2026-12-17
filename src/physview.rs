@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
 
 use crate::capture::{AddCaptureScene, CaptureScene, SceneEnded, SceneStarted};
@@ -181,7 +180,6 @@ fn scene_switch(
 }
 
 /// Shows or hides the body to match `wanted`.
-#[allow(clippy::too_many_arguments)]
 fn switch(
     mut commands: Commands,
     mut view: ResMut<PhysView>,
@@ -189,7 +187,6 @@ fn switch(
     mut cats: Query<(&Transform, &mut Visibility), With<Cat>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
 ) {
     let Ok((cat, mut shown)) = cats.single_mut() else {
         return;
@@ -225,14 +222,7 @@ fn switch(
         .spawn((Name::new("Physcat"), view.placement, Visibility::default()))
         .id();
     let bones = spawn_skeleton(&mut commands, root);
-    mesh::spawn_mesh(
-        &mut commands,
-        root,
-        &bones,
-        &mut meshes,
-        &mut materials,
-        &mut bindposes,
-    );
+    mesh::spawn_mesh(&mut commands, root, &bones, &mut meshes, &mut materials);
     view.root = Some(root);
     view.owed = 0.0;
     view.intent = Intent::default();

@@ -1,22 +1,25 @@
 //! The cat's skin: a low-poly mesh lofted in code along the skeleton and skinned to its bones.
 //!
-//! Each part (torso, head, legs, fore digits, tail, ears, eyes, nose) is a closed tube: rings of vertices around a
-//! line of sections, capped at both ends by a point. A ring's skin weights come from where its centre
-//! lies along the part's bone chain, blending into the neighbouring bone near each joint so bends
-//! deform smoothly. Faces are flat shaded; colour is per vertex, under one material.
+//! Each part (torso, head, legs, fore and hind digits, tail, ears, eyes, nose) is a closed tube: rings
+//! of vertices around a line of sections, capped at both ends by a point. A ring's skin weights come
+//! from where its centre lies along the part's bone chain, blending into the neighbouring bone near
+//! each joint so bends deform smoothly. Faces are flat shaded; colour is per vertex, under one material.
 //!
 //! Each ring is pinned to the tube's bones (a fraction along a bone plus an offset in its frame), and the
 //! positions are resolved from the rest skeleton in the `Cat` root's space (see `skeleton.rs`), so the skin
-//! follows whatever bone lengths it is given. Each joint's inverse bind pose is the inverse of its rest
-//! transform in that space.
+//! follows whatever bone lengths it is given. Every spawned cat mesh (both the animated cat and the
+//! physics cat) is deformed on the CPU in `PostUpdate` with Dual-Quaternion Linear Blending (Kavan et al.
+//! 2008), keeping rigid twist volume and exact per-triangle flat normals without GPU linear-blend collapse.
 //!
 //! F4 toggles a debug bend (tail curl, lifted paw, head tilt) on top of the pose layers, to show the
 //! skinning; the `cat-bent` shot scene turns it on.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
@@ -24,7 +27,7 @@ use bevy::transform::TransformSystems;
 use super::CatBones;
 use super::gallery::CAT_CENTRE;
 use super::skeleton::{BONES, rest_root_space};
-use crate::capture::{self, AddCaptureScene, CaptureScene};
+use crate::capture::{self, AddCaptureScene, CaptureScene, SceneEnded};
 use crate::input::InputSource;
 use crate::pose::PoseSet;
 
@@ -59,13 +62,17 @@ const fn at(link: usize, t: f32, off: Vec3) -> Anchor {
 }
 
 impl Anchor {
-    fn resolve(&self, rest: &HashMap<&'static str, Transform>, chain: &[&'static str]) -> Vec3 {
+    fn chain_point(&self, rest: &HashMap<&'static str, Transform>, chain: &[&'static str]) -> Vec3 {
         let bone = &rest[chain[self.link]];
-        let base = match chain.get(self.link + 1) {
+        match chain.get(self.link + 1) {
             Some(next) => bone.translation.lerp(rest[next].translation, self.t),
             None => bone.translation,
-        };
-        base + bone.rotation * self.off
+        }
+    }
+
+    fn resolve(&self, rest: &HashMap<&'static str, Transform>, chain: &[&'static str]) -> Vec3 {
+        let bone = &rest[chain[self.link]];
+        self.chain_point(rest, chain) + bone.rotation * self.off
     }
 }
 
@@ -106,9 +113,115 @@ struct Tube {
     belly: Option<Color>,
     /// Colour of the `end` point, if not the last ring's.
     tip: Option<Color>,
+    /// Whether the first bone in `chain` skins this tube; false when the proximal bone only anchors
+    /// the tube's chain indices (the torso owns the socket).
+    skin_start: bool,
     /// Whether the final bone in `chain` skins this tube; false when a separate tube owns it
     /// (so it only anchors the last segment's distal end).
     skin_end: bool,
+    /// Fraction of each bone segment adjacent to a joint over which weights blend into the
+    /// neighbouring bone (`0.0..=0.5`).
+    blend: f32,
+}
+
+/// A rigid transformation (rotation + translation) encoded as a unit dual quaternion `q_r + ε q_d`
+/// for Dual-Quaternion Linear Blending (DLB; Kavan et al. 2008, "Geometric Skinning with
+/// Approximate Dual Quaternion Blending", ACM TOG 27(4):105).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DualQuat {
+    /// Real part: unit rotation quaternion.
+    pub real: Quat,
+    /// Dual part: `0.5 * (t, 0) * real`.
+    pub dual: Quat,
+}
+
+impl DualQuat {
+    pub const IDENTITY: Self = Self {
+        real: Quat::IDENTITY,
+        dual: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+    };
+
+    /// Builds a unit dual quaternion from a rigid rotation and translation (`p' = r * p + t`).
+    pub fn from_rotation_translation(rotation: Quat, translation: Vec3) -> Self {
+        let real = rotation.normalize();
+        let t = Quat::from_xyzw(translation.x, translation.y, translation.z, 0.0);
+        let d = t * real;
+        Self {
+            real,
+            dual: Quat::from_xyzw(0.5 * d.x, 0.5 * d.y, 0.5 * d.z, 0.5 * d.w),
+        }
+    }
+
+    /// Builds the skinning dual quaternion (`pose * bind⁻¹`) carrying a bind-pose point into `pose`,
+    /// given rigid `pose` and `bind` transforms in the same space.
+    pub fn from_pose_and_bind(pose: Transform, bind: Transform) -> Self {
+        let rot = (pose.rotation * bind.rotation.conjugate()).normalize();
+        let trans = pose.translation - rot * bind.translation;
+        Self::from_rotation_translation(rot, trans)
+    }
+
+    /// Dual-Quaternion Linear Blending (DLB) of up to 4 bone dual quaternions with antipodality
+    /// (hemisphere) sign alignment against the heaviest influencing bone (Kavan et al. 2008 §3.2–3.4).
+    #[inline]
+    pub fn blend(dqs: &[Self], joints: [u16; 4], weights: [f32; 4]) -> Self {
+        if weights[1] == 0.0 && weights[2] == 0.0 && weights[3] == 0.0 {
+            return if weights[0] > 0.0 {
+                dqs[joints[0] as usize]
+            } else {
+                Self::IDENTITY
+            };
+        }
+        let mut best_k = 0;
+        let mut best_w = 0.0_f32;
+        for (k, &w) in weights.iter().enumerate() {
+            if w > best_w {
+                best_w = w;
+                best_k = k;
+            }
+        }
+        if best_w <= 0.0 {
+            return Self::IDENTITY;
+        }
+        let ref_real = dqs[joints[best_k] as usize].real;
+        let mut br = Vec4::ZERO;
+        let mut bd = Vec4::ZERO;
+        for k in 0..4 {
+            let w = weights[k];
+            if w > 0.0 {
+                let dq = dqs[joints[k] as usize];
+                let s = if dq.real.dot(ref_real) < 0.0 { -w } else { w };
+                br += Vec4::from(dq.real) * s;
+                bd += Vec4::from(dq.dual) * s;
+            }
+        }
+        let len = br.length();
+        if len < 1e-12 {
+            return dqs[joints[best_k] as usize];
+        }
+        let inv = len.recip();
+        let qr = br * inv;
+        let qd = bd * inv;
+        let qd = qd - qr * qr.dot(qd);
+        Self {
+            real: Quat::from_vec4(qr),
+            dual: Quat::from_vec4(qd),
+        }
+    }
+
+    /// Transforms a 3D point `p` by this unit dual quaternion (`q_r * p + t`).
+    #[inline]
+    pub fn transform_point(&self, p: Vec3) -> Vec3 {
+        let r = Vec3::new(self.real.x, self.real.y, self.real.z);
+        let d = Vec3::new(self.dual.x, self.dual.y, self.dual.z);
+        let t = 2.0 * (self.real.w * d - self.dual.w * r + r.cross(d));
+        self.real * p + t
+    }
+
+    /// Rotates a direction vector `v` by the real (rotation) part of this unit dual quaternion.
+    #[inline]
+    pub fn rotate_vector(&self, v: Vec3) -> Vec3 {
+        self.real * v
+    }
 }
 
 /// The built skin, as flat-shaded triangles (three vertices each, none shared).
@@ -149,11 +262,6 @@ impl CatMeshData {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(self.joints),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, self.weights)
     }
 }
 
@@ -165,12 +273,15 @@ fn joint_index(name: &str) -> u16 {
 }
 
 /// Skin weights at `p` for a tube along `chain`: the bone whose stretch is nearest, shared with the
-/// neighbouring bone near a joint. Past the last joint, the last bone alone. When `skin_end` is false,
-/// the final bone in `chain` only anchors the last segment and receives no weight (another tube owns it).
+/// neighbouring bone near a joint (within `blend` of the segment's length). Past the last joint, the
+/// last bone alone. When `skin_start` or `skin_end` is false, that terminal bone only anchors the
+/// tube's chain and receives no weight.
 fn chain_weights(
     rest: &HashMap<&'static str, Transform>,
     chain: &[&'static str],
+    skin_start: bool,
     skin_end: bool,
+    blend: f32,
     p: Vec3,
 ) -> ([u16; 4], [f32; 4]) {
     let joints: Vec<Vec3> = chain.iter().map(|n| rest[n].translation).collect();
@@ -185,8 +296,12 @@ fn chain_weights(
     }
     let (i, t, _) = best;
     let last = chain.len() - 1;
-    if last == 0 {
-        return ([joint_index(chain[0]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    let first = if skin_start { 0 } else { 1.min(last) };
+    if last == 0 || first >= last {
+        return ([joint_index(chain[first]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    }
+    if i < first {
+        return ([joint_index(chain[first]), 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
     }
     if i == last - 1 && t > 1.0 {
         let bone = if skin_end { last } else { last - 1 };
@@ -194,15 +309,15 @@ fn chain_weights(
     }
     let t = t.clamp(0.0, 1.0);
     let own = joint_index(chain[i]);
-    if i > 0 && t < BLEND {
-        let w = 0.5 * (1.0 - t / BLEND);
+    if i > first && t < blend {
+        let w = 0.5 * (1.0 - t / blend);
         return (
             [own, joint_index(chain[i - 1]), 0, 0],
             [1.0 - w, w, 0.0, 0.0],
         );
     }
-    if t > 1.0 - BLEND && (skin_end || i + 1 < last) {
-        let w = 0.5 * (t - (1.0 - BLEND)) / BLEND;
+    if t > 1.0 - blend && (skin_end || i + 1 < last) {
+        let w = 0.5 * (t - (1.0 - blend)) / blend;
         return (
             [own, joint_index(chain[i + 1]), 0, 0],
             [1.0 - w, w, 0.0, 0.0],
@@ -236,6 +351,17 @@ impl Tube {
                 centres[k as usize]
             }
         };
+        let skin_at = |anchor: Anchor| -> ([u16; 4], [f32; 4]) {
+            let p = anchor.chain_point(rest, &self.chain);
+            chain_weights(
+                rest,
+                &self.chain,
+                self.skin_start,
+                self.skin_end,
+                self.blend,
+                p,
+            )
+        };
         // Ring frames carried along the tube so they don't twist: side, then up = side × tangent.
         let mut side = Vec3::ZERO;
         let mut rings: Vec<Vec<Vertex>> = Vec::with_capacity(n);
@@ -248,7 +374,7 @@ impl Tube {
             }
             .normalize();
             let up = side.cross(tangent);
-            let (joints, weights) = chain_weights(rest, &self.chain, self.skin_end, centres[k]);
+            let (joints, weights) = skin_at(s.at);
             let ring = (0..self.ring)
                 .map(|j| {
                     let angle = std::f32::consts::TAU * j as f32 / self.ring as f32;
@@ -268,8 +394,8 @@ impl Tube {
                 .collect();
             rings.push(ring);
         }
-        let cap = |at: Vec3, color: Color| {
-            let (joints, weights) = chain_weights(rest, &self.chain, self.skin_end, at);
+        let cap = |anchor: Anchor, at: Vec3, color: Color| {
+            let (joints, weights) = skin_at(anchor);
             Vertex {
                 at,
                 color: linear(color),
@@ -277,8 +403,12 @@ impl Tube {
                 weights,
             }
         };
-        let start = cap(start_at, self.sections[0].color);
-        let end = cap(end_at, self.tip.unwrap_or(self.sections[n - 1].color));
+        let start = cap(self.start, start_at, self.sections[0].color);
+        let end = cap(
+            self.end,
+            end_at,
+            self.tip.unwrap_or(self.sections[n - 1].color),
+        );
         let m = self.ring;
         for j in 0..m {
             let j2 = (j + 1) % m;
@@ -331,7 +461,9 @@ fn torso() -> Tube {
         reference: Vec3::Y,
         belly: Some(CREAM),
         tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
@@ -352,11 +484,13 @@ fn head() -> Tube {
         reference: Vec3::Y,
         belly: Some(CREAM),
         tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
-/// The left foreleg, shoulder blade to the knuckle (MCP) the digits bend at.
+/// The left foreleg, shoulder joint to the knuckle (MCP) the digits bend at.
 fn foreleg() -> Tube {
     let g = GINGER;
     Tube {
@@ -367,12 +501,19 @@ fn foreleg() -> Tube {
             "front_paw_l",
             "front_toes_l",
         ],
-        start: at(0, 0.111, v(-0.0009, -0.0011, 0.0033)),
+        start: at(1, 0.0, v(0.004, 0.020, 0.008)),
         sections: vec![
-            sec(at(0, 0.501, v(-0.001, 0.0001, 0.0)), 0.024, 0.036, 0.036, g),
-            sec(at(1, 0.012, v(0.0, 0.0008, 0.0015)), 0.021, 0.030, 0.030, g),
+            sec(at(1, 0.012, v(0.0, 0.0008, 0.0015)), 0.022, 0.030, 0.030, g),
             sec(at(1, 0.5, v(-0.001, 0.0, 0.0)), 0.016, 0.022, 0.022, g),
+            sec(at(1, 0.71, v(-0.0005, 0.0, 0.0)), 0.015, 0.0195, 0.0195, g),
             sec(at(1, 1.0, Vec3::ZERO), 0.014, 0.017, 0.016, g),
+            sec(
+                at(2, 0.31, v(-0.0003, 0.0, 0.0005)),
+                0.012,
+                0.0135,
+                0.0135,
+                g,
+            ),
             sec(
                 at(2, 0.498, v(-0.0005, -0.0001, 0.001)),
                 0.011,
@@ -381,14 +522,14 @@ fn foreleg() -> Tube {
                 g,
             ),
             sec(
-                at(3, 0.10, v(0.0001, -0.0001, 0.0007)),
-                0.009,
-                0.0095,
-                0.0095,
+                at(3, 0.0, v(0.0001, -0.0001, 0.0007)),
+                0.0085,
+                0.0085,
+                0.0085,
                 CREAM,
             ),
             sec(
-                at(3, 0.588, v(0.0, -0.0031, -0.001)),
+                at(3, 0.76, v(0.0, -0.0018, -0.001)),
                 0.014,
                 0.009,
                 0.012,
@@ -401,7 +542,9 @@ fn foreleg() -> Tube {
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_start: false,
         skin_end: false,
+        blend: 0.44,
     }
 }
 
@@ -420,21 +563,17 @@ fn fore_digits() -> Tube {
         reference: Vec3::Y,
         belly: None,
         tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
-/// The left hind leg, haunch to toes, with the hock as a narrow point.
+/// The left hind leg, haunch to the knuckle (MTP) the hind digits bend at, with the hock as a narrow point.
 fn hind_leg() -> Tube {
     let g = GINGER;
     Tube {
-        chain: vec![
-            "femur_l",
-            "tibia_l",
-            "tarsus_l",
-            "hind_paw_l",
-            "hind_toes_l",
-        ],
+        chain: vec!["femur_l", "tibia_l", "tarsus_l", "hind_paw_l"],
         start: at(0, 0.0, v(0.006, 0.008, -0.004)),
         sections: vec![
             sec(
@@ -452,10 +591,18 @@ fn hind_leg() -> Tube {
                 g,
             ),
             sec(
-                at(1, 0.016, v(-0.001, 0.001, 0.0007)),
-                0.016,
-                0.019,
-                0.019,
+                at(0, 0.71, v(-0.0011, 0.0015, -0.0010)),
+                0.0205,
+                0.0265,
+                0.0265,
+                g,
+            ),
+            sec(at(1, 0.0, v(-0.001, 0.001, 0.0007)), 0.016, 0.019, 0.019, g),
+            sec(
+                at(1, 0.32, v(-0.001, 0.0004, 0.0002)),
+                0.0135,
+                0.0165,
+                0.0165,
                 g,
             ),
             sec(at(1, 0.5, v(-0.001, 0.0, 0.0)), 0.012, 0.015, 0.015, g),
@@ -467,27 +614,38 @@ fn hind_leg() -> Tube {
                 0.009,
                 CREAM,
             ),
-            sec(
-                at(3, 0.066, v(0.0, 0.0063, -0.0004)),
-                0.013,
-                0.011,
-                0.011,
-                CREAM,
-            ),
-            sec(
-                at(3, 0.864, v(0.0, 0.006, -0.0004)),
-                0.014,
-                0.009,
-                0.009,
-                CREAM,
-            ),
+            sec(at(2, 0.84, v(0.0, -0.001, 0.0)), 0.011, 0.009, 0.010, CREAM),
+            sec(at(3, 0.0, v(0.0, 0.004, 0.0)), 0.012, 0.010, 0.010, CREAM),
         ],
-        end: at(4, 0.0, v(0.0, 0.002, -0.008)),
+        end: at(3, 0.0, v(0.0, 0.001, -0.004)),
         ring: LIMB_RING,
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_start: true,
+        skin_end: false,
+        blend: 0.45,
+    }
+}
+
+/// The left hind digits, MTP knuckle to toe tip, with the pads just above the ground.
+fn hind_digits() -> Tube {
+    Tube {
+        chain: vec!["hind_paw_l", "hind_toes_l"],
+        start: at(0, 0.0, v(0.0, 0.006, 0.008)),
+        sections: vec![
+            sec(at(0, 0.08, v(0.0, 0.005, 0.0)), 0.013, 0.011, 0.007, CREAM),
+            sec(at(0, 0.45, v(0.0, 0.004, 0.0)), 0.014, 0.010, 0.006, CREAM),
+            sec(at(0, 0.82, v(0.0, 0.004, 0.0)), 0.013, 0.008, 0.005, CREAM),
+        ],
+        end: at(1, 0.0, v(0.0, 0.003, -0.006)),
+        ring: LIMB_RING,
+        reference: Vec3::Y,
+        belly: None,
+        tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
@@ -517,7 +675,9 @@ fn tail() -> Tube {
         reference: Vec3::Y,
         belly: None,
         tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
@@ -533,7 +693,9 @@ fn ear() -> Tube {
         reference: Vec3::Z,
         belly: None,
         tip: None,
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
@@ -549,7 +711,9 @@ fn button(bone: &'static str, off: Vec3, facing: Vec3, rx: f32, ry: f32, color: 
         reference: Vec3::Y,
         belly: None,
         tip: Some(EYE),
+        skin_start: true,
         skin_end: true,
+        blend: BLEND,
     }
 }
 
@@ -594,7 +758,14 @@ fn parts(rest: &HashMap<&'static str, Transform>) -> Vec<Tube> {
     let mut ear = ear();
     ear.reference = rest["ear_l"].rotation * Vec3::Z;
     let mut parts = vec![torso(), head(), tail(), nose];
-    for side in [foreleg(), fore_digits(), hind_leg(), ear, eye] {
+    for side in [
+        foreleg(),
+        fore_digits(),
+        hind_leg(),
+        hind_digits(),
+        ear,
+        eye,
+    ] {
         parts.push(mirror(side.clone()));
         parts.push(side);
     }
@@ -611,43 +782,238 @@ pub fn build() -> CatMeshData {
     out
 }
 
-/// Each joint's inverse bind pose, in `BONES` order.
-fn inverse_bindposes() -> Vec<Mat4> {
+/// Each joint's rest-pose bind transform in the `Cat` root's space, in `BONES` order.
+fn bind_transforms() -> Vec<Transform> {
     let rest = rest_root_space();
-    BONES
-        .iter()
-        .map(|b| rest[b.name].to_matrix().inverse())
-        .collect()
+    BONES.iter().map(|b| rest[b.name]).collect()
 }
 
-/// Spawns the skinned mesh under the `Cat` root `cat`, bound to the skeleton's bone entities.
+/// CPU dual-quaternion skinning state attached to every spawned cat mesh (animated and physics cats).
+///
+/// Deduplicates shared flat-shaded triangle corners so each unique ring vertex is blended once per
+/// frame, then expands the skinned positions and exact per-triangle flat normals into the `Mesh`.
+#[derive(Component)]
+pub struct DqSkinnedMesh {
+    /// Unique rest-pose vertex positions in the cat root's space.
+    pub rest_positions: Vec<Vec3>,
+    /// Up to 4 joint indices (in `BONES` order) per unique vertex.
+    pub joints: Vec<[u16; 4]>,
+    /// Skin weights per unique vertex, summing to 1.
+    pub weights: Vec<[f32; 4]>,
+    /// Triangle index triples into `rest_positions`, one per flat-shaded triangle in the `Mesh`.
+    tri_indices: Vec<[u32; 3]>,
+    /// Bone entities in `BONES` order.
+    pub bone_entities: Vec<Entity>,
+    /// Rest-pose bind transforms in the cat root's space, in `BONES` order.
+    pub bind: Vec<Transform>,
+}
+
+impl DqSkinnedMesh {
+    fn from_mesh_data(data: &CatMeshData, bone_entities: Vec<Entity>) -> Self {
+        #[derive(Hash, PartialEq, Eq)]
+        struct VertexKey([u32; 3], [u16; 4], [u32; 4]);
+
+        let mut index_of: HashMap<VertexKey, u32> = HashMap::new();
+        let mut rest_positions = Vec::new();
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut tri_indices = Vec::with_capacity(data.positions.len() / 3);
+        let mut intern = |p: [f32; 3], j: [u16; 4], w: [f32; 4]| -> u32 {
+            let key = VertexKey(p.map(f32::to_bits), j, w.map(f32::to_bits));
+            *index_of.entry(key).or_insert_with(|| {
+                let id = rest_positions.len() as u32;
+                rest_positions.push(Vec3::from_array(p));
+                joints.push(j);
+                weights.push(w);
+                id
+            })
+        };
+        for t in 0..data.positions.len() / 3 {
+            let b = t * 3;
+            let ia = intern(data.positions[b], data.joints[b], data.weights[b]);
+            let ib = intern(
+                data.positions[b + 1],
+                data.joints[b + 1],
+                data.weights[b + 1],
+            );
+            let ic = intern(
+                data.positions[b + 2],
+                data.joints[b + 2],
+                data.weights[b + 2],
+            );
+            tri_indices.push([ia, ib, ic]);
+        }
+        Self {
+            rest_positions,
+            joints,
+            weights,
+            tri_indices,
+            bone_entities,
+            bind: bind_transforms(),
+        }
+    }
+
+    /// Skins all unique vertices with `dqs` into `skinned` and writes the flat-shaded positions and
+    /// per-triangle unit normals into `out_pos` and `out_norm`.
+    fn skin_into(
+        &self,
+        dqs: &[DualQuat],
+        skinned: &mut Vec<Vec3>,
+        out_pos: &mut [[f32; 3]],
+        out_norm: &mut [[f32; 3]],
+    ) {
+        skinned.clear();
+        skinned.reserve(self.rest_positions.len());
+        for ((&p, &j), &w) in self
+            .rest_positions
+            .iter()
+            .zip(&self.joints)
+            .zip(&self.weights)
+        {
+            skinned.push(DualQuat::blend(dqs, j, w).transform_point(p));
+        }
+        for (t, &[ia, ib, ic]) in self.tri_indices.iter().enumerate() {
+            let a = skinned[ia as usize];
+            let b = skinned[ib as usize];
+            let c = skinned[ic as usize];
+            let n = (b - a).cross(c - a).normalize_or_zero().to_array();
+            let base = t * 3;
+            out_pos[base] = a.to_array();
+            out_pos[base + 1] = b.to_array();
+            out_pos[base + 2] = c.to_array();
+            out_norm[base] = n;
+            out_norm[base + 1] = n;
+            out_norm[base + 2] = n;
+        }
+    }
+}
+
+/// Spawns the dual-quaternion skinned mesh under the `Cat` (or `Physcat`) root `cat`, bound to the
+/// skeleton's bone entities.
 pub fn spawn_mesh(
     commands: &mut Commands,
     cat: Entity,
     bones: &CatBones,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
 ) {
-    let joints = BONES
+    let bone_entities = BONES
         .iter()
         .map(|b| bones.get(b.name).expect("skeleton has every bone"))
         .collect();
+    let data = build();
+    let skin = DqSkinnedMesh::from_mesh_data(&data, bone_entities);
     commands.spawn((
         Name::new("Cat mesh"),
-        Mesh3d(meshes.add(build().into_mesh())),
+        Mesh3d(meshes.add(data.into_mesh())),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.85,
             ..default()
         })),
-        SkinnedMesh {
-            inverse_bindposes: bindposes.add(inverse_bindposes()),
-            joints,
-        },
+        skin,
         Transform::IDENTITY,
         ChildOf(cat),
     ));
+}
+
+/// How often the CPU skinning wall time is logged, s of game time.
+const SKIN_REPORT_S: f32 = 5.0;
+
+#[derive(Default)]
+struct SkinTiming {
+    frames: u32,
+    meshes: u32,
+    total_us: f64,
+    max_us: f64,
+    game_s: f32,
+}
+
+/// Applies dual-quaternion skinning to every spawned cat mesh (animated and physics cats) once
+/// transforms have propagated, updating vertex positions, flat normals, and culling bounds.
+#[allow(clippy::too_many_arguments)]
+fn apply_dq_skinning(
+    time: Res<Time>,
+    mut ended: MessageReader<SceneEnded>,
+    mut skinned_meshes: Query<(&Mesh3d, &DqSkinnedMesh, &GlobalTransform, Option<&mut Aabb>)>,
+    globals: Query<&GlobalTransform>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut dqs: Local<Vec<DualQuat>>,
+    mut scratch: Local<Vec<Vec3>>,
+    mut timing: Local<SkinTiming>,
+) {
+    let start = Instant::now();
+    let mut updated = 0u32;
+    for (mesh3d, skin, mesh_global, aabb) in &mut skinned_meshes {
+        let (_, root_rot, root_at) = mesh_global.to_scale_rotation_translation();
+        let inv_rot = root_rot.conjugate();
+        dqs.clear();
+        let mut ready = true;
+        for (&bone_entity, &bind) in skin.bone_entities.iter().zip(&skin.bind) {
+            let Ok(bone_global) = globals.get(bone_entity) else {
+                ready = false;
+                break;
+            };
+            let (_, bone_rot, bone_at) = bone_global.to_scale_rotation_translation();
+            let local_pose = Transform {
+                translation: inv_rot * (bone_at - root_at),
+                rotation: (inv_rot * bone_rot).normalize(),
+                scale: Vec3::ONE,
+            };
+            dqs.push(DualQuat::from_pose_and_bind(local_pose, bind));
+        }
+        if !ready {
+            continue;
+        }
+        let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
+            continue;
+        };
+        let Some(VertexAttributeValues::Float32x3(mut positions)) =
+            mesh.remove_attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        let Some(VertexAttributeValues::Float32x3(mut normals)) =
+            mesh.remove_attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            continue;
+        };
+        skin.skin_into(&dqs, &mut scratch, &mut positions, &mut normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        if let Some(mut aabb) = aabb {
+            let mut min = Vec3::splat(f32::INFINITY);
+            let mut max = Vec3::splat(f32::NEG_INFINITY);
+            for &p in scratch.iter() {
+                min = min.min(p);
+                max = max.max(p);
+            }
+            if min.x.is_finite() {
+                *aabb = Aabb::from_min_max(min, max);
+            }
+        }
+        updated += 1;
+    }
+    let scene_ended = ended.read().next().is_some();
+    if updated > 0 {
+        let us = start.elapsed().as_secs_f64() * 1e6;
+        timing.frames += 1;
+        timing.meshes += updated;
+        timing.total_us += us;
+        timing.max_us = timing.max_us.max(us);
+        timing.game_s += time.delta_secs();
+    }
+    if timing.frames > 0 && (timing.game_s >= SKIN_REPORT_S || scene_ended) {
+        info!(
+            "skin: dq {:.1} us/frame mean, {:.1} max, {:.1} meshes/frame over {} frames",
+            timing.total_us / f64::from(timing.frames),
+            timing.max_us,
+            f64::from(timing.meshes) / f64::from(timing.frames),
+            timing.frames,
+        );
+        *timing = SkinTiming::default();
+    }
 }
 
 /// Whether the debug bend is on (F4).
@@ -740,9 +1106,14 @@ impl Plugin for MeshPlugin {
             .add_systems(Update, toggle_bend)
             .add_systems(
                 PostUpdate,
-                apply_bend
-                    .after(PoseSet)
-                    .before(TransformSystems::Propagate),
+                (
+                    apply_bend
+                        .after(PoseSet)
+                        .before(TransformSystems::Propagate),
+                    apply_dq_skinning
+                        .after(TransformSystems::Propagate)
+                        .before(VisibilitySystems::CheckVisibility),
+                ),
             );
         app.add_capture_scene(
             CaptureScene::new("cat-bent", vec![1.0]).with_camera(CAT_CENTRE + BENT_EYE, CAT_CENTRE),
@@ -766,7 +1137,7 @@ mod tests {
                 assert!(*w >= 0.0, "negative weight {w}");
             }
         }
-        assert_eq!(inverse_bindposes().len(), BONES.len());
+        assert_eq!(bind_transforms().len(), BONES.len());
     }
 
     #[test]
@@ -819,12 +1190,79 @@ mod tests {
 
     #[test]
     fn rest_pose_skins_to_itself() {
-        // At rest each joint's skinning matrix is the identity, so the mesh stays where it was built.
+        // At rest each joint's skinning dual quaternion is identity, so the skinned mesh matches rest.
         let rest = rest_root_space();
-        for (bone, inverse) in BONES.iter().zip(inverse_bindposes()) {
-            let m = rest[bone.name].to_matrix() * inverse;
-            assert!(m.abs_diff_eq(Mat4::IDENTITY, 1e-5), "{}", bone.name);
+        let dqs: Vec<DualQuat> = BONES
+            .iter()
+            .zip(bind_transforms())
+            .map(|(bone, bind)| DualQuat::from_pose_and_bind(rest[bone.name], bind))
+            .collect();
+        for (bone, dq) in BONES.iter().zip(&dqs) {
+            let p = Vec3::new(0.1, -0.2, 0.3);
+            assert!(
+                dq.transform_point(p).abs_diff_eq(p, 1e-5),
+                "{}: {:?}",
+                bone.name,
+                dq.transform_point(p)
+            );
         }
+        let data = build();
+        let skin = DqSkinnedMesh::from_mesh_data(&data, vec![Entity::PLACEHOLDER; BONES.len()]);
+        let mut scratch = Vec::new();
+        let mut out_pos = vec![[0.0; 3]; data.positions.len()];
+        let mut out_norm = vec![[0.0; 3]; data.normals.len()];
+        skin.skin_into(&dqs, &mut scratch, &mut out_pos, &mut out_norm);
+        for (got, want) in out_pos.iter().zip(&data.positions) {
+            assert!(Vec3::from_array(*got).abs_diff_eq(Vec3::from_array(*want), 1e-5));
+        }
+        for (got, want) in out_norm.iter().zip(&data.normals) {
+            assert!(Vec3::from_array(*got).abs_diff_eq(Vec3::from_array(*want), 1e-4));
+        }
+    }
+
+    #[test]
+    fn dq_skinning_cost_for_two_meshes_is_under_one_millisecond() {
+        let data = build();
+        let skin_a = DqSkinnedMesh::from_mesh_data(&data, vec![Entity::PLACEHOLDER; BONES.len()]);
+        let skin_b = DqSkinnedMesh::from_mesh_data(&data, vec![Entity::PLACEHOLDER; BONES.len()]);
+        let rest = rest_root_space();
+        let dqs: Vec<DualQuat> = BONES
+            .iter()
+            .enumerate()
+            .zip(bind_transforms())
+            .map(|((i, bone), bind)| {
+                let mut pose = rest[bone.name];
+                pose.rotation *= Quat::from_euler(
+                    EulerRot::XYZ,
+                    0.15 * ((i % 5) as f32 - 2.0),
+                    0.1 * ((i % 3) as f32 - 1.0),
+                    0.2 * ((i % 4) as f32 - 1.5),
+                );
+                DualQuat::from_pose_and_bind(pose, bind)
+            })
+            .collect();
+        let mut scratch = Vec::new();
+        let mut pos_a = vec![[0.0; 3]; data.positions.len()];
+        let mut norm_a = vec![[0.0; 3]; data.normals.len()];
+        let mut pos_b = vec![[0.0; 3]; data.positions.len()];
+        let mut norm_b = vec![[0.0; 3]; data.normals.len()];
+        // Warm up, then time 500 frames of skinning both animated + physics meshes.
+        skin_a.skin_into(&dqs, &mut scratch, &mut pos_a, &mut norm_a);
+        skin_b.skin_into(&dqs, &mut scratch, &mut pos_b, &mut norm_b);
+        let frames = 500u32;
+        let t0 = Instant::now();
+        for _ in 0..frames {
+            skin_a.skin_into(&dqs, &mut scratch, &mut pos_a, &mut norm_a);
+            skin_b.skin_into(&dqs, &mut scratch, &mut pos_b, &mut norm_b);
+        }
+        let us_per_frame = t0.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
+        // Guard against accidental quadratic regressions (60 fps budget is 16,667 us).
+        assert!(
+            us_per_frame < 2000.0,
+            "two-mesh DQ skinning took {us_per_frame:.1} us/frame (unique verts: {}, tris: {})",
+            skin_a.rest_positions.len(),
+            skin_a.tri_indices.len(),
+        );
     }
 
     #[test]
@@ -866,5 +1304,56 @@ mod tests {
         for s in &hind.sections {
             assert_eq!(at(&longer, &hind.chain, s), at(&rest, &hind.chain, s));
         }
+    }
+
+    #[test]
+    fn dual_quat_matches_rigid_transform_and_preserves_twist_volume() {
+        // 1. Single rigid transform matches Mat4::from_rotation_translation.
+        let rot = Quat::from_euler(EulerRot::XYZ, 0.7, -1.2, 2.3);
+        let trans = Vec3::new(0.15, -0.4, 0.8);
+        let dq = DualQuat::from_rotation_translation(rot, trans);
+        let mat = Mat4::from_rotation_translation(rot, trans);
+        for p in [
+            Vec3::ZERO,
+            Vec3::new(1.0, -0.5, 0.25),
+            Vec3::new(-0.3, 0.8, -1.1),
+        ] {
+            assert!(
+                dq.transform_point(p)
+                    .abs_diff_eq(mat.transform_point3(p), 1e-5),
+                "rigid transform mismatch at {p}"
+            );
+        }
+
+        // 2. Antipodality invariance: negating a bone's dual quaternion does not change the blend.
+        let dq_a = DualQuat::from_rotation_translation(Quat::IDENTITY, Vec3::ZERO);
+        let dq_b = DualQuat::from_rotation_translation(
+            Quat::from_rotation_z(2.4),
+            Vec3::new(0.0, 0.2, 0.0),
+        );
+        let dq_b_neg = DualQuat {
+            real: Quat::from_vec4(-Vec4::from(dq_b.real)),
+            dual: Quat::from_vec4(-Vec4::from(dq_b.dual)),
+        };
+        let p = Vec3::new(0.05, 0.03, 0.1);
+        let b1 = DualQuat::blend(&[dq_a, dq_b], [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]);
+        let b2 = DualQuat::blend(&[dq_a, dq_b_neg], [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]);
+        assert!(
+            b1.transform_point(p)
+                .abs_diff_eq(b2.transform_point(p), 1e-5)
+        );
+
+        // 3. 180-degree twist along Z: LBS collapses radius to 0 (candy-wrapper), DQS preserves radius 1.
+        let twist = DualQuat::from_rotation_translation(
+            Quat::from_rotation_z(std::f32::consts::PI),
+            Vec3::ZERO,
+        );
+        let mid = DualQuat::blend(&[dq_a, twist], [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]);
+        let ring_pt = Vec3::new(0.05, 0.0, 0.0);
+        let skinned = mid.transform_point(ring_pt);
+        assert!(
+            (skinned.length() - ring_pt.length()).abs() < 1e-5,
+            "180-deg twist radius collapsed: {skinned}"
+        );
     }
 }

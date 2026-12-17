@@ -2222,8 +2222,6 @@ mod tests {
         world.insert_resource(Time::<()>::default());
         world.init_resource::<crate::input::CatInput>();
         world.init_resource::<Recorder>();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
         world.init_resource::<avian3d::collider_tree::ColliderTrees>();
         let cat = world.spawn((crate::cat::Cat, Transform::default())).id();
         crate::cat::skeleton::spawn_skeleton(&mut world.commands(), cat);

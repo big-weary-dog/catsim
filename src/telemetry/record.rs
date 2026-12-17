@@ -9,14 +9,13 @@ use std::path::Path;
 
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
-use bevy::mesh::VertexAttributeValues;
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::joints::{LEGS, SPINE, Side, Skeleton, TRUNK, bone_of, pitch_yaw_roll_deg};
 use crate::cat::Cat;
 use crate::cat::bone_def;
+use crate::cat::mesh::{DqSkinnedMesh, DualQuat};
 use crate::cat::skeleton::Bone;
 use crate::input::CatInput;
 use crate::movement::Movement;
@@ -178,12 +177,12 @@ pub struct Record {
     pub camera: Option<CameraRecord>,
 }
 
-/// The trunk's skin, read once from the mesh asset: rest positions in the cat root's space, with their
-/// joints and weights, and each joint's bone entity and inverse bind pose.
+/// The trunk's skin, read once from the cat's `DqSkinnedMesh`: rest positions in the cat root's space,
+/// with their joints and weights, and each joint's bone entity and rest bind transform.
 struct TrunkSkin {
     vertices: Vec<(Vec3, [u16; 4], [f32; 4])>,
     joints: Vec<Entity>,
-    inverse: Vec<Mat4>,
+    bind: Vec<Transform>,
 }
 
 /// The run being recorded. Start it with `start`, sample with `record_step` (or the plugin's systems),
@@ -246,9 +245,7 @@ pub struct Sources<'w, 's> {
     cats: Query<'w, 's, CatParts, With<Cat>>,
     children: Query<'w, 's, &'static Children>,
     bones: Query<'w, 's, (&'static Bone, &'static Transform, &'static ChildOf)>,
-    skins: Query<'w, 's, (&'static Mesh3d, &'static SkinnedMesh)>,
-    meshes: Res<'w, Assets<Mesh>>,
-    bindposes: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
+    skins: Query<'w, 's, &'static DqSkinnedMesh>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Projection), With<Camera3d>>,
 }
 
@@ -482,72 +479,49 @@ impl Record {
 
 /// Reads the trunk's vertices from the cat's skinned mesh: those bound mostly to a `joints::TRUNK` bone.
 fn trunk_skin(src: &Sources, cat: Entity) -> Option<TrunkSkin> {
-    let (mesh, skin) = src
+    let skin = src
         .children
         .iter_descendants(cat)
         .find_map(|e| src.skins.get(e).ok())?;
-    let mesh = src.meshes.get(&mesh.0)?;
-    let inverse = src.bindposes.get(&skin.inverse_bindposes)?.to_vec();
-    let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else {
-        return None;
-    };
-    let Some(VertexAttributeValues::Uint16x4(joints)) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-    else {
-        return None;
-    };
-    let Some(VertexAttributeValues::Float32x4(weights)) =
-        mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
-    else {
-        return None;
-    };
     let trunk_bones: Vec<&str> = TRUNK
         .iter()
         .filter_map(|j| bone_of(j, Side::Left).map(|(b, _)| b))
         .collect();
     let is_trunk = |joint: u16| {
-        skin.joints
+        skin.bone_entities
             .get(joint as usize)
             .and_then(|e| src.bones.get(*e).ok())
             .is_some_and(|(bone, _, _)| trunk_bones.contains(&bone.0))
     };
-    let vertices = positions
+    let vertices = skin
+        .rest_positions
         .iter()
-        .zip(joints)
-        .zip(weights)
+        .zip(&skin.joints)
+        .zip(&skin.weights)
         .filter(|((_, j), w)| {
             let heaviest = (0..4).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap_or(0);
             is_trunk(j[heaviest])
         })
-        .map(|((p, j), w)| (Vec3::from_array(*p), *j, *w))
+        .map(|((p, j), w)| (*p, *j, *w))
         .collect();
     Some(TrunkSkin {
         vertices,
-        joints: skin.joints.clone(),
-        inverse,
+        joints: skin.bone_entities.clone(),
+        bind: skin.bind.clone(),
     })
 }
 
-/// The lowest skinned trunk vertex in world space, skinned on the CPU as the GPU does.
+/// The lowest skinned trunk vertex in world space, dual-quaternion skinned as the live mesh is.
 fn lowest_point(skin: &TrunkSkin, world_of: &BTreeMap<Entity, Transform>) -> Option<Vec3> {
-    let matrices: Vec<Option<Mat4>> = skin
+    let dqs: Vec<DualQuat> = skin
         .joints
         .iter()
-        .zip(&skin.inverse)
-        .map(|(e, inverse)| world_of.get(e).map(|t| t.to_matrix() * *inverse))
-        .collect();
+        .zip(&skin.bind)
+        .map(|(e, bind)| Some(DualQuat::from_pose_and_bind(*world_of.get(e)?, *bind)))
+        .collect::<Option<_>>()?;
     skin.vertices
         .iter()
-        .filter_map(|(at, joints, weights)| {
-            let mut m = Mat4::ZERO;
-            for k in 0..4 {
-                if weights[k] > 0.0 {
-                    m += *matrices.get(joints[k] as usize)?.as_ref()? * weights[k];
-                }
-            }
-            Some(m.transform_point3(*at))
-        })
+        .map(|(at, joints, weights)| DualQuat::blend(&dqs, *joints, *weights).transform_point(*at))
         .min_by(|a, b| a.y.total_cmp(&b.y))
 }
 
@@ -650,8 +624,6 @@ mod tests {
         world.insert_resource(Time::<()>::default());
         world.init_resource::<CatInput>();
         world.init_resource::<Recorder>();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
         world.init_resource::<avian3d::collider_tree::ColliderTrees>();
         let cat = world.spawn((Cat, Transform::from_xyz(1.0, 0.0, 2.0))).id();
         spawn_skeleton(&mut world.commands(), cat);
@@ -696,7 +668,6 @@ mod tests {
         world.init_resource::<Recorder>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<Assets<StandardMaterial>>();
-        world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
         world.init_resource::<avian3d::collider_tree::ColliderTrees>();
         let lift = Vec3::new(2.0, 0.5, -1.0);
         let cat = world.spawn((Cat, Transform::from_translation(lift))).id();
@@ -704,19 +675,8 @@ mod tests {
         world.flush();
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
-                world.resource_scope(
-                    |world, mut poses: Mut<Assets<SkinnedMeshInverseBindposes>>| {
-                        let mut commands = world.commands();
-                        spawn_mesh(
-                            &mut commands,
-                            cat,
-                            &bones,
-                            &mut meshes,
-                            &mut materials,
-                            &mut poses,
-                        );
-                    },
-                );
+                let mut commands = world.commands();
+                spawn_mesh(&mut commands, cat, &bones, &mut meshes, &mut materials);
             });
         });
         world.flush();

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy::prelude::*;
 
-use crate::cat::mesh::{self, CatMeshData};
+use crate::cat::mesh::{self, CatMeshData, DualQuat};
 use crate::cat::skeleton::{BONES, SPINE, rest_root_space};
 use crate::telemetry::record::{Record, RecordKind, Telemetry};
 
@@ -460,7 +460,7 @@ pub fn measure(skin: &Skin) -> BTreeMap<String, f32> {
 }
 
 /// The tubes of `mesh::build()` in the order it builds them: the right twin of a pair before the left.
-const TUBES: [&str; 14] = [
+const TUBES: [&str; 16] = [
     "torso",
     "head",
     "tail",
@@ -471,6 +471,8 @@ const TUBES: [&str; 14] = [
     "fore_digits_l",
     "hind_leg_r",
     "hind_leg_l",
+    "hind_digits_r",
+    "hind_digits_l",
     "ear_r",
     "ear_l",
     "eye_r",
@@ -560,12 +562,13 @@ impl FrameIntegrity {
     }
 }
 
-/// The mesh skinned by bone transforms, and the rings, edges and faces it is measured by.
+/// The mesh skinned by bone dual quaternions (Kavan et al. 2008), and the rings, edges and faces it
+/// is measured by.
 pub struct PosedSkin {
     rest: Vec<Vec3>,
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
-    inverse: Vec<Mat4>,
+    bind: Vec<Transform>,
     pub rings: Vec<Ring>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
@@ -658,7 +661,7 @@ impl PosedSkin {
                 .collect(),
             joints: mesh.joints.clone(),
             weights: mesh.weights.clone(),
-            inverse: rest_root_space_inverse(),
+            bind: rest_root_space_ordered(),
             rings: Vec::new(),
             edges: Vec::new(),
             faces: Vec::new(),
@@ -763,32 +766,32 @@ impl PosedSkin {
         &self.rest
     }
 
-    /// Each bone's skinning matrix (`root⁻¹ * pose * bind⁻¹`) for `record`, in `BONES` order.
-    pub fn skin_matrices(&self, record: &Record) -> Vec<Mat4> {
-        let root = Mat4::from_rotation_translation(record.root.rotation, record.root.at).inverse();
+    /// Each bone's skinning dual quaternion (`root⁻¹ * pose * bind⁻¹`) for `record`, in `BONES` order.
+    pub fn skin_dqs(&self, record: &Record) -> Vec<DualQuat> {
+        let root_rot = record.root.rotation.conjugate();
+        let root_at = record.root.at;
         BONES
             .iter()
-            .zip(&self.inverse)
-            .map(|(bone, inverse)| {
+            .zip(&self.bind)
+            .map(|(bone, bind)| {
                 let pose = &record.bones[bone.name];
-                root * Mat4::from_rotation_translation(pose.rotation, pose.at) * *inverse
+                let local_pose = Transform {
+                    translation: root_rot * (pose.at - root_at),
+                    rotation: (root_rot * pose.rotation).normalize(),
+                    scale: Vec3::ONE,
+                };
+                DualQuat::from_pose_and_bind(local_pose, *bind)
             })
             .collect()
     }
 
-    /// Every vertex of the mesh, skinned by precomputed `matrices`, in the cat root's space.
-    pub fn pose_with(&self, matrices: &[Mat4]) -> Vec<Vec3> {
+    /// Every vertex of the mesh, skinned by precomputed dual quaternions `dqs`, in the cat root's space.
+    pub fn pose_with(&self, dqs: &[DualQuat]) -> Vec<Vec3> {
         self.rest
             .iter()
             .zip(self.joints.iter().zip(&self.weights))
             .map(|(p, (joints, weights))| {
-                let mut m = Mat4::ZERO;
-                for k in 0..4 {
-                    if weights[k] > 0.0 {
-                        m += matrices[joints[k] as usize] * weights[k];
-                    }
-                }
-                m.transform_point3(*p)
+                DualQuat::blend(dqs, *joints, *weights).transform_point(*p)
             })
             .collect()
     }
@@ -796,38 +799,28 @@ impl PosedSkin {
     /// Every vertex of the mesh, skinned by `record`'s bone transforms, in the cat root's space.
     #[allow(dead_code, reason = "used by callers that only need posed vertices")]
     pub fn pose(&self, record: &Record) -> Vec<Vec3> {
-        self.pose_with(&self.skin_matrices(record))
+        self.pose_with(&self.skin_dqs(record))
     }
 
-    /// `rest_normal` carried into the pose by the weighted bone rotations of `vertices`, falling
+    /// `rest_normal` carried into the pose by the DQS blended rotations of `vertices`, falling
     /// back to the dominant bone's rotation if blended opposite rotations cancel.
-    pub fn expected_normal(
-        &self,
-        matrices: &[Mat4],
-        vertices: &[usize],
-        rest_normal: Vec3,
-    ) -> Vec3 {
+    pub fn expected_normal(&self, dqs: &[DualQuat], vertices: &[usize], rest_normal: Vec3) -> Vec3 {
         let mut sum = Vec3::ZERO;
         let mut best_w = 0.0_f32;
         let mut best_j = 0_usize;
         for &v in vertices {
+            let dq = DualQuat::blend(dqs, self.joints[v], self.weights[v]);
+            sum += dq.rotate_vector(rest_normal);
             for k in 0..4 {
                 let w = self.weights[v][k];
-                if w > 0.0 {
-                    let j = self.joints[v][k] as usize;
-                    sum += matrices[j].transform_vector3(rest_normal) * w;
-                    if w > best_w {
-                        best_w = w;
-                        best_j = j;
-                    }
+                if w > best_w {
+                    best_w = w;
+                    best_j = self.joints[v][k] as usize;
                 }
             }
         }
-        sum.try_normalize().unwrap_or_else(|| {
-            matrices[best_j]
-                .transform_vector3(rest_normal)
-                .normalize_or_zero()
-        })
+        sum.try_normalize()
+            .unwrap_or_else(|| dqs[best_j].rotate_vector(rest_normal).normalize_or_zero())
     }
 
     fn points(&self, pose: &[Vec3], ring: &Ring) -> Vec<Vec3> {
@@ -874,11 +867,11 @@ impl PosedSkin {
         out
     }
 
-    /// What `pose` (skinned by `matrices`) does to the skin.
+    /// What `pose` (skinned by `dqs`) does to the skin.
     pub fn measure(
         &self,
         pose: &[Vec3],
-        matrices: &[Mat4],
+        dqs: &[DualQuat],
         record: usize,
         t: f32,
     ) -> FrameIntegrity {
@@ -909,11 +902,8 @@ impl PosedSkin {
         for f in &self.faces {
             let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
             let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            let expected = self.expected_normal(
-                matrices,
-                &[f.first, f.first + 1, f.first + 2],
-                f.rest_normal,
-            );
+            let expected =
+                self.expected_normal(dqs, &[f.first, f.first + 1, f.first + 2], f.rest_normal);
             let c = normal.dot(expected);
             if c < cos.value {
                 cos = Worst {
@@ -936,7 +926,7 @@ impl PosedSkin {
                 }
             }
             if ring.rest_normal != Vec3::ZERO {
-                let expected = self.expected_normal(matrices, &ring.vertices, ring.rest_normal);
+                let expected = self.expected_normal(dqs, &ring.vertices, ring.rest_normal);
                 let c = normal.normalize_or_zero().dot(expected);
                 if c < cos.value {
                     cos = Worst { value: c, site: at };
@@ -966,20 +956,17 @@ impl PosedSkin {
             .enumerate()
             .filter(|(_, r)| r.kind == RecordKind::Frame)
             .map(|(i, r)| {
-                let matrices = self.skin_matrices(r);
-                self.measure(&self.pose_with(&matrices), &matrices, i, r.t)
+                let dqs = self.skin_dqs(r);
+                self.measure(&self.pose_with(&dqs), &dqs, i, r.t)
             })
             .collect()
     }
 }
 
-/// Each bone's inverse bind pose, in `BONES` order.
-fn rest_root_space_inverse() -> Vec<Mat4> {
+/// Each bone's rest bind pose in root space, in `BONES` order.
+fn rest_root_space_ordered() -> Vec<Transform> {
     let rest = rest_root_space();
-    BONES
-        .iter()
-        .map(|b| rest[b.name].to_matrix().inverse())
-        .collect()
+    BONES.iter().map(|b| rest[b.name]).collect()
 }
 
 #[cfg(test)]
@@ -1138,7 +1125,7 @@ mod tests {
         );
     }
 
-    #[ignore = "baseline 0.439 (a-strafe, torso section 6) .. 2.220 (a-righting, foreleg_l section 0; 1.762 hind_leg_l section 6 in a-gallop; a-walk and a-turn-walk pass), target 0.7-1.4: linear blend skinning limits at big shoulder, chest-neck and hind MTP bends"]
+    #[ignore = "baseline 0.621 (a-righting, torso section 1) .. 2.409 (a-righting, torso section 5; 1.991 torso section 7 in a-righting; all limbs and 9 of 14 scenes pass), target 0.7-1.4: torso dorsal-spine twist and bend stretch in a-righting, a-strafe, a-turn-gallop, a-prowl and a-drop-10"]
     #[test]
     fn skin_stretch_ratio() {
         holds("skin_stretch_ratio", |f, [lo, hi]| {
@@ -1154,7 +1141,6 @@ mod tests {
         });
     }
 
-    #[ignore = "baseline -0.646 (a-jump-long, foreleg_l section 0; -0.575 torso section 7 in a-righting; -0.007 hind_leg_l section 1 in a-turn-trot; a-walk, a-trot, a-strafe and a-turn-walk pass), target >= 0: linear blend skinning face folds at big shoulder, neck-twist and stifle bends"]
     #[test]
     fn skin_normal_cosine() {
         holds("skin_normal_cosine", |f, [lo, _]| {
@@ -1205,7 +1191,7 @@ mod tests {
         let rings = |tube| skin.rings.iter().filter(|r| r.tube == tube).count();
         assert_eq!(rings(0), 9, "torso");
         assert_eq!(rings(2), 9, "tail");
-        assert_eq!(rings(10), 1, "ear");
+        assert_eq!(rings(12), 1, "ear");
         let torso = skin.rings.iter().find(|r| r.tube == 0).unwrap();
         assert_eq!(torso.vertices.len(), 12);
         // Every vertex of a ring lies on its section: a ring is a closed loop of near neighbours.
@@ -1226,12 +1212,12 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.into()))
             .collect();
-        let matrices = skin.skin_matrices(&record);
-        let pose = skin.pose_with(&matrices);
+        let dqs = skin.skin_dqs(&record);
+        let pose = skin.pose_with(&dqs);
         for (a, b) in pose.iter().zip(skin.rest()) {
             assert!(a.distance(*b) < 1e-4);
         }
-        let m = skin.measure(&pose, &matrices, 0, 0.0);
+        let m = skin.measure(&pose, &dqs, 0, 0.0);
         assert!(
             (m.stretch_low.value - 1.0).abs() < 1e-3 && (m.stretch_high.value - 1.0).abs() < 1e-3
         );
@@ -1247,28 +1233,25 @@ mod tests {
         let head_bones = ["head", "jaw", "nose", "ear_l", "ear_r"];
         let rest = rest_root_space();
         let pivot = rest["head"].translation;
-        let mut matrices = vec![Mat4::IDENTITY; BONES.len()];
+        let mut dqs = vec![DualQuat::IDENTITY; BONES.len()];
         for (i, b) in BONES.iter().enumerate() {
             if head_bones.contains(&b.name) {
                 let mut posed_tf = rest[b.name];
                 posed_tf.translation = pivot + flip * (posed_tf.translation - pivot);
                 posed_tf.rotation = flip * posed_tf.rotation;
-                matrices[i] = posed_tf.to_matrix() * skin.inverse[i];
+                dqs[i] = DualQuat::from_pose_and_bind(posed_tf, skin.bind[i]);
             }
         }
-        let pose = skin.pose_with(&matrices);
-        let rigid_tubes = [1, 3, 10, 11, 12, 13]; // head, nose, ear_r, ear_l, eye_r, eye_l
+        let pose = skin.pose_with(&dqs);
+        let rigid_tubes = [1, 3, 12, 13, 14, 15]; // head, nose, ear_r, ear_l, eye_r, eye_l
         for f in &skin.faces {
             if !rigid_tubes.contains(&f.tube) {
                 continue;
             }
             let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            let expected = skin.expected_normal(
-                &matrices,
-                &[f.first, f.first + 1, f.first + 2],
-                f.rest_normal,
-            );
+            let expected =
+                skin.expected_normal(&dqs, &[f.first, f.first + 1, f.first + 2], f.rest_normal);
             assert!(
                 n.dot(expected) > 0.999,
                 "rigid {} face flipped: {}",
@@ -1281,7 +1264,7 @@ mod tests {
                 continue;
             }
             let n = newell(&skin.points(&pose, ring)).normalize_or_zero();
-            let expected = skin.expected_normal(&matrices, &ring.vertices, ring.rest_normal);
+            let expected = skin.expected_normal(&dqs, &ring.vertices, ring.rest_normal);
             assert!(
                 n.dot(expected) > 0.999,
                 "rigid {} ring {} flipped: {}",
@@ -1292,7 +1275,7 @@ mod tests {
         }
         // 2. Deliberately invert a ring by reflecting its vertices across its midline (reversing
         // winding in 3D) under identity bone transforms: measure() must report cosine <= -0.99.
-        let identity = vec![Mat4::IDENTITY; BONES.len()];
+        let identity = vec![DualQuat::IDENTITY; BONES.len()];
         let mut inverted = skin.rest.clone();
         let target = skin
             .rings

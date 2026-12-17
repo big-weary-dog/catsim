@@ -8,13 +8,14 @@
 
 use std::path::Path;
 
-use bevy::prelude::{Mat4, Vec3};
+use bevy::prelude::Vec3;
 use plotters::prelude::*;
 
 use super::draw::{self, Area, FAIL, PAD, ROW_H, Rect, TEXT, WIDTH, err, font, sub};
 use super::proportions::equal_scale;
 use crate::analysis::metrics::Metric;
 use crate::analysis::shape::{FrameIntegrity, PosedSkin, Site};
+use crate::cat::mesh::DualQuat;
 use crate::reference::CatReference;
 use crate::telemetry::record::Telemetry;
 
@@ -97,9 +98,9 @@ pub fn write(path: &Path, telemetry: &Telemetry) -> Result<(), String> {
         .map_err(err)?;
         for (panel, rect) in panels.iter().zip(&cells) {
             let record = &telemetry.records[panel.record];
-            let matrices = skin.skin_matrices(record);
-            let pose = skin.pose_with(&matrices);
-            close_up(&sub(&root, rect), &skin, &pose, &matrices, panel)?;
+            let dqs = skin.skin_dqs(record);
+            let pose = skin.pose_with(&dqs);
+            close_up(&sub(&root, rect), &skin, &pose, &dqs, panel)?;
         }
         stretch_chart(&sub(&root, &chart), &frames, &bounds)?;
         draw::draw_table(&sub(&root, &table_rect), &table)?;
@@ -271,7 +272,7 @@ fn close_up(
     area: &Area,
     skin: &PosedSkin,
     pose: &[Vec3],
-    matrices: &[Mat4],
+    dqs: &[DualQuat],
     panel: &Panel,
 ) -> Result<(), String> {
     area.fill(&WHITE).map_err(err)?;
@@ -301,7 +302,7 @@ fn close_up(
             let n0 = (rest[1] - rest[0])
                 .cross(rest[2] - rest[0])
                 .normalize_or_zero();
-            let expected = skin.expected_normal(matrices, &[3 * i, 3 * i + 1, 3 * i + 2], n0);
+            let expected = skin.expected_normal(dqs, &[3 * i, 3 * i + 1, 3 * i + 2], n0);
             let flipped = panel.faces && n.dot(expected) < 0.0;
             (
                 (p[0].x + p[1].x + p[2].x) / 3.0,
