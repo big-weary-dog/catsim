@@ -419,6 +419,10 @@ pub struct Controller {
     drive_delivered: f32,
     /// The lateral offset's integral, m·s: frozen the same way.
     pub lateral_integral: f32,
+    /// The wrench probe's force, added to the stance QP's target, N (world; `Perturbation::Bias`).
+    pub probe: Vec3,
+    /// The probe's diagnostic arm: stance hinges with no damper (`Perturbation::Undamped`).
+    pub undamped: bool,
     /// The sway reference across the heading: position, velocity, acceleration (m, m/s, m/s²).
     pub sway: [f32; 3],
     /// Last step's lateral force asked of the QP and what it delivered, N (the integral's anti-windup).
@@ -610,6 +614,8 @@ impl Controller {
             drive_delivered: 0.0,
             lateral_integral: 0.0,
             sway: [0.0; 3],
+            probe: Vec3::ZERO,
+            undamped: false,
             lateral: 0.0,
             lateral_delivered: 0.0,
             standing_height,
@@ -1141,7 +1147,7 @@ impl Controller {
         });
         self.forces = self.qp.solve(&qp::Problem {
             com,
-            force: right * lateral + Vec3::Y * f_height + heading * push,
+            force: right * lateral + Vec3::Y * f_height + heading * push + self.probe,
             // Nose up is about the right; lifting the right side is about the tail.
             moment: right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
             weight: m * G,
@@ -1227,6 +1233,10 @@ impl Controller {
                         cmd.theta_eq = hinge_angle(body, s, seg).0
                             + (lever(seg, contact).dot(force) + weight(seg) + posture[j]) / cmd.k;
                         cmd.theta_dot_ref = rates[j];
+                        if self.undamped {
+                            cmd.c = 0.0;
+                            cmd.theta_dot_ref = 0.0;
+                        }
                         out[seg] = Some(cmd);
                     }
                     continue;

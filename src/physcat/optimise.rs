@@ -121,6 +121,7 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
                     // Unturned: a turned tow is a side load, which the feet-in-place stance isn't asked to
                     // hold (`p-stand-tow-lateral` is reported, not gated).
                     Perturbation::Tow(f) => Perturbation::Tow(f),
+                    other => other,
                 };
             }
             s

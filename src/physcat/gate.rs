@@ -648,8 +648,11 @@ fn standing_holds_the_load_split() {
 /// A measurement on the ABA gains, handed to physcat-gait-start: quiet stance passes, and the first window
 /// of each platform translation misses (the cat's inertia carried by friction before the soft lateral and
 /// roll loops answer). P0's third run cleared it, but only by giving up the ledge and the drop's debounce.
+/// `wrench_probe` measures the realisation open loop: a stepped QP target is realised at about 0.74 in the
+/// first 50 ms, fading to about 0 by 300 ms as the stance hinges' damper (on the ABA, −c·θ̇ with no θ̇_ref)
+/// takes it back; with the damper zeroed it is realised in full until the undamped stance goes unstable.
 #[test]
-#[ignore = "measurement: translation-onset wrench misses on the ABA gains, handed to physcat-gait-start"]
+#[ignore = "measurement: translation-onset misses; the stance damper's share is measured open loop by wrench_probe"]
 fn stance_wrench_is_realised() {
     let failed: Vec<String> = wrench_misses(stand(), &scene("p-stand"), Some(QUIET_S), |p| {
         !matches!(p, Perturbation::Tow(_))
@@ -658,6 +661,80 @@ fn stance_wrench_is_realised() {
     .map(|(miss, _)| miss)
     .collect();
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The wrench probe, open loop (a measurement behind `stance_wrench_is_realised`): on `p-probe` and its
+/// undamped arm, the stance QP's target is stepped by ±`PROBE_BW` across and along the course. Per window
+/// after each onset, against the 200 ms before: the QP's change in summed paw force along the step (asked),
+/// the measured contact force's (the measured force at a step is the step before's), realised / asked, and
+/// the centre of mass's acceleration against the measured change / m.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn wrench_probe() {
+    use super::{PROBE_AT, PROBE_BW};
+    let weight = BODY.total_mass * 9.81;
+    for name in ["p-probe", "p-probe-undamped"] {
+        let scene = scene(name);
+        let run = {
+            let _slot = Slot::take();
+            run(&scene, gains(), true)
+        };
+        let trace = &run.trace;
+        eprintln!("{name}: fell {:?}", run.fell_at);
+        let dt = trace[1].t - trace[0].t;
+        let at = |t: f32| trace.partition_point(|r| r.t < t);
+        let sum = |v: &[Vec3; 4]| v.iter().sum::<Vec3>();
+        let vel = |i: usize| (trace[i + 1].com - trace[i - 1].com) / (2.0 * dt);
+        let mut ratios = Vec::new();
+        for (onset, (_, p)) in PROBE_AT.iter().zip(
+            scene
+                .perturbations
+                .iter()
+                .filter(|(_, p)| matches!(p, Perturbation::Bias(_))),
+        ) {
+            let Perturbation::Bias(f) = p else { continue };
+            if run.fell_at.is_some_and(|fell| fell < onset + 0.3) {
+                eprintln!("  step at {onset} s: after the fall, not measured");
+                continue;
+            }
+            let dir = f.normalize();
+            let mean = |a: f32, b: f32| {
+                let (i, j) = (at(onset + a), at(onset + b));
+                let n = (j - i).max(1) as f32;
+                let asked = trace[i..j].iter().map(|r| sum(&r.qp.forces)).sum::<Vec3>() / n;
+                let got = trace[i + 1..j + 1]
+                    .iter()
+                    .map(|r| sum(&r.grf))
+                    .sum::<Vec3>()
+                    / n;
+                (asked.dot(dir), got.dot(dir))
+            };
+            let (asked0, got0) = mean(-0.2, 0.0);
+            let mut line = format!("  step {:+.0?} BW {PROBE_BW}:", dir.to_array());
+            for (a, b) in [(0.0, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.3)] {
+                let (asked, got) = mean(a, b);
+                let (da, dg) = (asked - asked0, got - got0);
+                let acc = (vel(at(onset + b)) - vel(at(onset + a))).dot(dir) / (b - a);
+                let ratio = dg / da;
+                if a < 0.1 {
+                    ratios.push(ratio);
+                }
+                line += &format!(
+                    " | {:.0}–{:.0} ms asked {da:+.2} N got {dg:+.2} N ratio {ratio:.2}, COM a {acc:+.2} vs got/m {:+.2} m/s²",
+                    a * 1e3,
+                    b * 1e3,
+                    dg / BODY.total_mass
+                );
+            }
+            eprintln!("{line}");
+        }
+        let n = ratios.len().max(1) as f32;
+        eprintln!(
+            "{name}: realised / asked over the first 100 ms, mean {:.2} (probe {:.2} N, weight {weight:.1} N)",
+            ratios.iter().sum::<f32>() / n,
+            PROBE_BW * weight
+        );
+    }
 }
 
 /// The forward tow's window of G1 (no fall), item 3 (caps) and item 8 (the wrench, with its live window):
@@ -870,6 +947,19 @@ fn g_start(run: &Run) -> Started {
     }
     report += &format!(", strides judged to {until:.2} s");
     Started { failed, report }
+}
+
+/// The least-squares slope of `ys` on `xs` and their correlation.
+fn slope_fit(xs: &[f32], ys: &[f32]) -> (f32, f32) {
+    let n = xs.len().max(1) as f32;
+    let (mx, my) = (xs.iter().sum::<f32>() / n, ys.iter().sum::<f32>() / n);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (x, y) in xs.iter().zip(ys) {
+        sxy += (x - mx) * (y - my);
+        sxx += (x - mx) * (x - mx);
+        syy += (y - my) * (y - my);
+    }
+    (sxy / sxx, sxy / (sxx * syy).sqrt())
 }
 
 #[test]
@@ -1086,6 +1176,71 @@ fn start_strides() {
         count(&|l| l.1 >= 0.0),
         count(&|l| l.2 > 0.050),
         run.fell_at,
+    );
+    // The lateral wrench's realisation, from the release to the fall: the measured horizontal contact
+    // force across the heading against the QP's (the measured force at a step is the step before's), and
+    // the centre of mass's acceleration (second difference over `k` steps) against the measured force / m.
+    let end = run
+        .fell_at
+        .map_or(trace.len(), |f| trace.partition_point(|t| t.t < f));
+    let lateral = |v: &[Vec3; 4]| v.iter().sum::<Vec3>().dot(right);
+    let (asked, measured): (Vec<f32>, Vec<f32>) = (from..end.saturating_sub(1))
+        .map(|i| (lateral(&trace[i].qp.forces), lateral(&trace[i + 1].grf)))
+        .unzip();
+    let mass: f32 = BODY.segments.iter().map(|g| g.mass).sum();
+    let k = 6;
+    let dt = trace[1].t - trace[0].t;
+    let (force, acc): (Vec<f32>, Vec<f32>) = (from + k..end.saturating_sub(k))
+        .map(|i| {
+            let y = |j: usize| trace[j].com.dot(right);
+            let a = (y(i + k) - 2.0 * y(i) + y(i - k)) / (k as f32 * dt).powi(2);
+            let f = trace[i - k + 1..=i + k]
+                .iter()
+                .map(|t| lateral(&t.grf))
+                .sum::<f32>()
+                / (2 * k) as f32;
+            (f / mass, a)
+        })
+        .unzip();
+    let (s1, r1) = slope_fit(&asked, &measured);
+    let (s2, r2) = slope_fit(&force, &acc);
+    eprintln!(
+        "lateral realisation: measured / asked {s1:.2} (r {r1:.2}); COM acceleration / (measured / m) {s2:.2} (r {r2:.2}); |asked| mean {:.2} N",
+        asked.iter().map(|a| a.abs()).sum::<f32>() / asked.len().max(1) as f32
+    );
+    for (axis, dir) in [("fore-aft", heading), ("vertical", Vec3::Y)] {
+        let (a, m): (Vec<f32>, Vec<f32>) = (from..end.saturating_sub(1))
+            .map(|i| {
+                let sum = |v: &[Vec3; 4]| v.iter().sum::<Vec3>().dot(dir);
+                (sum(&trace[i].qp.forces), sum(&trace[i + 1].grf))
+            })
+            .unzip();
+        let (sl, r) = slope_fit(&a, &m);
+        eprintln!("{axis} realisation: measured / asked {sl:.2} (r {r:.2})");
+    }
+    // Where the Hill caps bind: stance hinges whose Jᵀ F + g is past the cap that way.
+    let mut binds: std::collections::BTreeMap<usize, usize> = Default::default();
+    let mut stance_steps = 0;
+    for t in &trace[from..end] {
+        for (leg, segs) in BODY.legs.iter().enumerate() {
+            if !t.stance[leg] {
+                continue;
+            }
+            stance_steps += 1;
+            for &seg in segs {
+                let (tau, cap) = t.held.get(seg).copied().unwrap_or_default();
+                if cap > 0.0 && tau.abs() > cap {
+                    *binds.entry(seg).or_default() += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "caps bound (segment: steps) over {stance_steps} stance leg-steps: {:?}",
+        binds
+            .iter()
+            .map(|(seg, n)| (BODY.segments[*seg].name, *n))
+            .collect::<Vec<_>>()
     );
     eprintln!(
         "holds: {} ({} > 50 ms, {} at the cap), {:.1}% of lifts held > 50 ms by the stability hold",

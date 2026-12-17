@@ -116,6 +116,11 @@ pub enum Perturbation {
     Platform(Vec3),
     /// A steady horizontal force on the trunk's centre of mass for `TOW_S`, in body weights along it.
     Tow(Vec3),
+    /// The wrench probe: a force added to the stance QP's target for `PROBE_S`, in body weights (world). Only
+    /// the controller sees it; the plant is untouched.
+    Bias(Vec3),
+    /// The stance hinges' damper zeroed (c = 0, θ̇_ref = 0) for `PROBE_S`: the probe's diagnostic arm.
+    Undamped,
 }
 
 impl Perturbation {
@@ -125,6 +130,8 @@ impl Perturbation {
             Perturbation::Push(_) => 1.0 / PHYSICS_HZ as f32,
             Perturbation::Platform(_) => PLATFORM_S,
             Perturbation::Tow(_) => TOW_S,
+            Perturbation::Bias(_) => PROBE_S,
+            Perturbation::Undamped => PROBE_S,
         }
     }
 }
@@ -149,6 +156,12 @@ pub const START_S: f32 = 3.0;
 /// period, the time a cat at rest takes to start walking on the cue. G-start fails a later release, and P1
 /// scores one as a fall at the ask.
 pub const START_DEADLINE_S: f32 = 1.0;
+/// How long each wrench-probe step lasts, s, and its size, BW [E]: as big as the tow, long enough to see
+/// the realised force settle under the slow balance loops.
+pub const PROBE_S: f32 = 0.3;
+pub const PROBE_BW: f32 = 0.1;
+/// When the probe scenes' steps begin, s (after the drop has settled, as p-stand's quiet window).
+pub const PROBE_AT: [f32; 4] = [10.0, 12.0, 14.0, 16.0];
 /// The crawl scene's v*, m/s: the walk table's slowest row.
 pub const CRAWL_MPS: f32 = 0.2;
 
@@ -247,6 +260,31 @@ pub fn scene(name: &str) -> Scene {
             speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 1.0, WALK_MPS)],
             yaw: COURSE_YAW,
         },
+        // The wrench probe (a measurement): standing, then the QP's target stepped by ±`PROBE_BW` across and
+        // along the course, one at a time; `-undamped` zeroes the stance damper through each step.
+        "p-probe" | "p-probe-undamped" => {
+            let undamped = name == "p-probe-undamped";
+            let steps = [Vec3::X, Vec3::NEG_X, Vec3::NEG_Z, Vec3::Z];
+            let mut perturbations: Vec<(f32, Perturbation)> = PROBE_AT
+                .iter()
+                .zip(steps)
+                .map(|(at, d)| (*at, Perturbation::Bias(d * PROBE_BW)))
+                .collect();
+            if undamped {
+                perturbations.extend(PROBE_AT.iter().map(|at| (*at, Perturbation::Undamped)));
+            }
+            Scene {
+                name: if undamped {
+                    "p-probe-undamped"
+                } else {
+                    "p-probe"
+                },
+                seconds: PROBE_AT[3] + 1.0,
+                perturbations,
+                speed: Vec::new(),
+                yaw: 0.0,
+            }
+        }
         // The crawl (walk-start review step 1's check): 3 s standing, then v* = 0.2 m/s, the walk table's
         // slowest row, to 40 s: about 20 strides at its 1.4 s period after the start. A measurement scene.
         "p-crawl" => Scene {
@@ -726,6 +764,23 @@ impl Harness {
         let t = self.step as f32 / PHYSICS_HZ as f32;
         let segments = self.plant.states();
         let intent = self.scene.intent(t);
+        let active = |p: &Perturbation, at: f32| (0.0..p.seconds()).contains(&(t - at));
+        self.controller.probe = self
+            .scene
+            .perturbations
+            .iter()
+            .filter_map(|(at, p)| match p {
+                Perturbation::Bias(f) if active(p, *at) => Some(*f),
+                _ => None,
+            })
+            .sum::<Vec3>()
+            * BODY.total_mass
+            * 9.81;
+        self.controller.undamped = self
+            .scene
+            .perturbations
+            .iter()
+            .any(|(at, p)| matches!(p, Perturbation::Undamped) && active(p, *at));
         self.commands = self.controller.step(
             &Sensed {
                 segments: segments.clone(),
