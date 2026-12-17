@@ -115,8 +115,8 @@ struct HillHinge {
 const TABLE_ANGLE_STEP: f64 = 2.0 * std::f64::consts::PI / 180.0;
 const TABLE_ANGLES: usize = 91;
 const TABLE_RATE_SCALE: f64 = 2.0;
-const TABLE_RATE_STEP: f64 = 0.25;
-const TABLE_RATE_NODES: usize = 18;
+const TABLE_RATE_STEP: f64 = 0.125;
+const TABLE_RATE_NODES: usize = 36;
 
 /// A hinge's table: by (angle node, rate node), its caps closing then opening.
 #[derive(Debug)]
@@ -437,8 +437,8 @@ mod tests {
 
     /// Force–velocity: in both models, every capped hinge's cap in the way it is turning falls as it turns
     /// faster and is gone by its muscles' shortening limit (the group's unloaded speed for `muscle::cap`;
-    /// 60 rad/s at the joint for the Hill units, whose fibres stop at 10 lengths a second), while the cap
-    /// against the turn (lengthening) stays.
+    /// for the Hill units the fastest joint rate any unit crossing the hinge can still shorten at,
+    /// `hill_limit`), while the cap against the turn (lengthening) stays.
     #[test]
     fn caps_fall_to_nothing_at_the_shortening_limit() {
         let tree = Tree::cat();
@@ -446,6 +446,7 @@ mod tests {
             ("muscle", Caps::Muscle.model(&tree)),
             ("hill", Caps::Hill.model(&tree)),
         ];
+        let hill = HillCaps::new(&tree);
         let mut checked = 0;
         for (name, model) in &models {
             for (i, link) in tree.links.iter().enumerate() {
@@ -458,10 +459,9 @@ mod tests {
                 let s = muscle::strength(hinge.group);
                 for (way, muscles) in [(1usize, &s.plus), (0, &s.minus)] {
                     let sign = if way == 1 { 1.0 } else { -1.0 };
-                    let limit = if *name == "hill" && model_has_hill(&tree, i) {
-                        60.0
-                    } else {
-                        f64::from(muscles.omega_max())
+                    let limit = match &hill.hinges[i] {
+                        Some((hinge, _)) if *name == "hill" => hill_limit(hinge),
+                        _ => f64::from(muscles.omega_max()),
                     };
                     let at = |w: f64| model.caps(i, hinge.group, 0.0, sign * w, 1.0);
                     let still = at(0.0)[way];
@@ -489,7 +489,21 @@ mod tests {
         assert!(checked >= 40, "{checked}");
     }
 
-    fn model_has_hill(tree: &Tree, link: usize) -> bool {
-        HillCaps::new(tree).hinges[link].is_some()
+    /// The joint rate past which no Hill unit crossing `hinge` can shorten, with the leg at rest: each
+    /// unit's unloaded speed Vmax·L0 over its moment arm there (a rigid tendon in line with its fibres; the
+    /// smallest arm sets it), a quarter over for the pennation and tendon that slow the fibre against the
+    /// joint [E].
+    fn hill_limit(hinge: &HillHinge) -> f64 {
+        let model = hill::model();
+        let fastest = model
+            .muscles
+            .iter()
+            .take(MUSCLES)
+            .filter_map(|m| {
+                let arm = m.arm(hinge.joint, &hinge.rest).abs();
+                (arm > 0.0).then(|| m.vmax * m.l0 / arm)
+            })
+            .fold(0.0, f64::max);
+        1.25 * fastest / hinge.slope.abs()
     }
 }
