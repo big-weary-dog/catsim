@@ -128,8 +128,8 @@ impl Leg {
     /// Hill's joint angles at hinge angles `q`: the knee and ankle from theirs, the rest at rest.
     fn angles(&self, q: &[f64]) -> [f64; 5] {
         let mut out = self.ankle.1.rest;
-        for (link, h) in [self.knee, self.ankle] {
-            out[h.joint.index()] = h.rest[h.joint.index()] + h.slope * q[link];
+        for (link, h) in [&self.knee, &self.ankle] {
+            out[h.joint.index()] = h.rest[h.joint.index()] + h.slope * q[*link];
         }
         out
     }
@@ -137,7 +137,7 @@ impl Leg {
     /// The unit's length's derivative by the knee's and the ankle's hinge angles at Hill angles `angles`,
     /// m/rad: minus its arm at each, by the hinge's turn of the joint.
     fn dl_dq(&self, m: &Muscle, angles: &[f64; 5]) -> [f64; 2] {
-        [self.knee.1, self.ankle.1].map(|h| -m.arm(h.joint, angles) * h.slope)
+        [&self.knee.1, &self.ankle.1].map(|h| -m.arm(h.joint, angles) * h.slope)
     }
 
     /// The units' excitation for the ankle's law at angles `q`, rates `qd`: the torque asked over the
@@ -146,7 +146,7 @@ impl Leg {
         let Some((k, c, theta_eq)) = self.law else {
             return A_MIN;
         };
-        let (link, h) = self.ankle;
+        let (link, h) = (self.ankle.0, &self.ankle.1);
         let want = k * (theta_eq - q[link]) - c * qd[link];
         let model = hill::model();
         let angles = self.angles(q);
