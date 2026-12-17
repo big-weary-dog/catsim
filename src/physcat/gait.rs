@@ -39,8 +39,13 @@ pub const SWING_WINDOW: f64 = 0.2;
 pub const STRIKE: f64 = 0.8;
 /// The load gate opens at n̂ ≤ n̂_plan + `GATE_SHARE`·L̄ [E] (§3.2).
 pub const GATE_SHARE: f64 = 0.5;
-/// The gate's wait is capped at min(`GATE_CAP_PERIOD`·T, T_sw,row − floor) (§3.2).
+/// The gate's wait on excess load is capped at min(`GATE_CAP_PERIOD`·T, T_sw,row − floor) (§3.2).
 pub const GATE_CAP_PERIOD: f64 = 0.1;
+
+/// `leg`'s neighbours: the other leg of its girdle, and the leg on its side at the other girdle.
+fn neighbours(leg: usize) -> [usize; 2] {
+    [leg ^ 1, leg ^ 2]
+}
 /// cᵢ falls linearly to `C_FLOOR` over the last `C_RAMP` of planned stance [E] (§6.1).
 pub const C_RAMP: f64 = 0.15;
 pub const C_FLOOR: f64 = 0.05;
@@ -592,9 +597,12 @@ impl Scheduler {
                 if !stopping && t >= st.lift_at() - half {
                     let cap = *st.cap.get_or_insert_with(|| self.cap(leg));
                     let waited = (t - st.lift_at()).max(0.0);
+                    let held = self.neighbours_hold(leg, sensed);
                     let l = &mut self.legs[leg];
                     l.state = State::Stance(st);
-                    if load <= l.plan_filtered + GATE_SHARE * st.mean || waited >= cap - half {
+                    if held
+                        && (load <= l.plan_filtered + GATE_SHARE * st.mean || waited >= cap - half)
+                    {
                         self.liftoff(leg, waited);
                     }
                 }
@@ -606,14 +614,39 @@ impl Scheduler {
                 {
                     let from = *p.wait_from.get_or_insert(t);
                     let waited = t - from;
+                    let held = self.neighbours_hold(leg, sensed);
                     self.legs[leg].state = State::Planted { lift: Some(p) };
-                    if load <= GATE_SHARE * p.standing || waited >= p.cap - half {
+                    if held && (load <= GATE_SHARE * p.standing || waited >= p.cap - half) {
                         self.liftoff(leg, waited);
                     }
                 }
             }
             State::Planted { lift: None } => {}
         }
+    }
+
+    /// The load gate's second half (§3.2): walking, `leg` lifts only while each neighbour the graph has in
+    /// stance at `leg`'s lift-off bears load, in stance and in contact. Cruse's rule 1, a leg's swing
+    /// suppressing its neighbours' lift-off, as Ekeberg & Pearson (2005, J Neurophysiol 94:4256) use it for
+    /// the walking cat. In the walk graph that is the girdle's other leg (its duties are over a half) and, for
+    /// a hind, the fore on its side; a fore may lift just before its hind lands. The trot and the gallop plan
+    /// a pair's swings to overlap, so the rule is the walk's. The excess-load wait's cap doesn't end this wait:
+    /// the neighbour's touchdown does (a Search ends in contact).
+    fn neighbours_hold(&self, leg: usize, sensed: &Sensed) -> bool {
+        if self.graph != Graph::Walk {
+            return true;
+        }
+        let timing = self.timing();
+        let lift = self.target(leg) + timing.duty(leg);
+        neighbours(leg).into_iter().all(|other| {
+            let planned = (lift - self.target(other)).rem_euclid(1.0) < timing.duty(other);
+            !planned
+                || (sensed.contact[other]
+                    && matches!(
+                        self.legs[other].state,
+                        State::Stance(_) | State::Planted { .. }
+                    ))
+        })
     }
 
     /// The gate's cap from the current row: min(0.1·T, T_sw,row − floor) (§3.2).

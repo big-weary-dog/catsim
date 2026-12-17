@@ -89,6 +89,10 @@ pub const MAX_DAMPING_S: f32 = 0.1;
 /// The slowest decay rate the height and pitch loops may have, 1/s (design §7, [E]): a 0.5 s time constant,
 /// chosen, not derived.
 pub const TRUNK_DECAY_MIN: f32 = 2.0;
+/// Placement's capture share (the design's 1.0 steps at the capture point) stays within these [E]: a step
+/// at k times the capture offset leaves (1 − k) of the speed error to the next, so |1 − k| ≤ ½ halves it at
+/// least each step, without the step reversing it.
+pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
 /// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
@@ -168,9 +172,11 @@ impl Default for Gains {
 
 impl Gains {
     /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, dampers no
-    /// slower than `MAX_DAMPING_S`, and height and pitch loops no slower than `TRUNK_DECAY_MIN`.
+    /// slower than `MAX_DAMPING_S`, height and pitch loops no slower than `TRUNK_DECAY_MIN`, and placement
+    /// within `CAPTURE_RANGE`.
     pub fn feasible(&self) -> bool {
-        self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
+        (CAPTURE_RANGE.0..=CAPTURE_RANGE.1).contains(&self.capture)
+            && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.stance_damping_s <= MAX_DAMPING_S
             && self.swing_damping_s <= MAX_DAMPING_S
@@ -831,7 +837,10 @@ impl Controller {
         // the heading feeds back at 1/T_t, with the tracking time T_t = T_i = K_v/K_x, their PI rule. A
         // force the paws can't give then winds nothing up to throw the cat when the load goes.
         let shifting = self.start;
-        if self.contact.iter().any(|c| *c) && shifting.is_none() {
+        // A start waiting for the stand to settle (`SETTLE_S`) pushes nothing yet: its fore–aft force is the
+        // shift's, from the shift on.
+        let pending = shifting.is_none() && self.gait.can_start();
+        if self.contact.iter().any(|c| *c) && shifting.is_none() && !pending {
             let tracking = if g.drive_i > 0.0 && g.drive_p > 0.0 {
                 let t_t = g.drive_p / g.drive_i;
                 (self.drive_delivered - self.drive) / (g.drive_i * t_t)
@@ -841,7 +850,7 @@ impl Controller {
             self.drive_integral += (error + tracking) * dt;
         }
         // While the start shifts the centre of mass (§4.2 step 2), the fore–aft force is the shift's, below.
-        let drive = if shifting.is_some() {
+        let drive = if shifting.is_some() || pending {
             0.0
         } else {
             g.drive_p * error + g.drive_i * self.drive_integral

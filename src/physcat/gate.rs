@@ -899,11 +899,25 @@ fn start_strides() {
                     planned_td[leg] = Some((t.t + swing_s as f32, Vec3::ZERO));
                 }
                 super::gait::Event::Liftoff { leg, wait_s } => {
+                    // The extrapolated centre of mass inside the other three paws, at the lift and its least
+                    // over the swing.
+                    let margin = |w: &Trace| {
+                        let tri: Vec<Vec2> =
+                            (0..4).filter(|l| *l != leg).map(|l| w.paws[l].xz()).collect();
+                        super::control::triangle_margin(&tri, w.xcom)
+                    };
+                    let least = trace[i..]
+                        .iter()
+                        .take_while(|w| !w.events.iter().any(|e| matches!(e.event, super::gait::Event::Touchdown { leg: l, .. } if l == leg)))
+                        .map(margin)
+                        .fold(f32::INFINITY, f32::min);
                     eprintln!(
-                        "{:6.3} lift {} wait {:.3} s, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
+                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
                         t.t,
                         crate::telemetry::joints::LEGS[leg].0,
                         wait_s,
+                        margin(t),
+                        least,
                         t.filtered[leg],
                         pitch_deg(t, heading),
                         speed(t, heading),
