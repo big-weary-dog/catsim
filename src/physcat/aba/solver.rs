@@ -7,7 +7,8 @@
 //!    substep's end: with θ⁺ = θ + h·θ̇⁺ it is k·(θ_eq − θ) − (c + h·k)·θ̇⁺, so the ABA's joint inertia D
 //!    gains h·(c + h·k) as an armature and the step solves (M + h·(C + h·K))·q̇⁺ = M·q̇ + h·(τ − bias), with
 //!    τ = K·(θ_eq − θ) − (C + h·K)·q̇: stable for any k, c ≥ 0 (backward Euler on the drive). A drive over its
-//!    muscle cap acts as the capped constant torque. The velocity-product terms are taken at the substep's
+//!    muscle cap leaves the free motion and joins the constraints as a soft joint row with its impulse
+//!    boxed to ± cap·h (a max-force motor), so the cap too acts at the substep's end. The velocity-product terms are taken at the substep's
 //!    mean velocity (implicit midpoint in velocity, by fixed-point passes, `Settings::midpoint_passes`);
 //!    one pass is the explicit semi-implicit Euler the prototype used, which gains energy in free tumble.
 //! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): every body's
@@ -170,14 +171,28 @@ enum Row {
     },
 }
 
-/// What a row is: a contact's normal (rigid, or a pad at compression `delta`), one of its tangents, or a
-/// limit.
+/// What a row is: a contact's normal (rigid, or a pad at compression `delta`), one of its tangents, a
+/// limit, or a capped drive.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
-    Normal { contact: usize },
-    PadNormal { contact: usize, delta: f64 },
-    Tangent { contact: usize, part: usize },
+    Normal {
+        contact: usize,
+    },
+    PadNormal {
+        contact: usize,
+        delta: f64,
+    },
+    Tangent {
+        contact: usize,
+        part: usize,
+    },
     Limit,
+    /// A capped drive: its impulse boxed to ± `bound`, with compliance `gamma` on its diagonal.
+    Motor {
+        joint: usize,
+        bound: f64,
+        gamma: f64,
+    },
 }
 
 /// The ground's push on each paw over the last substep, world, N.
@@ -208,6 +223,8 @@ pub struct Aba {
     pub rows: usize,
     pub residual: f64,
     warm: Vec<(ContactKey, [f64; 3])>,
+    /// Last substep's capped-drive impulses, by hinge.
+    warm_motors: Vec<(usize, f64)>,
     // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
@@ -274,6 +291,7 @@ impl Aba {
             rows: 0,
             residual: 0.0,
             warm: Vec::new(),
+            warm_motors: Vec::new(),
             at: vec![DVec3::ZERO; n],
             rot: vec![DQuat::IDENTITY; n],
             s: vec![Motion::ZERO; n],
@@ -670,6 +688,8 @@ impl Aba {
         // 1. Free motion.
         let mut tau = vec![0.0; n];
         let mut armature = vec![0.0; n];
+        // Capped drives, solved with the constraints: (hinge, target rate, compliance, impulse bound).
+        let mut motors = Vec::new();
         for i in 1..n {
             let (th, w) = (self.q[i], self.qd[i]);
             match self.drives[i] {
@@ -685,10 +705,21 @@ impl Aba {
                         f64::from(muscle::cap(g, law as f32, th as f32, w as f32))
                     });
                     self.capped[i] = law.abs() > cap;
+                    let damping = c + h * k;
                     if self.capped[i] {
-                        tau[i] = cap.copysign(law);
+                        // The usual max-force motor: the implicit law as a soft joint row, its impulse
+                        // boxed to ± cap·h. With τ = λ/h, k·(θ_eq − θ) − (c + h·k)·θ̇⁺ = τ is the row
+                        // θ̇⁺ + γ·λ = k·(θ_eq − θ)/(c + h·k), γ = 1/(h·(c + h·k)) (Catto, *Soft
+                        // Constraints*, GDC 2011). Inside the box it is the uncapped drive; at the box
+                        // it is the cap, taken at the substep's end, so a light hinge cannot bang between
+                        // ± the cap as a constant torque would.
+                        motors.push((
+                            i,
+                            k * (theta_eq - th) / damping,
+                            1.0 / (h * damping),
+                            cap * h,
+                        ));
                     } else {
-                        let damping = c + h * k;
                         tau[i] = k * (theta_eq - th) - damping * w;
                         armature[i] = h * damping;
                     }
@@ -775,6 +806,15 @@ impl Aba {
                 }
             }
         }
+        for &(joint, rate, gamma, bound) in &motors {
+            rows.push(Row::Joint { joint, sign: 1.0 });
+            target.push(rate);
+            kinds.push(Kind::Motor {
+                joint,
+                bound,
+                gamma,
+            });
+        }
         let m = rows.len();
         self.rows = m;
         self.residual = 0.0;
@@ -782,13 +822,19 @@ impl Aba {
         // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
         let flight = contacts.is_empty() && !pushed;
         if m == 0 {
+            self.warm_motors.clear();
             self.integrate(h);
             if cfg.keep_momentum && flight {
                 self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
             }
             return;
         }
-        let w = self.delassus(&rows);
+        let mut w = self.delassus(&rows);
+        for (r, kind) in kinds.iter().enumerate() {
+            if let Kind::Motor { gamma, .. } = kind {
+                w[r * m + r] += gamma;
+            }
+        }
         let free: Vec<f64> = rows
             .iter()
             .map(|row| {
@@ -806,6 +852,12 @@ impl Aba {
                 Kind::Normal { contact } | Kind::PadNormal { contact, .. } => (*contact, 0),
                 Kind::Tangent { contact, part } => (*contact, *part),
                 Kind::Limit => continue,
+                Kind::Motor { joint, .. } => {
+                    if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
+                        lambda[r] = *l;
+                    }
+                    continue;
+                }
             };
             if let Some((_, l)) = self.warm.iter().find(|(key, _)| *key == contacts[k].key) {
                 lambda[r] = l[part];
@@ -885,6 +937,17 @@ impl Aba {
                         if inside { v.abs() } else { 0.0 }
                     }
                     Kind::PadNormal { .. } => 0.0,
+                    // Inside its box a motor meets its target; at a bound it may fall short.
+                    Kind::Motor { bound, .. } => {
+                        let short = target[r] - v;
+                        if lambda[r] >= bound {
+                            (-short).max(0.0)
+                        } else if lambda[r] <= -bound {
+                            short.max(0.0)
+                        } else {
+                            short.abs()
+                        }
+                    }
                 };
                 worst = worst.max(err);
             }
@@ -917,6 +980,12 @@ impl Aba {
                         }
                         r += 3;
                     }
+                    Kind::Motor { bound, .. } => {
+                        let l =
+                            (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).clamp(-bound, bound);
+                        set(r, l, &mut lambda, &mut vel);
+                        r += 1;
+                    }
                     _ => {
                         let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
                         set(r, l, &mut lambda, &mut vel);
@@ -945,6 +1014,12 @@ impl Aba {
             self.qd[i] += r.joints[i];
         }
         self.warm.clear();
+        self.warm_motors.clear();
+        for (kind, l) in kinds.iter().zip(&lambda) {
+            if let Kind::Motor { joint, .. } = *kind {
+                self.warm_motors.push((joint, *l));
+            }
+        }
         for (k, c) in contacts.iter().enumerate() {
             let l = [lambda[3 * k], lambda[3 * k + 1], lambda[3 * k + 2]];
             self.warm.push((c.key, l));
@@ -1293,5 +1368,60 @@ mod tests {
         for (i, q) in aba.q.iter().enumerate().skip(1) {
             assert!((q - 0.2).abs() < 0.01, "hinge {i} at {q}");
         }
+    }
+
+    /// A light link (I ≈ 3e-5 kg·m² about its hinge, as a thorax or neck roll's) on a heavy root, driven far past its muscle
+    /// cap toward a set point 0.5 rad away, at 240 Hz × 2: the capped drive stays bounded and settles there
+    /// instead of banging between ± the cap.
+    #[test]
+    fn a_light_capped_hinge_stays_bounded() {
+        use super::super::model::Link;
+        let link = |name: &str, parent, mass: f64, inertia: f64| Link {
+            name: name.into(),
+            parent,
+            origin: DVec3::ZERO,
+            mass,
+            com: DVec3::new(0.0, 0.0, if parent.is_some() { 0.02 } else { 0.0 }),
+            inertia: DMat3::IDENTITY * inertia,
+            axis: DVec3::Z,
+            lo: 0.0,
+            hi: 0.0,
+            shapes: Vec::new(),
+        };
+        let tree = Tree {
+            links: vec![
+                link("trunk", None, 4.0, 0.02),
+                link("light", Some(0), 0.02, 2e-5),
+            ],
+        };
+        let settings = Settings {
+            gravity: 0.0,
+            ..Settings::default()
+        };
+        let mut aba = Aba::new(tree, settings, DVec3::ZERO, DQuat::IDENTITY, &[0.0, 0.0]);
+        aba.drives[1] = Drive::Law {
+            k: 50.0,
+            c: 0.5,
+            theta_eq: 0.5,
+            group: Some(Group::Shoulder),
+        };
+        let mut was_capped = false;
+        for _ in 0..240 {
+            aba.step(1.0 / 240.0);
+            was_capped |= aba.capped[1];
+            assert!(
+                aba.q[1].is_finite() && aba.qd[1].abs() < 100.0,
+                "θ {} θ̇ {}",
+                aba.q[1],
+                aba.qd[1]
+            );
+        }
+        assert!(was_capped, "the drive never reached its cap");
+        assert!(
+            (aba.q[1] - 0.5).abs() < 0.01 && aba.qd[1].abs() < 0.1,
+            "θ {} θ̇ {}",
+            aba.q[1],
+            aba.qd[1]
+        );
     }
 }
