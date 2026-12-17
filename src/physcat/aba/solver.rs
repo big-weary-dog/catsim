@@ -1865,6 +1865,17 @@ impl Aba {
                     }
                 }
             }
+            // The block step held its motors at their bounds linearised in the rate, and the stop test
+            // allows a bound's excess up to the tolerance as a rate: each motor is put in its box at the
+            // rate it reaches, as a sweep puts it.
+            for r in 0..m {
+                if let Kind::Motor { caps, gamma, .. } = kinds[r] {
+                    let rate = vel[r] - gamma * lambda[r];
+                    let rigid = w[r * m + r] - gamma;
+                    let l = caps.clamp(&*model, lambda[r], lambda[r], rate, rigid, &rates);
+                    set(r, l, &mut lambda, &mut vel);
+                }
+            }
             exact = (0..m).map(|r| vel_of(r, &lambda)).collect();
             self.residual = error(&lambda, &exact);
             if muscles.is_empty() || self.relinearised >= RELINEARISE_MAX {
