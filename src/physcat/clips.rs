@@ -6,12 +6,22 @@
 //! of the whole run. Writes `<out>/<scene>-clips.png`, and each clip's frames, `FPS` a second, as
 //! `<out>/<scene>-<clip>/NNNN.png`; prints `clip <dir> <delay>` per clip, the delay in GIF centiseconds.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use bevy::prelude::Vec3;
+
+use super::aba::harness::AbaCat;
+use super::aba::solver::Settings;
+use super::aba::world::Obstacle;
+use super::control::SegmentState;
+use super::muscle::Command;
+use super::plant::Plant;
 use super::{gains, run, scene};
 use crate::analysis::metrics::{self, Gait};
 use crate::analysis::sheet::clips::{self as draw, Clip, FRAME_H, FRAME_W};
-use crate::telemetry::record::{Record, Telemetry};
+use crate::telemetry::record::{GroundProbe, Record, Telemetry};
 
 /// Frames per second of clip: a divisor of 100 (GIF delays are centiseconds) and of the physics rate.
 pub const FPS: u32 = 20;
@@ -116,12 +126,10 @@ fn name(gait: Gait) -> &'static str {
 // mod.rs, and moves there once the retune lands. Then `Live::new`, and the game's avian fallback that is its
 // only caller (`physview`'s `--physcat-engine avian`, avian on its own flat ground), can go.
 impl super::Live {
-    /// `Live::new` on `engine` and `layout`: the game's physcat body on the game level's colliders.
-    pub fn on(
-        engine: super::plant::Engine,
-        gains: super::Gains,
-        layout: &super::plant::Layout,
-    ) -> Self {
+    /// `Live::new` on the reduced-coordinate solver, on `layout`: the game's physcat body on the game level's
+    /// colliders. The returned `NextLevel` swaps the solver's obstacles for another list before its next
+    /// step, so the game can give it only the colliders near the cat.
+    pub fn on(gains: super::Gains, layout: &super::plant::Layout) -> (Self, NextLevel) {
         let scene = super::Scene {
             name: "live",
             seconds: f32::INFINITY,
@@ -129,14 +137,80 @@ impl super::Live {
             speed: Vec::new(),
             yaw: 0.0,
         };
-        Self(super::Harness::new(
-            engine,
+        // The harness spawns as `spawn` does; its plant is then replaced by the same cat behind a swap.
+        let bare = super::plant::Layout {
+            boxes: Vec::new(),
+            ..layout.clone()
+        };
+        let mut harness = super::Harness::new(
+            super::plant::Engine::Aba,
             &scene,
             gains,
             super::DROP_M,
-            layout,
+            &bare,
             false,
-        ))
+        );
+        let st = super::standing(scene.yaw, super::DROP_M, layout.floor, layout.offset);
+        let next = NextLevel::default();
+        harness.plant = Box::new(Swapped {
+            cat: AbaCat::cat(
+                Settings::default(),
+                st.pose[super::REAR],
+                &st.angles,
+                layout.boxes.clone(),
+            ),
+            next: next.clone(),
+        });
+        (Self(harness), next)
+    }
+}
+
+/// An obstacle list waiting to replace a `Live::on` body's, before its next step.
+#[derive(Clone, Default)]
+pub struct NextLevel(Rc<RefCell<Option<Vec<Obstacle>>>>);
+
+impl NextLevel {
+    pub fn set(&self, obstacles: Vec<Obstacle>) {
+        *self.0.borrow_mut() = Some(obstacles);
+    }
+}
+
+/// The ABA's cat, its obstacles swapped by a `NextLevel`.
+struct Swapped {
+    cat: AbaCat,
+    next: NextLevel,
+}
+
+impl Plant for Swapped {
+    fn states(&mut self) -> Vec<SegmentState> {
+        self.cat.states()
+    }
+    fn drive(&mut self, commands: &[Option<Command>]) {
+        self.cat.drive(commands);
+    }
+    fn push(&mut self, bodies: &[usize], dv: Vec3) {
+        self.cat.push(bodies, dv);
+    }
+    fn set_force(&mut self, body: usize, force: Vec3) {
+        self.cat.set_force(body, force);
+    }
+    fn set_platform_velocity(&mut self, v: Vec3) {
+        self.cat.set_platform_velocity(v);
+    }
+    fn step(&mut self) {
+        if let Some(obstacles) = self.next.0.borrow_mut().take() {
+            self.cat.aba.obstacles = obstacles;
+        }
+        self.cat.step();
+    }
+    fn paws(&self) -> ([f32; 4], [Vec3; 4]) {
+        self.cat.paws()
+    }
+    fn ground(&mut self, f: &mut dyn FnMut(&dyn GroundProbe)) {
+        self.cat.ground(f);
+    }
+    fn max_penetration(&self) -> Option<f32> {
+        self.cat.max_penetration()
     }
 }
 
