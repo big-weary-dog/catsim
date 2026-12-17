@@ -164,6 +164,39 @@ Standing, the ledge and physcat's scenes are unchanged to the last digit of thei
 243.3 mm, slip 1.14 mm, the strong push falls at 10.56 s. The cost table is unchanged too: 0.27 ms per
 frame for 31 bodies standing.
 
+**A fallen cat's cost.** A cat pushed over cost 141, 317 and 110 ms a frame in the seconds after it fell.
+None of that was the solve: the Hill caps' tables filled a node the first time it was read, at about
+0.1 ms each, and a fallen cat reads hundreds of new ones a frame. Hill's equilibrium now finds its two
+roots by false position (after bisection's first 8 halvings, which pick the root bisection did), 11.7×
+faster, and the tables are filled on all cores when the caps are made (1.7 s on a loaded 16-core
+desktop). The caps match the bisection's to 1e-9 relative, except where the fixed point sits on a jump of
+the fibre's balance (shortening fast, the tendon going slack). There bisection itself lands on either
+side by round-off: 19 of 6006 sampled table nodes, by up to 1.8e-3 of their units' Σ |arm|·F0.
+
+Warm, the solve itself was slow on a fallen cat, for two reasons:
+- **A false stop test.** A muscle-capped motor's error at its bound used a fixed tolerance, which the
+  force–velocity clamp misses by round-off, so a converged solve read 5–27 rad/s off and ran all 30
+  sweeps. A motor's error is now the move its own update would make, as a rate.
+- **Slow convergence.** On a light link near rest the cap moves steeply with the rate (its slope times
+  the row's own rigidity is about −7), and PGS cut the error only ×0.78 a sweep. The block solve now
+  takes the capped motors too: a motor whose update would pass a bound is held at it, the bound
+  linearised in the motor's rate, and the block is solved by LU with partial pivoting when one is
+  (Cholesky as before when only limits are in it).
+
+On a fallen cat on its side or back with its limb drives pulling hard and kicking (`fallen_replay` in
+`solver.rs`), per 60 Hz frame:
+
+| bodies | before | after |
+|---|---|---|
+| 18 | 1.8 ms, 25 sweeps, residual median 1e-4, 90th percentile 1.5e-3, worst 6e-3 | 1.01–1.09 ms, 11–12 sweeps, 4e-5–5e-5, 9e-5, 1e-4–4e-4 |
+| 31 | 3.5 ms, 25 sweeps | 2.53–2.77 ms, 13 sweeps, 6e-5, 9e-5–1e-4, 3.5e-3–4.5e-3 |
+| standing (18, 31) | 0.21, 0.40 ms | 0.20, 0.38 ms |
+
+A solve that ends on the block step puts each motor back in its box at the rate it reaches, as a sweep
+does, so no capped drive passes its cap. In the scenes, the strong push's mean solver cost over the run
+(cold tables included) falls from 23.1 to 0.66 ms per frame; standing and the small push are unchanged.
+The 31-body fallen frame is still past 1 ms: what is left is PGS on the contacts and motors together.
+
 The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
 a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went
 missing, so its sink was never countered, nor counted in the penetration measure. A box now meets each
@@ -316,7 +349,7 @@ translation or its stop: the cat's inertia carried by friction before the latera
 - No self-collision, and no coupling to other dynamic bodies.
 - Rigid paws' raw landing peaks depend on the step. The pad bounds them but does not fully converge at
   240 Hz × 2.
-- The limits' block solve leaves the contacts to PGS. A pile-up that is mostly contacts, such as a cat
+- The block solve (limits and capped motors) leaves the contacts to PGS. A pile-up that is mostly contacts, such as a cat
   lying on its side, can still leave 0.1 m/s on a light link at 30 sweeps.
 - Limit rows are inelastic, so a tumbling 31-body cat that meets its limits loses energy. Momentum is still
   conserved.

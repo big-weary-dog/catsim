@@ -18,8 +18,12 @@ use std::sync::{LazyLock, OnceLock};
 
 use super::model::Tree;
 use crate::physcat::body::BODY;
+use crate::physcat::hill::curves::Passive;
 use crate::physcat::hill::geometry::Joint;
-use crate::physcat::hill::mtu::A_MIN;
+use crate::physcat::hill::mtu::{A_MIN, Eval};
+use crate::physcat::hill::params::Muscle;
+#[cfg(test)]
+use crate::physcat::hill::tests::TAIL_JUMP;
 use crate::physcat::hill::{self, MUSCLES};
 use crate::physcat::muscle::{self, Group};
 
@@ -135,8 +139,8 @@ pub(super) struct HillHinge {
 
 /// The table a hinge's full-activation caps are read from, in Hill's angle (`TABLE_ANGLE_STEP` from 0 to
 /// π) and rate (steps of `TABLE_RATE_STEP` in asinh(q̇ / `TABLE_RATE_SCALE`), to ± `TABLE_RATE_NODES`
-/// steps): each node computed the first time it is read, and bilinear between nodes [E: a Hill cap call
-/// costs about 0.1 ms, the solver asks for each capped hinge's twice a substep].
+/// steps): all filled when the first `HillCaps` is made (`prefill`), and bilinear between nodes [E: a Hill
+/// cap call costs about 10 µs, the solver asks for each capped hinge's twice a substep].
 const TABLE_ANGLE_STEP: f64 = 2.0 * std::f64::consts::PI / 180.0;
 const TABLE_ANGLES: usize = 91;
 const TABLE_RATE_SCALE: f64 = 2.0;
@@ -228,6 +232,7 @@ pub(super) fn hill_hinge(seg: usize) -> Option<HillHinge> {
 /// `theta_dot`; `None` for a group with no Hill units. `muscle::cap` reads this.
 pub fn hill_cap(group: Group, theta: f64, theta_dot: f64) -> Option<[f64; 2]> {
     let (_, hinge, tables) = GROUPS.iter().find(|(g, ..)| *g == group)?;
+    prefill();
     Some(hinge.hinge_caps(theta, theta_dot, [0.0; 5], 1.0, Some(tables)))
 }
 
@@ -245,9 +250,42 @@ pub struct HillCaps {
 /// A leg's hinges by Hill joint: the tree's link turning it and its slope.
 type Leg = [Option<(usize, f64)>; 5];
 
+/// Fill every node of `GROUPS`' tables, on all cores, once: a cat's first fall then reads no cold node
+/// [E: a lazily filled node cost about 0.1 ms, and a cold fallen cat fills hundreds a frame].
+fn prefill() {
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| {
+        let nodes: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(_, hinge, tables)| {
+                hinge
+                    .parts
+                    .iter()
+                    .zip(tables)
+                    .flat_map(move |(part, table)| {
+                        (0..table.0.len()).map(move |i| (hinge, part.as_slice(), table, i))
+                    })
+            })
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for t in 0..threads {
+                // Interleaved, so each thread gets every group's costly and cheap nodes alike.
+                let nodes = &nodes;
+                scope.spawn(move || {
+                    for &(hinge, part, table, i) in nodes.iter().skip(t).step_by(threads) {
+                        hinge.table_node(part, table, i);
+                    }
+                });
+            }
+        });
+    });
+}
+
 impl HillCaps {
-    /// The caps for `tree`'s links, matched to `BODY`'s segments by name.
+    /// The caps for `tree`'s links, matched to `BODY`'s segments by name, their tables filled (`prefill`).
     pub fn new(tree: &Tree) -> Self {
+        prefill();
         let link_of = |seg: usize| {
             let name = &BODY.segments[seg].name;
             tree.links.iter().position(|l| l.name == *name)
@@ -296,6 +334,19 @@ impl HillHinge {
     /// with the units that pull that way at `activation` and the rest at `A_MIN`, at Hill angle `q` here,
     /// the leg's joints turning at Hill rates `rates`.
     fn pull(&self, units: &[usize], way: f64, q: f64, rates: &[f64; 5], activation: f64) -> f64 {
+        self.pull_by(units, way, q, rates, activation, Muscle::equilibrium)
+    }
+
+    /// `pull`, each unit's state from `solve` (`Muscle::equilibrium` or a reference to test it by).
+    fn pull_by(
+        &self,
+        units: &[usize],
+        way: f64,
+        q: f64,
+        rates: &[f64; 5],
+        activation: f64,
+        solve: impl Fn(&Muscle, &Passive, f64, f64, f64) -> Eval,
+    ) -> f64 {
         let model = hill::model();
         let mut angles = self.rest;
         angles[self.joint.index()] = q;
@@ -310,14 +361,14 @@ impl HillHinge {
             } else {
                 A_MIN
             };
-            let force = m
-                .equilibrium(
-                    &model.passive,
-                    m.length(&angles),
-                    m.speed(&angles, rates),
-                    a,
-                )
-                .force;
+            let force = solve(
+                m,
+                &model.passive,
+                m.length(&angles),
+                m.speed(&angles, rates),
+                a,
+            )
+            .force;
             tau += arm * force;
         }
         tau
@@ -385,6 +436,18 @@ impl HillHinge {
         [(-tau[0]).max(0.0), tau[1].max(0.0)]
     }
 
+    /// `table`'s node `i` (angle node by rate node) for `part`, computed the first time it is read.
+    fn table_node(&self, part: &[usize], table: &Table, i: usize) -> [f64; 2] {
+        *table.0[i].get_or_init(|| {
+            let rates = 2 * TABLE_RATE_NODES + 1;
+            let q = (i / rates) as f64 * TABLE_ANGLE_STEP;
+            let s = ((i % rates) as f64 - TABLE_RATE_NODES as f64) * TABLE_RATE_STEP;
+            let mut still = [0.0; 5];
+            still[self.joint.index()] = TABLE_RATE_SCALE * s.sinh();
+            [-1.0, 1.0].map(|way| self.pull(part, way, q, &still, 1.0))
+        })
+    }
+
     /// `part`'s net torque pulling closing then opening at Hill angle `q` and rate `qdot` here (the leg's
     /// other joints still), from `table`.
     fn table_read(&self, part: &[usize], table: &Table, q: f64, qdot: f64) -> [f64; 2] {
@@ -399,15 +462,7 @@ impl HillHinge {
             (r.floor() as usize).min(rates - 2),
         );
         let (fa, fr) = (a - a0 as f64, r - r0 as f64);
-        let node = |ai: usize, ri: usize| {
-            *table.0[ai * rates + ri].get_or_init(|| {
-                let q = ai as f64 * TABLE_ANGLE_STEP;
-                let s = (ri as f64 - TABLE_RATE_NODES as f64) * TABLE_RATE_STEP;
-                let mut still = [0.0; 5];
-                still[self.joint.index()] = TABLE_RATE_SCALE * s.sinh();
-                [-1.0, 1.0].map(|way| self.pull(part, way, q, &still, 1.0))
-            })
-        };
+        let node = |ai: usize, ri: usize| self.table_node(part, table, ai * rates + ri);
         let (c00, c01, c10, c11) = (
             node(a0, r0),
             node(a0, r0 + 1),
@@ -576,6 +631,67 @@ mod tests {
             }
         }
         assert!(worst.0 < 0.05, "{}", worst.1);
+    }
+
+    /// Every group's table nodes, sampled, are what the bisected equilibrium the fast one replaced gives:
+    /// within 1e-9 relative, or, where a unit sits on its balance's jump (`hill`'s equivalence test),
+    /// within that jump's `TAIL_JUMP` F0 times its arm.
+    #[test]
+    fn the_table_matches_the_bisected_reference() {
+        let model = hill::model();
+        let rates = 2 * TABLE_RATE_NODES + 1;
+        let (mut nodes, mut tail, mut worst) = (0, 0, 0.0_f64);
+        for (group, hinge, tables) in GROUPS.iter() {
+            for (part, table) in hinge.parts.iter().zip(tables) {
+                for ai in (0..TABLE_ANGLES).step_by(9) {
+                    for ri in (0..rates).step_by(6) {
+                        let i = ai * rates + ri;
+                        let node = hinge.table_node(part, table, i);
+                        let q = ai as f64 * TABLE_ANGLE_STEP;
+                        let s = (ri as f64 - TABLE_RATE_NODES as f64) * TABLE_RATE_STEP;
+                        let mut still = [0.0; 5];
+                        still[hinge.joint.index()] = TABLE_RATE_SCALE * s.sinh();
+                        let mut angles = hinge.rest;
+                        angles[hinge.joint.index()] = q;
+                        // Σ |arm|·F0: the slack tail's allowance, and the floor 1e-9 relative is taken from.
+                        let span: f64 = part
+                            .iter()
+                            .map(|&m| {
+                                let mu = &model.muscles[m];
+                                mu.arm(hinge.joint, &angles).abs() * mu.f0
+                            })
+                            .sum();
+                        for (w, way) in [-1.0, 1.0].into_iter().enumerate() {
+                            let exact = hinge.pull_by(
+                                part,
+                                way,
+                                q,
+                                &still,
+                                1.0,
+                                Muscle::equilibrium_bisected,
+                            );
+                            nodes += 1;
+                            let err = (node[w] - exact).abs();
+                            if err <= 1e-9 * exact.abs().max(1e-6 * span) {
+                                continue;
+                            }
+                            assert!(
+                                err <= TAIL_JUMP * span,
+                                "{group:?} part {part:?} node ({ai}, {ri}): {} vs {exact}",
+                                node[w]
+                            );
+                            tail += 1;
+                            worst = worst.max(err / span);
+                        }
+                    }
+                }
+            }
+        }
+        println!("{tail} of {nodes} nodes on a balance jump, worst {worst:.2e} of Σ|arm|·F0");
+        assert!(
+            tail * 100 < nodes,
+            "{tail} of {nodes} nodes on a balance jump"
+        );
     }
 
     /// The gastrocnemius and plantaris cross the knee too, so with the knee extending as the ankle does
