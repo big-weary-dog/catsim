@@ -10,9 +10,9 @@ use super::geometry::Joint;
 use super::tests::ssc_cycle;
 use super::{MUSCLES, joint_torques, model};
 
-type Series = (String, RGBColor, Vec<(f64, f64)>);
+pub(crate) type Series = (String, RGBColor, Vec<(f64, f64)>);
 
-const COLORS: [RGBColor; 6] = [
+pub(crate) const COLORS: [RGBColor; 6] = [
     RGBColor(31, 100, 200),
     RGBColor(220, 90, 40),
     RGBColor(120, 60, 160),
@@ -21,7 +21,7 @@ const COLORS: [RGBColor; 6] = [
     RGBColor(90, 90, 90),
 ];
 
-fn chart(
+pub(crate) fn chart(
     area: &DrawingArea<BitMapBackend, plotters::coord::Shift>,
     caption: &str,
     x_desc: &str,
@@ -62,7 +62,18 @@ fn save(
     draw: impl FnOnce(&DrawingArea<BitMapBackend, plotters::coord::Shift>),
 ) {
     let dir = std::env::var("HILL_PLOTS").unwrap_or_else(|_| "shots/hill".into());
-    std::fs::create_dir_all(&dir).unwrap();
+    save_in(&dir, name, w, h, draw);
+}
+
+/// `w`×`h` px of `draw` as `dir/name.png`.
+pub(crate) fn save_in(
+    dir: &str,
+    name: &str,
+    w: u32,
+    h: u32,
+    draw: impl FnOnce(&DrawingArea<BitMapBackend, plotters::coord::Shift>),
+) {
+    std::fs::create_dir_all(dir).unwrap();
     let mut rgb = vec![255u8; (w * h * 3) as usize];
     {
         let root = BitMapBackend::with_buffer(&mut rgb, (w, h)).into_drawing_area();
@@ -93,7 +104,7 @@ fn save(
     eprintln!("wrote {path}");
 }
 
-fn range(n: usize, a: f64, b: f64) -> impl Iterator<Item = f64> {
+pub(crate) fn range(n: usize, a: f64, b: f64) -> impl Iterator<Item = f64> {
     (0..=n).map(move |k| a + (b - a) * k as f64 / n as f64)
 }
 

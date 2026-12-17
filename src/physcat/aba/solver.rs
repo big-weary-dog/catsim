@@ -119,7 +119,8 @@ pub struct Settings {
     pub keep_momentum: bool,
     /// The paws' pad, or rigid paws.
     pub pad: Option<Pad>,
-    /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made.
+    /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
+    /// `PHYSCAT_CAPS` (`Caps::current`).
     pub caps: Caps,
 }
 
@@ -142,7 +143,7 @@ impl Default for Settings {
             midpoint_passes: 2,
             keep_momentum: true,
             pad: None,
-            caps: Caps::Muscle,
+            caps: Caps::current(),
         }
     }
 }

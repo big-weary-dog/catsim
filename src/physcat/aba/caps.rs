@@ -285,6 +285,7 @@ impl CapModel for HillCaps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// physcat-landing's case: `muscle::cap`'s force–length peaks at the rest angle, so the elbow
     /// extensors fall to a few tenths of a N·m with the elbow closed to 47° (included); the Hill units
@@ -360,5 +361,135 @@ mod tests {
             }
         }
         assert!(worst.0 < 0.05, "{}", worst.1);
+    }
+
+    /// `cargo test --lib cap_plots -- --ignored`: each Hill hinge's caps both ways against its included
+    /// angle, at rest rate, Hill's against `muscle::cap`'s, as `caps.png` in `PHYSCAT_ABA_OUT` (default
+    /// `shots/caps`).
+    #[test]
+    #[ignore = "writes a PNG"]
+    fn cap_plots() {
+        use crate::physcat::hill::plots::{COLORS, Series, chart, range, save_in};
+        use plotters::prelude::*;
+        use plotters::style::register_font;
+        let _ = register_font(
+            "sans-serif",
+            FontStyle::Normal,
+            include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf"),
+        );
+        let tree = Tree::cat();
+        let hill = HillCaps::new(&tree);
+        let hinges = ["humerus_l", "forearm_l", "femur_l", "tibia_l", "tarsus_l"];
+        let dir = std::env::var("PHYSCAT_ABA_OUT").unwrap_or_else(|_| "shots/caps".into());
+        save_in(&dir, "caps", 1500, 900, |root| {
+            let panels = root.split_evenly((2, 3));
+            for (panel, name) in panels.iter().zip(hinges) {
+                let i = tree
+                    .links
+                    .iter()
+                    .position(|l| l.name == name)
+                    .expect("a hinge");
+                let seg = BODY.index(name);
+                let group = BODY.segments[seg].hinge.expect("a hinge").group;
+                let inc = BODY.included(seg).expect("a limb hinge");
+                let (lo, hi) = (tree.links[i].lo, tree.links[i].hi);
+                let included =
+                    |theta: f64| f64::from(inc.rest_deg) + theta * f64::from(inc.deg_per_rad);
+                let mut series: Vec<Series> = Vec::new();
+                let curves = [
+                    ("Hill, - way", 0, true),
+                    ("Hill, + way", 1, true),
+                    ("muscle::cap, - way", 0, false),
+                    ("muscle::cap, + way", 1, false),
+                ];
+                for (k, (label, way, is_hill)) in curves.into_iter().enumerate() {
+                    let points = range(120, lo, hi)
+                        .map(|theta| {
+                            let caps = if is_hill {
+                                hill.caps(i, group, theta, 0.0, 1.0)
+                            } else {
+                                MuscleCaps.caps(i, group, theta, 0.0, 1.0)
+                            };
+                            (included(theta), caps[way])
+                        })
+                        .collect();
+                    series.push((label.to_string(), COLORS[k], points));
+                }
+                let (a, b) = (included(lo), included(hi));
+                chart(
+                    panel,
+                    &format!(
+                        "{name} ({group:?}; + {})",
+                        if inc.deg_per_rad > 0.0 {
+                            "opens"
+                        } else {
+                            "closes"
+                        }
+                    ),
+                    "included angle, °",
+                    a.min(b)..a.max(b),
+                    0.0..6.0,
+                    series,
+                );
+            }
+        });
+    }
+
+    /// Force–velocity: in both models, every capped hinge's cap in the way it is turning falls as it turns
+    /// faster and is gone by its muscles' shortening limit (the group's unloaded speed for `muscle::cap`;
+    /// 60 rad/s at the joint for the Hill units, whose fibres stop at 10 lengths a second), while the cap
+    /// against the turn (lengthening) stays.
+    #[test]
+    fn caps_fall_to_nothing_at_the_shortening_limit() {
+        let tree = Tree::cat();
+        let models: [(&str, Arc<dyn CapModel>); 2] = [
+            ("muscle", Caps::Muscle.model(&tree)),
+            ("hill", Caps::Hill.model(&tree)),
+        ];
+        let mut checked = 0;
+        for (name, model) in &models {
+            for (i, link) in tree.links.iter().enumerate() {
+                let Some(seg) = BODY.segments.iter().position(|s| s.name == link.name) else {
+                    continue;
+                };
+                let Some(hinge) = BODY.segments[seg].hinge else {
+                    continue;
+                };
+                let s = muscle::strength(hinge.group);
+                for (way, muscles) in [(1usize, &s.plus), (0, &s.minus)] {
+                    let sign = if way == 1 { 1.0 } else { -1.0 };
+                    let limit = if *name == "hill" && model_has_hill(&tree, i) {
+                        60.0
+                    } else {
+                        f64::from(muscles.omega_max())
+                    };
+                    let at = |w: f64| model.caps(i, hinge.group, 0.0, sign * w, 1.0);
+                    let still = at(0.0)[way];
+                    let mut last = still;
+                    for k in 1..=20 {
+                        let now = at(limit * k as f64 / 20.0)[way];
+                        assert!(
+                            now <= last + 1e-6,
+                            "{name} {}: cap rose with speed",
+                            link.name
+                        );
+                        last = now;
+                    }
+                    assert!(
+                        last <= 0.01 * still.max(0.1),
+                        "{name} {} way {way}: {last} of {still} left at {limit} rad/s",
+                        link.name
+                    );
+                    let braking = at(limit)[1 - way];
+                    assert!(braking > 0.0, "{name} {}: no braking at speed", link.name);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 40, "{checked}");
+    }
+
+    fn model_has_hill(tree: &Tree, link: usize) -> bool {
+        HillCaps::new(tree).hinges[link].is_some()
     }
 }
