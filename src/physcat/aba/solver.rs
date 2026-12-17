@@ -903,7 +903,10 @@ impl Aba {
         }
         // The impulse from outside: the contacts', the applied forces' and gravity's (no moment about the
         // centre of mass), all at the substep's starting configuration, where they acted.
-        let outside = self.applied.iter().fold(self.contact_impulse, |sum, f| sum + *f * h);
+        let outside = self
+            .applied
+            .iter()
+            .fold(self.contact_impulse, |sum, f| sum + *f * h);
         let ang = ang0 + outside.n - c0.cross(outside.f);
         let lin = lin0 + outside.f + DVec3::NEG_Y * mass * cfg.gravity * h;
         self.integrate(h);
@@ -1742,7 +1745,10 @@ mod tests {
         aba.step(h);
         let (l1, p1) = aba.momenta();
         let want_p = p0 + force * h;
-        assert!(p1.distance(want_p) < 1e-9 * want_p.length(), "{p1} vs {want_p}");
+        assert!(
+            p1.distance(want_p) < 1e-9 * want_p.length(),
+            "{p1} vs {want_p}"
+        );
         // The force is a fixed world wrench over the step's substeps; the centre of mass moves a little
         // under it, so its moment about the centre of mass is near (point − c) × F·h.
         let want_l = l0 + (point - c).cross(force) * h;
