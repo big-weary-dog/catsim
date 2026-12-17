@@ -27,6 +27,7 @@ mod motor_hold;
 pub mod muscle;
 pub mod optimise;
 pub mod qp;
+pub mod righting;
 pub mod spinal;
 
 use std::collections::BTreeMap;
