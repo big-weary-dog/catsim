@@ -12,7 +12,6 @@ use bevy::prelude::*;
 use super::model::{Tree, d3};
 use super::solver::{Aba, Drive, Settings};
 use super::world::Obstacle;
-use avian3d::prelude::Friction;
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::physcat::body::{BODY, FRONT, REAR};
@@ -25,6 +24,7 @@ use crate::telemetry::joints::{LEGS, Limb, bone_of};
 use crate::telemetry::record::{
     BodyRecord, Bones, GroundProbe, LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry,
 };
+use avian3d::prelude::Friction;
 
 /// What the controller needs of a body.
 pub trait Plant {
@@ -129,7 +129,13 @@ impl Plant for AbaCat {
 /// 18-body cat's, the limb hinges at `BODY`'s standing angles (by name) and the rest at rest, and every hinge
 /// held there by the stance law, as the scale bench holds it: k = `stance_stiffness` × the hinge group's
 /// mean muscle strength (2.3 N·m where the hinge has no group, the bench's [E]), c = k × `stance_damping_s`.
-pub fn stance(tree: Tree, settings: Settings, gains: &Gains, obstacles: Vec<Obstacle>, offset: Vec3) -> Aba {
+pub fn stance(
+    tree: Tree,
+    settings: Settings,
+    gains: &Gains,
+    obstacles: Vec<Obstacle>,
+    offset: Vec3,
+) -> Aba {
     let cat = AbaCat::new(settings, 0.0, 0.0, offset);
     let standing = BODY.standing_angles();
     let n = tree.links.len();
@@ -142,7 +148,11 @@ pub fn stance(tree: Tree, settings: Settings, gains: &Gains, obstacles: Vec<Obst
     let groups: Vec<_> = tree
         .links
         .iter()
-        .map(|l| of(&l.name).and_then(|i| BODY.segments[i].hinge).map(|h| h.group))
+        .map(|l| {
+            of(&l.name)
+                .and_then(|i| BODY.segments[i].hinge)
+                .map(|h| h.group)
+        })
         .collect();
     let mut aba = Aba::new(tree, settings, cat.aba.root_at, cat.aba.root_rot, &angles);
     aba.obstacles = obstacles;

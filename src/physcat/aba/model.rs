@@ -148,9 +148,12 @@ impl Radii {
     fn get() -> Self {
         let r = CatReference::get();
         let m = |k: &str| r.value(&format!("body_shape.measures.{k}"));
-        let girth = |bone: &str| (m(&format!("{bone}_girth_top_m")) + m(&format!("{bone}_girth_bottom_m"))) / 4.0;
+        let girth = |bone: &str| {
+            (m(&format!("{bone}_girth_top_m")) + m(&format!("{bone}_girth_bottom_m"))) / 4.0
+        };
         let chest_depth = m("chest_depth_over_withers_height") * r.value("body.withers_height_m");
-        let head_width = m("head_width_over_chest_width") * m("chest_width_over_chest_depth") * chest_depth;
+        let head_width =
+            m("head_width_over_chest_width") * m("chest_width_over_chest_depth") * chest_depth;
         Self {
             humerus: girth("humerus"),
             forearm: girth("radius"),
@@ -470,16 +473,33 @@ mod tests {
         let bodies: Vec<&Link> = tree.links.iter().filter(|l| l.is_body()).collect();
         assert_eq!(bodies.len(), 31);
         for (i, l) in tree.links.iter().enumerate() {
-            assert!(l.parent.is_none_or(|p| p < i), "{} before its parent", l.name);
-            assert_eq!(l.is_body(), !l.shapes.is_empty() || l.name.contains("carrier"), "{}", l.name);
+            assert!(
+                l.parent.is_none_or(|p| p < i),
+                "{} before its parent",
+                l.name
+            );
+            assert_eq!(
+                l.is_body(),
+                !l.shapes.is_empty() || l.name.contains("carrier"),
+                "{}",
+                l.name
+            );
         }
         let table = Table::get();
         let mass: f64 = bodies.iter().map(|l| l.mass).sum();
-        let want: f64 = table.segments.iter().map(|s| s.mass_kg(table.reference_mass_kg)).sum();
+        let want: f64 = table
+            .segments
+            .iter()
+            .map(|s| s.mass_kg(table.reference_mass_kg))
+            .sum();
         assert!((mass - want).abs() < 1e-9);
         // The rest pose's centre of mass is close to the 18-body cat's.
         let com = bodies.iter().map(|l| l.com * l.mass).sum::<DVec3>() / mass;
-        assert!(com.distance(d3(BODY.com())) < 0.01, "{com} vs {}", BODY.com());
+        assert!(
+            com.distance(d3(BODY.com())) < 0.01,
+            "{com} vs {}",
+            BODY.com()
+        );
     }
 
     /// Every body of the 18-body cat collides, and the paws are its lowest points standing.
@@ -493,6 +513,13 @@ mod tests {
                 l.name
             );
         }
-        assert_eq!(tree.links.iter().flat_map(|l| &l.shapes).filter(|s| s.paw.is_some()).count(), 4);
+        assert_eq!(
+            tree.links
+                .iter()
+                .flat_map(|l| &l.shapes)
+                .filter(|s| s.paw.is_some())
+                .count(),
+            4
+        );
     }
 }

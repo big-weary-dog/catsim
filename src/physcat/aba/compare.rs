@@ -12,9 +12,9 @@ use bevy::prelude::*;
 use super::avian;
 use super::harness::{self, Layout};
 use super::model::{Tree, d3};
-use super::solver::{Aba, Drive, Settings};
-use super::world::{Obstacle, touches};
+use super::solver::{Aba, Drive, Pad, Settings};
 use super::spatial::{Force, Motion};
+use super::world::{Obstacle, touches};
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
 use crate::physcat::body::BODY;
@@ -280,7 +280,15 @@ fn depth(obstacles: &[Obstacle], c: Vec3, rad: f32) -> f32 {
     let (mut scratch, mut found) = (Vec::new(), Vec::new());
     let mut deepest = 0.0f64;
     for o in obstacles {
-        touches(&ball, d3(c), DQuat::IDENTITY, o, 0.0, &mut scratch, &mut found);
+        touches(
+            &ball,
+            d3(c),
+            DQuat::IDENTITY,
+            o,
+            0.0,
+            &mut scratch,
+            &mut found,
+        );
         for t in &found {
             deepest = deepest.max(-t.gap);
         }
@@ -1030,4 +1038,137 @@ fn rig_matches_harness() {
         ),
     );
     assert!((pa - pb).abs() < 1e-3, "{pa} vs {pb}");
+}
+
+/// Drop landings: the cat held by the stance law (no controller, no reflexes) falls 30–90 cm onto the
+/// ground, its paws rigid or on the pad, at three step sizes. Each limb's peak vertical force in % of body
+/// weight, beside Wang 2019's live cats (`landing.peak_vgrf_pct_bw_per_limb`). A rigid contact stops the
+/// paw within one step, so its peak grows as the step shrinks; the pad's should not.
+#[test]
+#[ignore = "a measurement"]
+fn landing() {
+    let wang = &CatReference::get().landing["peak_vgrf_pct_bw_per_limb"];
+    let mut text = String::from(
+        "| bodies | drop (cm) | paws | step (ms) | fore / hind peak (%BW) | fore / hind peak of 10 ms means (%BW) | \
+         Wang 2019 fore / hind | deepest pad (mm) | stood |\n|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
+        for cm in [30, 50, 70, 90] {
+            let reference = &wang[format!("{cm}cm")];
+            for pad in [None, Some(Pad::cat())] {
+                for per_frame in [2u32, 4, 8, 16, 32] {
+                    let settings = Settings {
+                        substeps: 1,
+                        pad,
+                        ..Settings::default()
+                    };
+                    let mut aba = harness::stance(
+                        tree.clone(),
+                        settings,
+                        &gains(),
+                        vec![harness::ground()],
+                        Vec3::Y * cm as f32 / 100.0,
+                    );
+                    let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * settings.gravity;
+                    let dt = 1.0 / PHYSICS_HZ / f64::from(per_frame);
+                    let (mut fore, mut hind, mut deepest) = (0.0f64, 0.0f64, 0.0f64);
+                    let mut forces = Vec::new();
+                    for _ in 0..(1.5 / dt) as usize {
+                        aba.step(dt);
+                        let f = aba.paw_forces.map(|f| f.y / weight * 100.0);
+                        fore = fore.max(f[0]).max(f[1]);
+                        hind = hind.max(f[2]).max(f[3]);
+                        deepest = deepest.max(aba.max_pad);
+                        forces.push(f);
+                    }
+                    // A force plate's view: the peak of the 10 ms means [E: plates filtered near 100 Hz].
+                    let window = (0.010 / dt).round() as usize;
+                    let (mut fore10, mut hind10) = (0.0f64, 0.0f64);
+                    for w in forces.windows(window) {
+                        let mean =
+                            |leg: usize| w.iter().map(|f| f[leg]).sum::<f64>() / window as f64;
+                        fore10 = fore10.max(mean(0)).max(mean(1));
+                        hind10 = hind10.max(mean(2)).max(mean(3));
+                    }
+                    let stood = (aba.root_rot * DVec3::Y).y > 0.85;
+                    text += &format!(
+                        "| {bodies} | {cm} | {} | {:.3} | {fore:.0} / {hind:.0} | {fore10:.0} / {hind10:.0} | {} / {} | {:.2} | {} |\n",
+                        if pad.is_some() { "pad" } else { "rigid" },
+                        dt * 1e3,
+                        reference["fore"],
+                        reference["hind"],
+                        deepest * 1e3,
+                        if stood { "yes" } else { "no" },
+                    );
+                }
+            }
+        }
+    }
+    write("landing", &text);
+}
+
+/// PGS sweeps against the constraint error left (`residual`, m/s or rad/s): standing (stance law, 1 s) and
+/// a limp drop across a box edge (damped joints, the first 1.5 s, where contacts and limits pile up), at 18
+/// and 31 bodies. The worst and median residual of the substeps with any rows, and the cost.
+#[test]
+#[ignore = "a measurement"]
+fn sweeps() {
+    let mut text = String::from(
+        "| bodies | scene | sweeps | median residual | worst residual | most rows | ms/frame |\n|---|---|---|---|---|---|---|\n",
+    );
+    for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
+        for limp in [false, true] {
+            for iterations in [10, 20, 30, 60, 120] {
+                let settings = Settings {
+                    iterations,
+                    ..Settings::default()
+                };
+                let (obstacles, offset) = if limp {
+                    (
+                        vec![
+                            harness::ground(),
+                            Obstacle::cuboid(
+                                DVec3::new(0.0, 0.05, -0.6),
+                                DVec3::new(1.0, 0.1, 1.0),
+                                DQuat::from_rotation_y(0.4),
+                            ),
+                        ],
+                        Vec3::Y * 0.3,
+                    )
+                } else {
+                    (vec![harness::ground()], Vec3::ZERO)
+                };
+                let mut aba = harness::stance(tree.clone(), settings, &gains(), obstacles, offset);
+                if limp {
+                    for d in aba.drives.iter_mut().skip(1) {
+                        *d = Drive::Law {
+                            k: 0.0,
+                            c: 0.005,
+                            theta_eq: 0.0,
+                            group: None,
+                        };
+                    }
+                }
+                let (mut res, mut rows) = (Vec::new(), 0);
+                let t = Instant::now();
+                let steps = (1.5 * PHYSICS_HZ) as usize;
+                for _ in 0..steps {
+                    aba.step(1.0 / PHYSICS_HZ);
+                    if aba.rows > 0 {
+                        res.push(aba.residual);
+                        rows = rows.max(aba.rows);
+                    }
+                }
+                let ms = t.elapsed().as_secs_f64() / steps as f64 * 4e3;
+                res.sort_by(f64::total_cmp);
+                text += &format!(
+                    "| {bodies} | {} | {iterations} | {:.4} | {:.3} | {rows} | {ms:.3} |\n",
+                    if limp { "limp drop" } else { "standing" },
+                    res[res.len() / 2],
+                    res[res.len() - 1],
+                );
+            }
+        }
+    }
+    write("sweeps", &text);
 }

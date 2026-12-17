@@ -55,7 +55,9 @@ impl Obstacle {
 
     /// Whether the box `lo`..`hi` meets the obstacle's bounds (the broad phase).
     fn near(&self, lo: Vec3, hi: Vec3) -> bool {
-        let b = self.collider.aabb(self.at.as_vec3(), self.rot.as_quat(), 0.0);
+        let b = self
+            .collider
+            .aabb(self.at.as_vec3(), self.rot.as_quat(), 0.0);
         b.min.cmple(hi).all() && lo.cmple(b.max).all()
     }
 }
@@ -121,19 +123,48 @@ mod tests {
         let ball = Collider::sphere(0.05);
         let centre = normal * (0.1 + 0.05 + 0.004);
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
-        touches(&ball, centre, DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        touches(
+            &ball,
+            centre,
+            DQuat::IDENTITY,
+            &slab,
+            0.01,
+            &mut scratch,
+            &mut out,
+        );
         assert_eq!(out.len(), 1, "{out:?}");
         let t = out[0];
         assert!((t.gap - 0.004).abs() < 1e-5, "{t:?}");
         assert!(t.normal.distance(normal) < 1e-5, "{t:?}");
         assert!(t.point.distance(normal * 0.1) < 1e-5, "{t:?}");
         // Out of reach: nothing.
-        touches(&ball, centre * 2.0, DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        touches(
+            &ball,
+            centre * 2.0,
+            DQuat::IDENTITY,
+            &slab,
+            0.01,
+            &mut scratch,
+            &mut out,
+        );
         assert!(out.is_empty());
         // Sunk 3 mm: a negative gap.
-        touches(&ball, normal * (0.15 - 0.003), DQuat::IDENTITY, &slab, 0.01, &mut scratch, &mut out);
+        touches(
+            &ball,
+            normal * (0.15 - 0.003),
+            DQuat::IDENTITY,
+            &slab,
+            0.01,
+            &mut scratch,
+            &mut out,
+        );
         assert!((out[0].gap + 0.003).abs() < 1e-5, "{out:?}");
-        assert!((slab.top_below(DVec3::new(0.0, 1.0, 0.0), 0.5).unwrap() - 0.1 / 30f64.to_radians().cos()).abs() < 1e-5);
+        assert!(
+            (slab.top_below(DVec3::new(0.0, 1.0, 0.0), 0.5).unwrap()
+                - 0.1 / 30f64.to_radians().cos())
+            .abs()
+                < 1e-5
+        );
     }
 
     /// A capsule lying on a box touches it at both ends (and parry may add points between).
@@ -142,11 +173,25 @@ mod tests {
         let floor = Obstacle::cuboid(DVec3::NEG_Y * 0.5, DVec3::ONE, DQuat::IDENTITY);
         let rod = Collider::capsule_endpoints(0.02, Vec3::NEG_X * 0.1, Vec3::X * 0.1);
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
-        touches(&rod, DVec3::Y * 0.021, DQuat::IDENTITY, &floor, 0.01, &mut scratch, &mut out);
+        touches(
+            &rod,
+            DVec3::Y * 0.021,
+            DQuat::IDENTITY,
+            &floor,
+            0.01,
+            &mut scratch,
+            &mut out,
+        );
         let xs: Vec<f64> = out.iter().map(|t| t.point.x).collect();
-        assert!(xs.iter().any(|x| (x + 0.1).abs() < 1e-5) && xs.iter().any(|x| (x - 0.1).abs() < 1e-5), "{out:?}");
+        assert!(
+            xs.iter().any(|x| (x + 0.1).abs() < 1e-5) && xs.iter().any(|x| (x - 0.1).abs() < 1e-5),
+            "{out:?}"
+        );
         for t in &out {
-            assert!((t.gap - 0.001).abs() < 1e-5 && t.normal.distance(DVec3::Y) < 1e-5, "{t:?}");
+            assert!(
+                (t.gap - 0.001).abs() < 1e-5 && t.normal.distance(DVec3::Y) < 1e-5,
+                "{t:?}"
+            );
             assert!(t.point.y.abs() < 1e-5, "{t:?}");
         }
     }

@@ -20,8 +20,8 @@
 //!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
 //!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no moment there, so it is exactly conserved.
 
-use avian3d::prelude::ContactManifold;
-use bevy::math::{DMat3, DQuat, DVec3};
+use avian3d::prelude::{ContactManifold, SimpleCollider};
+use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
@@ -77,6 +77,9 @@ pub struct Settings {
     pub substeps: u32,
     /// Projected Gauss–Seidel sweeps per substep.
     pub iterations: usize,
+    /// The sweeps stop early once every rigid row's error (`residual`'s measure) is below this, m/s or
+    /// rad/s [E: 0.1 mm/s, at most 0.1 mm of drift a second].
+    pub converged: f64,
     pub gravity: f64,
     /// Whether hinge angle limits act.
     pub limits: bool,
@@ -104,6 +107,7 @@ impl Default for Settings {
         Self {
             substeps: 2,
             iterations: 30,
+            converged: 1e-4,
             gravity: 9.81,
             limits: true,
             erp: 0.2,
@@ -132,6 +136,9 @@ pub enum Drive {
     },
 }
 
+/// A contact point's identity across substeps: (body, shape, obstacle, point).
+type ContactKey = (usize, usize, usize, usize);
+
 /// A contact found this substep.
 #[derive(Debug, Clone, Copy)]
 struct Contact {
@@ -141,7 +148,7 @@ struct Contact {
     friction: f64,
     restitution: f64,
     /// (body, shape, obstacle, point): the warm start's key.
-    key: (usize, usize, usize, usize),
+    key: ContactKey,
     paw: Option<usize>,
 }
 
@@ -196,7 +203,7 @@ pub struct Aba {
     /// or rad/s (the measure of `iterations`).
     pub rows: usize,
     pub residual: f64,
-    warm: Vec<((usize, usize, usize, usize), [f64; 3])>,
+    warm: Vec<(ContactKey, [f64; 3])>,
     // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
@@ -218,7 +225,6 @@ pub struct Aba {
 struct Response {
     root: Motion,
     joints: Vec<f64>,
-    bodies: Vec<Motion>,
 }
 
 /// The displacement of a point moving at `u` now on a body turning at `w` (a constant twist), over `h`:
@@ -230,7 +236,9 @@ fn screw(w: DVec3, u: DVec3, h: f64) -> DVec3 {
     }
     let th = m * h;
     let k = skew(w);
-    let v = DMat3::IDENTITY * h + k * ((1.0 - th.cos()) / (m * m)) + k * k * ((h - th.sin() / m) / (m * m));
+    let v = DMat3::IDENTITY * h
+        + k * ((1.0 - th.cos()) / (m * m))
+        + k * k * ((h - th.sin() / m) / (m * m));
     v * u
 }
 
@@ -396,10 +404,144 @@ impl Aba {
             dq[i] = (u[i] - self.uf[i].dot(&dv[p])) / self.d[i];
             dv[i] = dv[p] + self.s[i] * dq[i];
         }
-        Response {
-            root,
-            joints: dq,
-            bodies: dv,
+        Response { root, joints: dq }
+    }
+
+    /// The Delassus matrix (row-major), a column per row's test impulse. A body's response is linear in the
+    /// spatial force on it, so a body with more than six rows answers all of them from its six unit forces'
+    /// responses.
+    fn delassus(&self, rows: &[Row]) -> Vec<f64> {
+        let (n, m) = (self.n(), rows.len());
+        let mut w = vec![0.0; m * m];
+        // The links the rows read, with their ancestors, in tree order: all a response needs.
+        let mut needed = vec![false; n];
+        for row in rows {
+            let mut i = match *row {
+                Row::Body { body, .. } => body,
+                Row::Joint { joint, .. } => joint,
+            };
+            while !needed[i] {
+                needed[i] = true;
+                match self.tree.links[i].parent {
+                    Some(p) => i = p,
+                    None => break,
+                }
+            }
+        }
+        let order: Vec<usize> = (1..n).filter(|&i| needed[i]).collect();
+        let (mut u, mut dv, mut dq) = (vec![0.0; n], vec![Motion::ZERO; n], vec![0.0; n]);
+        let mut respond =
+            |link: usize, force: Force, torque: f64, dv: &mut Vec<Motion>, dq: &mut Vec<f64>| {
+                self.respond_along(link, force, torque, &order, &mut u, dv, dq);
+            };
+        let mut done = vec![false; m];
+        let units = [
+            Force {
+                n: DVec3::X,
+                f: DVec3::ZERO,
+            },
+            Force {
+                n: DVec3::Y,
+                f: DVec3::ZERO,
+            },
+            Force {
+                n: DVec3::Z,
+                f: DVec3::ZERO,
+            },
+            Force {
+                n: DVec3::ZERO,
+                f: DVec3::X,
+            },
+            Force {
+                n: DVec3::ZERO,
+                f: DVec3::Y,
+            },
+            Force {
+                n: DVec3::ZERO,
+                f: DVec3::Z,
+            },
+        ];
+        let mut unit_rows = vec![[0.0; 6]; m];
+        for c in 0..m {
+            if done[c] {
+                continue;
+            }
+            let cols: Vec<usize> = match rows[c] {
+                Row::Body { body, .. } => (c..m)
+                    .filter(|&k| matches!(rows[k], Row::Body { body: b, .. } if b == body))
+                    .collect(),
+                Row::Joint { .. } => vec![c],
+            };
+            if let (Row::Body { body, .. }, true) = (rows[c], cols.len() > 6) {
+                for (k, unit) in units.iter().enumerate() {
+                    respond(body, *unit, 0.0, &mut dv, &mut dq);
+                    for (rr, row) in rows.iter().enumerate() {
+                        unit_rows[rr][k] = Self::measure(row, &dv, &dq);
+                    }
+                }
+                for &k in &cols {
+                    let Row::Body { force, .. } = rows[k] else {
+                        unreachable!()
+                    };
+                    let parts = [
+                        force.n.x, force.n.y, force.n.z, force.f.x, force.f.y, force.f.z,
+                    ];
+                    for rr in 0..m {
+                        w[rr * m + k] = (0..6).map(|u| parts[u] * unit_rows[rr][u]).sum();
+                    }
+                    done[k] = true;
+                }
+            } else {
+                for &k in &cols {
+                    match rows[k] {
+                        Row::Body { body, force, .. } => {
+                            respond(body, force, 0.0, &mut dv, &mut dq)
+                        }
+                        Row::Joint { joint, sign } => {
+                            respond(joint, Force::ZERO, sign, &mut dv, &mut dq)
+                        }
+                    }
+                    for (rr, row) in rows.iter().enumerate() {
+                        w[rr * m + k] = Self::measure(row, &dv, &dq);
+                    }
+                    done[k] = true;
+                }
+            }
+        }
+        w
+    }
+
+    /// `respond` to one force on `link` and torque on its hinge, solved only along the link's path to the
+    /// root (the only links a single force touches on the way up) and down to the links of `order` (in tree
+    /// order, closed under parents). `u` is zero outside the path, and left so.
+    #[allow(clippy::too_many_arguments)]
+    fn respond_along(
+        &self,
+        link: usize,
+        force: Force,
+        torque: f64,
+        order: &[usize],
+        u: &mut [f64],
+        dv: &mut [Motion],
+        dq: &mut [f64],
+    ) {
+        let mut pa = Force::ZERO - force;
+        let mut i = link;
+        while let Some(p) = self.tree.links[i].parent {
+            u[i] = if i == link { torque } else { 0.0 } - pa.dot(&self.s[i]);
+            pa += self.uf[i] * (u[i] / self.d[i]);
+            i = p;
+        }
+        dv[0] = -self.ia[0].solve(&pa);
+        for &i in order {
+            let p = self.tree.links[i].parent.expect("a hinge");
+            dq[i] = (u[i] - self.uf[i].dot(&dv[p])) / self.d[i];
+            dv[i] = dv[p] + self.s[i] * dq[i];
+        }
+        let mut i = link;
+        while let Some(p) = self.tree.links[i].parent {
+            u[i] = 0.0;
+            i = p;
         }
     }
 
@@ -553,7 +695,7 @@ impl Aba {
         // The articulated inertias for the constraints: at the substep's configuration, as `free_motion` left them.
 
         // 2. Constraints.
-        let contacts = self.contacts();
+        let contacts = self.contacts(h);
         let mut rows: Vec<Row> = Vec::new();
         let mut kinds: Vec<Kind> = Vec::new();
         let mut target = Vec::new();
@@ -642,17 +784,7 @@ impl Aba {
             }
             return;
         }
-        // The Delassus matrix, a column per row's test impulse.
-        let mut w = vec![0.0; m * m];
-        for c in 0..m {
-            let r = match rows[c] {
-                Row::Body { body, force, .. } => self.respond(&[(body, force)], &[]),
-                Row::Joint { joint, sign } => self.respond(&[], &[(joint, sign)]),
-            };
-            for (rr, row) in rows.iter().enumerate() {
-                w[rr * m + c] = Self::measure(row, &r.bodies, &r.joints);
-            }
-        }
+        let w = self.delassus(&rows);
         let free: Vec<f64> = rows
             .iter()
             .map(|row| {
@@ -708,66 +840,92 @@ impl Aba {
                 _ => 0.0,
             }
         };
+        // Each row's velocity, kept as the impulses change (a changed impulse adds its column of `w`).
+        let mut vel: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
+        let mut columns = vec![0.0; m * m];
+        for r in 0..m {
+            for c in 0..m {
+                columns[c * m + r] = w[r * m + c];
+            }
+        }
+        // Sets row `r`'s impulse.
+        let set = |r: usize, l: f64, lambda: &mut [f64], vel: &mut [f64]| {
+            let d = l - lambda[r];
+            if d == 0.0 {
+                return;
+            }
+            lambda[r] = l;
+            for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
+                *v += c * d;
+            }
+        };
+        // The rigid rows' complementarity error: a normal or limit below its target with force, or above
+        // it with none, and a sticking tangent's slip.
+        let error = |lambda: &[f64], vel: &[f64]| -> f64 {
+            let mut worst = 0.0f64;
+            for r in 0..m {
+                let v = vel[r];
+                let err = match kinds[r] {
+                    Kind::Normal { .. } | Kind::Limit => {
+                        if lambda[r] > 0.0 {
+                            (v - target[r]).abs()
+                        } else {
+                            (target[r] - v).max(0.0)
+                        }
+                    }
+                    Kind::Tangent { contact, part } => {
+                        let n = r - part;
+                        let (a, b) = (lambda[n + 1], lambda[n + 2]);
+                        let inside = (a * a + b * b).sqrt()
+                            < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
+                        if inside { v.abs() } else { 0.0 }
+                    }
+                    Kind::PadNormal { .. } => 0.0,
+                };
+                worst = worst.max(err);
+            }
+            worst
+        };
         for _ in 0..cfg.iterations {
             let mut r = 0;
             while r < m {
                 match kinds[r] {
                     Kind::Normal { .. } | Kind::PadNormal { .. } => {
-                        let v = vel_of(r, &lambda);
                         let wrr = w[r * m + r];
-                        lambda[r] = match kinds[r] {
+                        let l = match kinds[r] {
                             Kind::PadNormal { delta, .. } => {
-                                pad_impulse(delta, v - wrr * lambda[r], wrr)
+                                pad_impulse(delta, vel[r] - wrr * lambda[r], wrr)
                             }
-                            _ => (lambda[r] + (target[r] - v) / wrr).max(0.0),
+                            _ => (lambda[r] + (target[r] - vel[r]) / wrr).max(0.0),
                         };
+                        set(r, l, &mut lambda, &mut vel);
                         let cone = friction_of(r) * lambda[r];
                         for t in [r + 1, r + 2] {
-                            let v = vel_of(t, &lambda);
-                            lambda[t] -= v / w[t * m + t];
+                            let l = lambda[t] - vel[t] / w[t * m + t];
+                            set(t, l, &mut lambda, &mut vel);
                         }
                         let (a, b) = (lambda[r + 1], lambda[r + 2]);
                         let mag = (a * a + b * b).sqrt();
                         if mag > cone {
                             let scale = if mag > 0.0 { cone / mag } else { 0.0 };
-                            lambda[r + 1] = a * scale;
-                            lambda[r + 2] = b * scale;
+                            set(r + 1, a * scale, &mut lambda, &mut vel);
+                            set(r + 2, b * scale, &mut lambda, &mut vel);
                         }
                         r += 3;
                     }
                     _ => {
-                        let v = vel_of(r, &lambda);
-                        lambda[r] = (lambda[r] + (target[r] - v) / w[r * m + r]).max(0.0);
+                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
+                        set(r, l, &mut lambda, &mut vel);
                         r += 1;
                     }
                 }
             }
+            if error(&lambda, &vel) < cfg.converged {
+                break;
+            }
         }
-        // The rigid rows' complementarity error: a normal or limit below its target with force, or above
-        // it with none, and a sticking tangent's slip.
-        for r in 0..m {
-            let v = vel_of(r, &lambda);
-            let err = match kinds[r] {
-                Kind::Normal { .. } | Kind::Limit => {
-                    if lambda[r] > 0.0 {
-                        (v - target[r]).abs()
-                    } else {
-                        (target[r] - v).max(0.0)
-                    }
-                }
-                Kind::Tangent { contact, .. } => {
-                    let n = r - match kinds[r] {
-                        Kind::Tangent { part, .. } => part,
-                        _ => 0,
-                    };
-                    let (a, b) = (lambda[n + 1], lambda[n + 2]);
-                    let inside = (a * a + b * b).sqrt() < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
-                    if inside { v.abs() } else { 0.0 }
-                }
-                Kind::PadNormal { .. } => 0.0,
-            };
-            self.residual = self.residual.max(err);
-        }
+        let exact: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
+        self.residual = error(&lambda, &exact);
         // Apply.
         let mut bodies = Vec::new();
         let mut joints = Vec::new();
@@ -822,14 +980,24 @@ impl Aba {
         self.root_rot = (DQuat::from_scaled_axis(w * h) * self.root_rot).normalize();
     }
 
-    /// Every shape of every body against every obstacle, within the margin. Contacts are found after the free
-    /// motion, from the substep's starting pose.
-    fn contacts(&mut self) -> Vec<Contact> {
+    /// Every shape of every body against every obstacle, within the margin and as far again as the shape can
+    /// move in the substep (its centre's speed and its spin times its reach, at the free motion's velocities),
+    /// so a fast tail tip cannot sink before its contact exists. Contacts are found after the free motion,
+    /// from the substep's starting pose.
+    fn contacts(&mut self, h: f64) -> Vec<Contact> {
         let mut out = Vec::new();
-        let margin = self.settings.margin;
         for (i, l) in self.tree.links.iter().enumerate() {
             for (si, shape) in l.shapes.iter().enumerate() {
                 let at = self.at[i] + self.rot[i] * shape.offset;
+                let reach = shape
+                    .collider
+                    .aabb(Vec3::ZERO, Quat::IDENTITY, 0.0)
+                    .size()
+                    .length()
+                    / 2.0;
+                let travel =
+                    self.vel[i].at(at).length() + self.vel[i].w.length() * f64::from(reach);
+                let margin = self.settings.margin + travel * h;
                 for (oi, o) in self.obstacles.iter().enumerate() {
                     touches(
                         &shape.collider,
@@ -840,13 +1008,23 @@ impl Aba {
                         &mut self.manifolds,
                         &mut self.found,
                     );
-                    for (pi, t) in self.found.iter().enumerate() {
+                    // parry clips a whole face, so a capsule can bring points far past the margin.
+                    for (pi, t) in self
+                        .found
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| t.gap <= margin)
+                    {
                         out.push(Contact {
                             body: i,
                             touch: *t,
                             obstacle_vel: o.vel,
-                            friction: f64::from(shape.friction.combine(o.friction).dynamic_coefficient),
-                            restitution: f64::from(shape.restitution.combine(o.restitution).coefficient),
+                            friction: f64::from(
+                                shape.friction.combine(o.friction).dynamic_coefficient,
+                            ),
+                            restitution: f64::from(
+                                shape.restitution.combine(o.restitution).coefficient,
+                            ),
                             key: (i, si, oi, pi),
                             paw: shape.paw,
                         });
@@ -1052,8 +1230,14 @@ mod tests {
             if !limits {
                 assert!(worst < 0.01, "energy off by {worst}");
             }
-            assert!(l1.distance(l0) < 1e-9 * l0.length(), "angular momentum {l0} → {l1}");
-            assert!(p1.distance(p0) < 1e-9 * p0.length().max(1e-3), "momentum {p0} → {p1}");
+            assert!(
+                l1.distance(l0) < 1e-9 * l0.length(),
+                "angular momentum {l0} → {l1}"
+            );
+            assert!(
+                p1.distance(p0) < 1e-9 * p0.length().max(1e-3),
+                "momentum {p0} → {p1}"
+            );
         }
     }
 
@@ -1061,10 +1245,13 @@ mod tests {
     /// momentum grows by its weight's impulse.
     #[test]
     fn falling_keeps_angular_momentum() {
-        let mut aba = tumbling(Tree::cat(), Settings {
-            limits: false,
-            ..Settings::default()
-        });
+        let mut aba = tumbling(
+            Tree::cat(),
+            Settings {
+                limits: false,
+                ..Settings::default()
+            },
+        );
         let mass: f64 = aba.tree.links.iter().map(|l| l.mass).sum();
         let (l0, p0) = aba.momenta();
         for _ in 0..240 {
@@ -1080,11 +1267,14 @@ mod tests {
     /// set point instead of blowing up.
     #[test]
     fn a_stiff_drive_is_stable() {
-        let mut aba = tumbling(Tree::cat(), Settings {
-            gravity: 0.0,
-            limits: false,
-            ..Settings::default()
-        });
+        let mut aba = tumbling(
+            Tree::cat(),
+            Settings {
+                gravity: 0.0,
+                limits: false,
+                ..Settings::default()
+            },
+        );
         for i in 1..aba.n() {
             aba.drives[i] = Drive::Law {
                 k: 1e5,
@@ -1096,8 +1286,8 @@ mod tests {
         for _ in 0..240 {
             aba.step(1.0 / 240.0);
         }
-        for i in 1..aba.n() {
-            assert!((aba.q[i] - 0.2).abs() < 0.01, "hinge {i} at {}", aba.q[i]);
+        for (i, q) in aba.q.iter().enumerate().skip(1) {
+            assert!((q - 0.2).abs() < 0.01, "hinge {i} at {q}");
         }
     }
 }
