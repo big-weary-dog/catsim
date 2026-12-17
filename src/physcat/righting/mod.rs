@@ -569,7 +569,8 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
                     let slack = aba.residual + 1e-9;
                     [aba.qd[i] - slack, aba.qd[i], aba.qd[i] + slack]
                         .map(|w| {
-                            let [down, up] = aba.caps.caps(i, g, q0[i], w, 1.0);
+                            let [down, up] =
+                                aba.caps.caps_moving(i, g, q0[i], w, 1.0, aba.cap_rates());
                             if tau >= 0.0 { up } else { down }
                         })
                         .into_iter()
