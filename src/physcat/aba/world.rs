@@ -2,7 +2,7 @@
 //! and the narrowphase between them and the cat's shapes, avian's own (`contact_manifolds`, parry's
 //! shape-pair dispatch).
 
-use avian3d::collision::collider::contact_query::contact_manifolds;
+use avian3d::collision::collider::contact_query::{contact, contact_manifolds};
 use avian3d::prelude::{Collider, ContactManifold, Friction, Restitution, SimpleCollider};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
@@ -108,6 +108,33 @@ pub fn touches(
             out.push(Touch { point, normal, gap });
         }
     }
+    // parry's capsule-against-box manifold can miss a capsule's sunk end against a long box (the 500 m ground:
+    // only the far end's point, or nothing), when the closest pair of points says otherwise: then that pair is
+    // a touch too.
+    let shallowest = out.iter().map(|t| t.gap).fold(f64::INFINITY, f64::min);
+    if let Ok(Some(c)) = contact(
+        collider,
+        p,
+        r,
+        &obstacle.collider,
+        obstacle.at.as_vec3(),
+        obstacle.rot.as_quat(),
+        margin as f32,
+    ) {
+        let gap = -f64::from(c.penetration);
+        if gap < shallowest - 1e-4 {
+            let normal = (obstacle.rot * c.local_normal2.as_dvec3()).normalize();
+            // avian undoes only the obstacle's rotation from parry's world-space point, not its position.
+            let point = obstacle.rot * c.local_point2.as_dvec3();
+            if std::env::var_os("ABA_DEBUG").is_some() {
+                eprintln!(
+                    "fallback touch {point:?} {normal:?} {gap} manifold {}",
+                    out.len()
+                );
+            }
+            out.push(Touch { point, normal, gap });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -193,6 +220,27 @@ mod tests {
                 "{t:?}"
             );
             assert!(t.point.y.abs() < 1e-5, "{t:?}");
+        }
+    }
+
+    /// A femur's capsule sunk 4 mm into the ground at a slant, a pose where parry's manifold for the pair
+    /// is empty: it still touches, 4 mm deep, along the ground's normal.
+    #[test]
+    fn a_capsule_sunk_into_the_long_ground() {
+        let ground = crate::physcat::aba::harness::ground();
+        let rod =
+            Collider::capsule_endpoints(0.024, Vec3::ZERO, Vec3::new(0.0, -0.097_437, -0.022_495));
+        let at = DVec3::new(-0.039_06, 0.112_39, 0.219_88);
+        let rot = DQuat::from_array([0.003_995, -0.022_088, -0.161_002, 0.986_699]).normalize();
+        let (mut scratch, mut out) = (Vec::new(), Vec::new());
+        touches(&rod, at, rot, &ground, 0.02, &mut scratch, &mut out);
+        let deepest = out.iter().map(|t| t.gap).fold(f64::MAX, f64::min);
+        assert!((deepest + 0.004).abs() < 2e-4, "{out:?}");
+        for t in &out {
+            assert!(
+                t.normal.distance(DVec3::Y) < 1e-3 && t.point.y.abs() < 1e-4,
+                "{t:?}"
+            );
         }
     }
 }

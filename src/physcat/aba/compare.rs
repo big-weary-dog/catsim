@@ -1297,7 +1297,11 @@ fn debug_sink() {
                     moving = moving.max(aba.energy().0);
                 }
             }
-            eprintln!("{bodies} {name}: deepest {:.2} mm at step {at}, moving {:.2} mJ", deepest * 1e3, moving * 1e3);
+            eprintln!(
+                "{bodies} {name}: deepest {:.2} mm at step {at}, moving {:.2} mJ",
+                deepest * 1e3,
+                moving * 1e3
+            );
         }
     }
 }
@@ -1310,7 +1314,15 @@ fn debug_sink2() {
         for k in 0..75usize {
             aba.step(1.0 / PHYSICS_HZ);
             if k >= 70 {
-                eprintln!("{name} step {k}: pen {:.2} mm residual {:.4} sweeps {} solves {} rows {}", aba.max_penetration * 1e3, aba.residual, aba.sweeps, aba.solves, aba.rows);
+                eprintln!(
+                    "{name} step {k}: pen {:.2} mm residual {:.4} sweeps {} solves {} rows {} re {}",
+                    aba.max_penetration * 1e3,
+                    aba.residual,
+                    aba.sweeps,
+                    aba.solves,
+                    aba.rows,
+                    aba.researched
+                );
             }
         }
     }
