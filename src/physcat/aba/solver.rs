@@ -1847,12 +1847,19 @@ mod tests {
             for i in 1..n {
                 let Some(g) = groups[i] else { continue };
                 let tau = aba.drive_torque[i];
-                let [down, up] = aba.caps.caps(i, g, q[i], aba.qd[i], 1.0);
-                let cap = if tau >= 0.0 { up } else { down };
+                // The sweeps leave each row's rate within the solve's residual of the one its bound was
+                // taken at: the cap is the largest within that of the end rate.
+                let slack = aba.residual + 1e-9;
+                let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
+                    .map(|w| {
+                        let [down, up] = aba.caps.caps(i, g, q[i], w, 1.0);
+                        if tau >= 0.0 { up } else { down }
+                    })
+                    .into_iter()
+                    .fold(0.0, f64::max);
                 capped += usize::from(aba.capped[i]);
                 let (name, rate) = (&aba.tree.links[i].name, aba.qd[i]);
-                // The projected Gauss–Seidel sweeps hold a capped row's bound at the rate the others
-                // leave it to their convergence, about 1e-5 of the cap.
+                // Within 1e-4 of it: the sweeps stop with each bound settled to about that.
                 if tau.abs() > cap * (1.0 + 1e-4) + 1e-9 {
                     over.push(format!(
                         "{step} {name}: {tau:.6} N·m on {cap:.6} at {rate:.2} rad/s"
