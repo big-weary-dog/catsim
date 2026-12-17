@@ -30,6 +30,7 @@ pub mod optimise;
 pub mod plant;
 pub mod qp;
 pub mod rates;
+pub mod righting;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
