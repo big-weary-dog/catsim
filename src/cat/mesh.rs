@@ -469,15 +469,23 @@ fn sample_color(
             None => base,
         },
         CoatPattern::TorsoTabby => {
-            // Pale cream belly and front chest bib.
-            let bib = smoothstep(0.65, 0.84, u) * smoothstep(0.10, -0.30, sin);
-            let belly_t = smoothstep(-0.30, -0.62, sin).max(bib * 0.92);
+            // Pale cream belly + natural V-shaped/teardrop chest bib that is widest at the
+            // sternum/brisket and narrows to a soft throat patch under the chin, so the front
+            // of the neck does not read as a solid flat-cream column.
+            let chest_zone = smoothstep(0.62, 0.78, u);
+            let neck_taper = 1.0 - 0.58 * smoothstep(0.76, 0.98, u);
+            let midline = smoothstep(0.62 * neck_taper, 0.14 * neck_taper, cos.abs());
+            let bib = chest_zone * smoothstep(-0.08, -0.45, sin) * midline;
+            let belly_t =
+                (smoothstep(-0.34, -0.66, sin) * (1.0 - smoothstep(0.72, 0.90, u))).max(bib * 0.95);
             // Bold dark dorsal spine stripe along the top of the back (sin near +1).
             let dorsal = smoothstep(0.60, 0.90, sin) * (1.0 - smoothstep(0.85, 0.98, u));
-            // High-contrast mackerel tabby flank bars readable at game camera distance.
-            let stripe_section = matches!(k, 2 | 4 | 6 | 8);
+            // High-contrast mackerel tabby flank bars + neck collar rings wrapping the sides
+            // of the neck so the ruff reads organically from front and 3/4 views.
+            let stripe_section = matches!(k, 2 | 4 | 6 | 8 | 10);
             let flank_band = if stripe_section { 1.0 } else { 0.0 };
-            let stripe = flank_band * smoothstep(-0.38, 0.10, sin);
+            let collar_reach = if k >= 8 { -0.55 } else { -0.38 };
+            let stripe = flank_band * smoothstep(collar_reach, 0.10, sin);
             let mut c = mix_color(GINGER_LIGHT, GINGER, smoothstep(-0.3, 0.35, sin));
             c = mix_color(c, STRIPE, stripe * 0.95);
             c = mix_color(c, SPINE_STRIPE, dorsal * 0.96);
@@ -791,13 +799,15 @@ fn torso() -> Tube {
             sec(at(4, 0.015, v(0.0, -0.046, 0.0)), 0.064, 0.066, 0.072, g),
             // Deepest chest / brisket with ~10 mm coat depth.
             sec(at(6, 0.10, v(0.0, -0.039, 0.0)), 0.065, 0.077, 0.075, g),
-            // Front ribcage / shoulders.
+            // Front ribcage / shoulders (broad chest tapering smoothly into the sternum ruff).
             sec(at(8, 0.78, v(0.0, -0.0386, 0.0)), 0.060, 0.070, 0.067, g),
-            // Base of neck / chest ruff (plush fur filling the shoulder-to-head gap).
-            sec(at(9, 0.061, v(0.0, 0.0, -0.015)), 0.055, 0.042, 0.053, g),
-            // Mid and upper neck (thick furred feline ruff, no stick neck).
-            sec(at(10, 0.076, v(0.0, 0.0, -0.022)), 0.052, 0.046, 0.050, g),
-            sec(at(10, 0.45, v(0.0, 0.0, -0.026)), 0.050, 0.044, 0.046, g),
+            // Base of neck / chest ruff: broad rounded shoulder-chest flare that slopes smoothly
+            // from sternum toward the chin instead of forming a straight stalk.
+            sec(at(9, 0.061, v(0.0, 0.0, -0.015)), 0.060, 0.044, 0.060, g),
+            // Mid neck: tapered organically from the broad chest ruff toward the jowls/nape.
+            sec(at(10, 0.076, v(0.0, 0.0, -0.022)), 0.050, 0.047, 0.048, g),
+            // Upper neck tucked smoothly into the occiput and lower jaw/cheek ruff.
+            sec(at(10, 0.45, v(0.0, 0.0, -0.026)), 0.044, 0.045, 0.040, g),
         ],
         end: at(10, 0.80, v(0.0, 0.0, -0.029)),
         ring: TORSO_RING,
@@ -824,25 +834,33 @@ fn head() -> Tube {
     Tube {
         name: "head",
         chain: vec!["head", "nose"],
-        start: at(0, 0.0, v(0.0, 0.008, 0.030)),
+        // Nestled slightly lower and forward into the shoulder ruff (skin-only, no bone changes)
+        // so the throat and chin flow into the sternum in one continuous curve.
+        start: at(0, 0.0, v(0.0, 0.002, 0.023)),
         sections: vec![
-            // Occiput (back of cranium).
-            sec(at(0, 0.0, v(0.0, 0.0095, 0.021)), 0.038, 0.036, 0.036, g),
-            sec(at(0, 0.0, v(0.0, 0.0125, 0.010)), 0.048, 0.048, 0.046, g),
-            // Widest cranium & full rounded cheeks.
-            sec(at(0, 0.08, v(0.0, 0.0140, 0.0)), 0.052, 0.052, 0.048, g),
-            sec(at(0, 0.24, v(0.0, 0.0135, 0.0)), 0.051, 0.049, 0.048, g),
+            // Occiput (back of cranium blending smoothly into the nape ruff).
+            sec(at(0, 0.0, v(0.0, 0.0040, 0.015)), 0.040, 0.037, 0.040, g),
+            sec(at(0, 0.0, v(0.0, 0.0070, 0.010)), 0.049, 0.048, 0.049, g),
+            // Widest cranium & full rounded cheeks / jowls.
+            sec(at(0, 0.08, v(0.0, 0.0085, 0.0)), 0.052, 0.051, 0.050, g),
+            sec(at(0, 0.24, v(0.0, 0.0080, 0.0)), 0.051, 0.048, 0.049, g),
             // Brow & broad cheekbones (just behind eye sockets).
-            sec(at(0, 0.40, v(0.0, 0.0112, 0.0)), 0.045, 0.041, 0.044, g),
+            sec(at(0, 0.40, v(0.0, 0.0058, 0.0)), 0.045, 0.040, 0.044, g),
             // Forehead stop / orbital plane.
-            sec(at(0, 0.54, v(0.0, 0.0076, 0.0)), 0.036, 0.028, 0.034, g),
+            sec(at(0, 0.54, v(0.0, 0.0022, 0.0)), 0.036, 0.028, 0.034, g),
             // Muzzle bridge & plump whisker pads.
-            sec(at(0, 0.67, v(0.0, 0.0054, 0.0)), 0.028, 0.020, 0.025, g),
-            sec(at(0, 0.78, v(0.0, 0.0046, 0.0)), 0.022, 0.015, 0.019, CREAM),
+            sec(at(0, 0.67, v(0.0, 0.0000, 0.0)), 0.028, 0.020, 0.025, g),
+            sec(
+                at(0, 0.78, v(0.0, -0.0008, 0.0)),
+                0.022,
+                0.015,
+                0.019,
+                CREAM,
+            ),
             // Nose tip / upper lip front.
-            sec(at(0, 0.86, v(0.0, 0.0056, 0.0)), 0.014, 0.010, 0.012, CREAM),
+            sec(at(0, 0.86, v(0.0, 0.0002, 0.0)), 0.014, 0.010, 0.012, CREAM),
         ],
-        end: at(0, 0.90, v(0.0, 0.0064, 0.0)),
+        end: at(0, 0.90, v(0.0, 0.0010, 0.0)),
         ring: HEAD_RING,
         reference: Vec3::Y,
         belly: Some(CREAM),
@@ -1175,46 +1193,46 @@ fn ear() -> Tube {
     Tube {
         name: "ear_l",
         chain: vec!["ear_l"],
-        start: at(0, 0.0, v(0.0, -0.010, 0.002)),
+        start: at(0, 0.0, v(0.0, -0.015, 0.002)),
         sections: vec![
             // Wide ear base anchored smoothly into the fuller crown.
             sec(
-                at(0, 0.0, v(0.0, 0.002, 0.000)),
+                at(0, 0.0, v(0.0, -0.003, 0.000)),
                 0.025,
                 0.013,
                 0.011,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(0.0, 0.017, 0.001)),
+                at(0, 0.0, v(0.0, 0.012, 0.001)),
                 0.022,
                 0.011,
                 0.009,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(0.0, 0.033, 0.002)),
+                at(0, 0.0, v(0.0, 0.028, 0.002)),
                 0.017,
                 0.009,
                 0.007,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(0.0, 0.048, 0.003)),
+                at(0, 0.0, v(0.0, 0.043, 0.003)),
                 0.010,
                 0.006,
                 0.0045,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(0.0, 0.059, 0.003)),
+                at(0, 0.0, v(0.0, 0.054, 0.003)),
                 0.0045,
                 0.0032,
                 0.0028,
                 EAR_TIP,
             ),
         ],
-        end: at(0, 0.0, v(0.0, 0.064, 0.003)),
+        end: at(0, 0.0, v(0.0, 0.059, 0.003)),
         ring: EAR_RING,
         // The ear bone's own +Z in root space; set from the rest pose in `parts`.
         reference: Vec3::Z,
@@ -1231,7 +1249,7 @@ fn ear() -> Tube {
 
 /// Forward-facing predator eye dome with dark eyelid rim and gold-green iris.
 fn eye_left() -> Tube {
-    let off = v(-0.0218, 0.0245, -0.0555);
+    let off = v(-0.0218, 0.0190, -0.0555);
     let n = v(-0.24, 0.14, -0.960).normalize();
     Tube {
         name: "eye_l",
@@ -1273,7 +1291,7 @@ fn eye_left() -> Tube {
 
 /// Vertical slit pupil sitting proud of the left iris dome.
 fn pupil_left() -> Tube {
-    let off = v(-0.0218, 0.0245, -0.0555);
+    let off = v(-0.0218, 0.0190, -0.0555);
     let n = v(-0.24, 0.14, -0.960).normalize();
     let centre = off + n * 0.0051;
     Tube {
@@ -1312,7 +1330,7 @@ fn pupil_left() -> Tube {
 
 /// Bright specular catchlight on the upper-outer edge of the left iris/pupil.
 fn highlight_left() -> Tube {
-    let off = v(-0.0218, 0.0245, -0.0555);
+    let off = v(-0.0218, 0.0190, -0.0555);
     let n = v(-0.24, 0.14, -0.960).normalize();
     let side = n.cross(Vec3::Y).normalize();
     let up = side.cross(n);
@@ -1339,7 +1357,7 @@ fn highlight_left() -> Tube {
 
 /// Triangular/heart-shaped feline nose leather at the front of the muzzle.
 fn nose_leather() -> Tube {
-    let off = v(0.0, 0.0112, -0.0795);
+    let off = v(0.0, 0.0058, -0.0795);
     let n = v(0.0, 0.35, -0.937).normalize();
     Tube {
         name: "nose",
@@ -1368,31 +1386,31 @@ fn mouth_left() -> Tube {
     Tube {
         name: "mouth_l",
         chain: vec!["head"],
-        start: at(0, 0.0, v(0.0, 0.0074, -0.0820)),
+        start: at(0, 0.0, v(0.0, 0.0020, -0.0820)),
         sections: vec![
             sec(
-                at(0, 0.0, v(0.0, 0.0028, -0.0822)),
+                at(0, 0.0, v(0.0, -0.0026, -0.0822)),
                 0.0012,
                 0.0012,
                 0.0012,
                 MOUTH,
             ),
             sec(
-                at(0, 0.0, v(-0.0064, -0.0004, -0.0808)),
+                at(0, 0.0, v(-0.0064, -0.0058, -0.0808)),
                 0.0011,
                 0.0011,
                 0.0011,
                 MOUTH,
             ),
             sec(
-                at(0, 0.0, v(-0.0130, 0.0012, -0.0772)),
+                at(0, 0.0, v(-0.0130, -0.0042, -0.0772)),
                 0.0009,
                 0.0009,
                 0.0009,
                 MOUTH,
             ),
         ],
-        end: at(0, 0.0, v(-0.0172, 0.0036, -0.0725)),
+        end: at(0, 0.0, v(-0.0172, -0.0018, -0.0725)),
         ring: 4,
         reference: Vec3::Y,
         belly: None,
@@ -1409,9 +1427,9 @@ fn mouth_left() -> Tube {
 /// One slender, gently-drooping left whisker (index 0 = upper, 1 = middle, 2 = lower).
 fn whisker_left(idx: usize) -> Tube {
     let (name, y0, z0, dy_tip, dz_tip, len) = match idx {
-        0 => ("whisker_l_0", 0.0092, -0.0685, 0.0040, 0.004, 0.056),
-        1 => ("whisker_l_1", 0.0062, -0.0702, -0.0038, 0.006, 0.062),
-        _ => ("whisker_l_2", 0.0032, -0.0690, -0.0105, 0.008, 0.054),
+        0 => ("whisker_l_0", 0.0038, -0.0685, 0.0040, 0.004, 0.056),
+        1 => ("whisker_l_1", 0.0008, -0.0702, -0.0038, 0.006, 0.062),
+        _ => ("whisker_l_2", -0.0022, -0.0690, -0.0105, 0.008, 0.054),
     };
     let p0 = v(-0.0195, y0, z0);
     let p1 = v(-0.0195 - len * 0.35, y0 + dy_tip * 0.25, z0 + dz_tip * 0.25);
@@ -1445,31 +1463,31 @@ fn cheek_tuft_left() -> Tube {
     Tube {
         name: "cheek_tuft_l",
         chain: vec!["head"],
-        start: at(0, 0.0, v(-0.032, 0.005, -0.026)),
+        start: at(0, 0.0, v(-0.032, 0.000, -0.026)),
         sections: vec![
             sec(
-                at(0, 0.0, v(-0.041, 0.003, -0.020)),
+                at(0, 0.0, v(-0.041, -0.002, -0.020)),
                 0.008,
                 0.013,
                 0.011,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(-0.048, 0.001, -0.013)),
+                at(0, 0.0, v(-0.048, -0.004, -0.013)),
                 0.006,
                 0.0095,
                 0.0075,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(-0.052, -0.001, -0.007)),
+                at(0, 0.0, v(-0.052, -0.006, -0.007)),
                 0.003,
                 0.005,
                 0.0038,
                 GINGER_LIGHT,
             ),
         ],
-        end: at(0, 0.0, v(-0.055, -0.002, -0.003)),
+        end: at(0, 0.0, v(-0.055, -0.007, -0.003)),
         ring: 6,
         reference: Vec3::Y,
         belly: None,
@@ -2293,5 +2311,67 @@ mod tests {
                 "{label} width {width:.4} m outside {width_band:?}"
             );
         }
+
+        // Also report the 5 side-view ratios defined in the reference photo study (CREDITS.md):
+        let rest = rest_root_space();
+        let tube_pts = |name: &str| -> Vec<Vec3> {
+            let meta = mesh.tubes.iter().find(|t| t.name == name).unwrap();
+            let start = meta.first_tri * 3;
+            let end = (meta.first_tri + meta.tri_count) * 3;
+            mesh.positions[start..end]
+                .iter()
+                .map(|p| Vec3::from_array(*p))
+                .collect()
+        };
+        let torso_pts = tube_pts("torso");
+        let head_pts = tube_pts("head");
+        let nose_pts = tube_pts("nose");
+        let withers_z = rest["scapula_l"].translation.z;
+        let withers_y = torso_pts
+            .iter()
+            .filter(|p| (p.z - withers_z).abs() < 0.03)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max);
+        let brisket_y = torso_pts
+            .iter()
+            .filter(|p| p.z < rest["lumbar_1"].translation.z && p.z > withers_z - 0.04)
+            .map(|p| p.y)
+            .fold(f32::MAX, f32::min);
+        let sternum = torso_pts
+            .iter()
+            .filter(|p| p.y < withers_y - 0.04)
+            .min_by(|a, b| a.z.total_cmp(&b.z))
+            .copied()
+            .unwrap();
+        let rump_z = torso_pts.iter().map(|p| p.z).fold(f32::MIN, f32::max);
+        let body_len = rump_z - sternum.z;
+        let head_top = head_pts.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let head_chin = head_pts.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let occiput = head_pts
+            .iter()
+            .max_by(|a, b| a.z.total_cmp(&b.z))
+            .copied()
+            .unwrap();
+        let nose_tip = nose_pts
+            .iter()
+            .min_by(|a, b| a.z.total_cmp(&b.z))
+            .copied()
+            .unwrap();
+        let neck_len = occiput.distance(Vec3::new(0.0, withers_y, withers_z));
+        let head_chest_deg = (nose_tip.y - sternum.y)
+            .atan2(sternum.z - nose_tip.z)
+            .to_degrees();
+        let elbow_y = rest["radius_l"].translation.y;
+        let chest_depth = withers_y - brisket_y;
+        eprintln!(
+            "STUDY RATIOS: H={:.3}m body_len={:.3}m | head_h/H={:.2} | neck/body={:.2} | head-chest={:.1}deg | leg/chest_depth={:.2} | H/body={:.2}",
+            withers_y,
+            body_len,
+            (head_top - head_chin) / withers_y,
+            neck_len / body_len,
+            head_chest_deg,
+            elbow_y / chest_depth,
+            withers_y / body_len,
+        );
     }
 }
