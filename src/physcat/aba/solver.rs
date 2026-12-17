@@ -79,8 +79,14 @@ impl Pad {
 pub struct Settings {
     /// Substeps per step.
     pub substeps: u32,
-    /// Projected Gauss–Seidel sweeps per substep.
+    /// Projected Gauss–Seidel sweeps per substep, at most.
     pub iterations: usize,
+    /// A block solve of the limit rows after every this many sweeps (0: plain PGS), and the active-set
+    /// passes within it.
+    pub limit_block_every: usize,
+    pub active_set_passes: usize,
+    /// Whether limit rows start from last substep's impulses, as contacts do.
+    pub warm_limits: bool,
     /// The sweeps stop early once every rigid row's error (`residual`'s measure) is below this, m/s or
     /// rad/s [E: 0.1 mm/s, at most 0.1 mm of drift a second].
     pub converged: f64,
@@ -111,6 +117,9 @@ impl Default for Settings {
         Self {
             substeps: 2,
             iterations: 30,
+            limit_block_every: 3,
+            active_set_passes: 4,
+            warm_limits: true,
             converged: 1e-4,
             gravity: 9.81,
             limits: true,
@@ -177,13 +186,53 @@ enum Kind {
     Normal { contact: usize },
     PadNormal { contact: usize, delta: f64 },
     Tangent { contact: usize, part: usize },
-    Limit,
+    Limit { joint: usize, upper: bool },
+}
+
+/// Solves `w[rows, rows]·x = rhs` (`w` row-major, `m` wide, symmetric positive semi-definite) by Cholesky.
+/// A row whose pivot falls under 1e-6 of its diagonal depends on the rows before it (two contacts holding
+/// the same motion) and is left out: its `x` is 0.
+fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec<f64> {
+    let n = rows.len();
+    let mut l = vec![0.0; n * n];
+    let mut kept = vec![true; n];
+    for j in 0..n {
+        let diag = w[rows[j] * m + rows[j]];
+        let d = diag - (0..j).map(|k| l[j * n + k] * l[j * n + k]).sum::<f64>();
+        if d <= 1e-6 * diag {
+            kept[j] = false;
+            continue;
+        }
+        let ljj = d.sqrt();
+        l[j * n + j] = ljj;
+        for i in j + 1..n {
+            let a = w[rows[i] * m + rows[j]];
+            let dot: f64 = (0..j).map(|k| l[i * n + k] * l[j * n + k]).sum();
+            l[i * n + j] = (a - dot) / ljj;
+        }
+    }
+    for j in 0..n {
+        rhs[j] = if kept[j] {
+            (rhs[j] - (0..j).map(|k| l[j * n + k] * rhs[k]).sum::<f64>()) / l[j * n + j]
+        } else {
+            0.0
+        };
+    }
+    for j in (0..n).rev() {
+        rhs[j] = if kept[j] {
+            (rhs[j] - (j + 1..n).map(|i| l[i * n + j] * rhs[i]).sum::<f64>()) / l[j * n + j]
+        } else {
+            0.0
+        };
+    }
+    rhs
 }
 
 /// The ground's push on each paw over the last substep, world, N.
 pub type PawForces = [DVec3; 4];
 
 /// The solver and the cat's state: the root's pose and spatial velocity, and each hinge's angle and rate.
+#[derive(Clone)]
 pub struct Aba {
     pub tree: Tree,
     pub settings: Settings,
@@ -207,7 +256,12 @@ pub struct Aba {
     /// or rad/s (the measure of `iterations`).
     pub rows: usize,
     pub residual: f64,
+    /// Over the last substep: the sweeps run and the limit block solves kept.
+    pub sweeps: usize,
+    pub solves: usize,
     warm: Vec<(ContactKey, [f64; 3])>,
+    /// Last substep's limit impulses, by (hinge, the upper stop).
+    warm_limits: Vec<((usize, bool), f64)>,
     // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
@@ -273,7 +327,10 @@ impl Aba {
             capped: vec![false; n],
             rows: 0,
             residual: 0.0,
+            sweeps: 0,
+            solves: 0,
             warm: Vec::new(),
+            warm_limits: Vec::new(),
             at: vec![DVec3::ZERO; n],
             rot: vec![DQuat::IDENTITY; n],
             s: vec![Motion::ZERO; n],
@@ -708,6 +765,9 @@ impl Aba {
         for (k, c) in contacts.iter().enumerate() {
             let t = c.touch;
             let pad = cfg.pad.filter(|_| c.paw.is_some());
+            if -t.gap > 0.002 && std::env::var_os("ABA_DEBUG").is_some() {
+                eprintln!("deep {:.2} mm on {} key {:?}", -t.gap * 1e3, self.tree.links[c.body].name, c.key);
+            }
             if pad.is_some() {
                 self.max_pad = self.max_pad.max(-t.gap);
             } else {
@@ -770,7 +830,10 @@ impl Aba {
                         } else {
                             -cfg.erp * gap / h
                         });
-                        kinds.push(Kind::Limit);
+                        kinds.push(Kind::Limit {
+                            joint: i,
+                            upper: sign < 0.0,
+                        });
                     }
                 }
             }
@@ -782,6 +845,8 @@ impl Aba {
         // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
         let flight = contacts.is_empty() && !pushed;
         if m == 0 {
+            self.warm.clear();
+            self.warm_limits.clear();
             self.integrate(h);
             if cfg.keep_momentum && flight {
                 self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
@@ -805,7 +870,15 @@ impl Aba {
             let (k, part) = match kind {
                 Kind::Normal { contact } | Kind::PadNormal { contact, .. } => (*contact, 0),
                 Kind::Tangent { contact, part } => (*contact, *part),
-                Kind::Limit => continue,
+                Kind::Limit { joint, upper } => {
+                    if !cfg.warm_limits {
+                        continue;
+                    }
+                    if let Some((_, l)) = self.warm_limits.iter().find(|(key, _)| *key == (*joint, *upper)) {
+                        lambda[r] = *l;
+                    }
+                    continue;
+                }
             };
             if let Some((_, l)) = self.warm.iter().find(|(key, _)| *key == contacts[k].key) {
                 lambda[r] = l[part];
@@ -870,7 +943,7 @@ impl Aba {
             for r in 0..m {
                 let v = vel[r];
                 let err = match kinds[r] {
-                    Kind::Normal { .. } | Kind::Limit => {
+                    Kind::Normal { .. } | Kind::Limit { .. } => {
                         if lambda[r] > 0.0 {
                             (v - target[r]).abs()
                         } else {
@@ -890,7 +963,9 @@ impl Aba {
             }
             worst
         };
-        for _ in 0..cfg.iterations {
+        // One projected Gauss–Seidel sweep over every row.
+        // One projected Gauss–Seidel sweep: each contact's normal then its tangents, and each limit.
+        let sweep = |lambda: &mut [f64], vel: &mut [f64]| {
             let mut r = 0;
             while r < m {
                 match kinds[r] {
@@ -902,30 +977,119 @@ impl Aba {
                             }
                             _ => (lambda[r] + (target[r] - vel[r]) / wrr).max(0.0),
                         };
-                        set(r, l, &mut lambda, &mut vel);
+                        set(r, l, lambda, vel);
                         let cone = friction_of(r) * lambda[r];
                         for t in [r + 1, r + 2] {
                             let l = lambda[t] - vel[t] / w[t * m + t];
-                            set(t, l, &mut lambda, &mut vel);
+                            set(t, l, lambda, vel);
                         }
                         let (a, b) = (lambda[r + 1], lambda[r + 2]);
                         let mag = (a * a + b * b).sqrt();
                         if mag > cone {
                             let scale = if mag > 0.0 { cone / mag } else { 0.0 };
-                            set(r + 1, a * scale, &mut lambda, &mut vel);
-                            set(r + 2, b * scale, &mut lambda, &mut vel);
+                            set(r + 1, a * scale, lambda, vel);
+                            set(r + 2, b * scale, lambda, vel);
                         }
                         r += 3;
                     }
                     _ => {
                         let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
-                        set(r, l, &mut lambda, &mut vel);
+                        set(r, l, lambda, vel);
                         r += 1;
                     }
                 }
             }
+        };
+        // The limits' block solve. PGS converges slowly on limits along a chain (the spine's, neck's and tail's
+        // three-hinge joints, each carrying the light links beyond it): an impulse at one stop moves every
+        // stop down the chain. So every few sweeps the limit rows are solved together, the contacts held at
+        // their impulses: subspace minimisation (Silcowitz, Niebe & Erleben 2010, *Projected Gauss–Seidel
+        // subspace minimization for interactive rigid body dynamics*, GRAPP) with a primal–dual active-set
+        // update (Hintermüller, Ito & Kunisch 2002, *SIAM J. Optim.* 13:865). The active stops (pushing, or
+        // short of their target with no push) solve W_AA·λ_A = target_A − v_A by a dense Cholesky of their
+        // block of the Delassus matrix, the others carry nothing; stops that then pull leave the set and
+        // stops left short join it, a few passes over. The result is clamped (stops only push) and kept only
+        // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
+        // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
+        let limits: Vec<usize> = (0..m)
+            .filter(|&r| matches!(kinds[r], Kind::Limit { .. }))
+            .collect();
+        let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
+            for &r in &limits {
+                let d = to[r] - from[r];
+                if d != 0.0 {
+                    for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
+                        *v += c * d;
+                    }
+                }
+            }
+        };
+        let short = |r: usize, lambda: &[f64], vel: &[f64]| {
+            lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged
+        };
+        let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
+            if limits.is_empty() {
+                return false;
+            }
+            let before = error(lambda, vel);
+            let mut active: Vec<bool> = limits.iter().map(|&r| short(r, lambda, vel)).collect();
+            let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
+            for _ in 0..cfg.active_set_passes {
+                let mut next = cur.clone();
+                for (k, &r) in limits.iter().enumerate() {
+                    if !active[k] {
+                        next[r] = 0.0;
+                    }
+                }
+                let mut nvel = cvel.clone();
+                moved(&cur, &next, &mut nvel);
+                let set: Vec<usize> = (0..limits.len())
+                    .filter(|&k| active[k])
+                    .map(|k| limits[k])
+                    .collect();
+                let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
+                let step = cholesky_solve(&w, m, &set, rhs);
+                let base = next.clone();
+                for (k, &r) in set.iter().enumerate() {
+                    next[r] += step[k];
+                }
+                moved(&base, &next, &mut nvel);
+                let now: Vec<bool> = limits.iter().map(|&r| short(r, &next, &nvel)).collect();
+                let settled = now == active;
+                (cur, cvel, active) = (next, nvel, now);
+                if settled {
+                    break;
+                }
+            }
+            let mut next = cur.clone();
+            for &r in &limits {
+                next[r] = next[r].max(0.0);
+            }
+            let mut nvel = cvel;
+            moved(&cur, &next, &mut nvel);
+            if error(&next, &nvel) < before {
+                (*lambda, *vel) = (next, nvel);
+                true
+            } else {
+                false
+            }
+        };
+        self.sweeps = 0;
+        self.solves = 0;
+        while self.sweeps < cfg.iterations {
+            sweep(&mut lambda, &mut vel);
+            self.sweeps += 1;
             if error(&lambda, &vel) < cfg.converged {
                 break;
+            }
+            if cfg.limit_block_every > 0
+                && self.sweeps % cfg.limit_block_every == 0
+                && block(&mut lambda, &mut vel)
+            {
+                self.solves += 1;
+                if error(&lambda, &vel) < cfg.converged {
+                    break;
+                }
             }
         }
         let exact: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
@@ -945,6 +1109,12 @@ impl Aba {
             self.qd[i] += r.joints[i];
         }
         self.warm.clear();
+        self.warm_limits.clear();
+        for (kind, l) in kinds.iter().zip(&lambda) {
+            if let Kind::Limit { joint, upper } = *kind {
+                self.warm_limits.push(((joint, upper), *l));
+            }
+        }
         for (k, c) in contacts.iter().enumerate() {
             let l = [lambda[3 * k], lambda[3 * k + 1], lambda[3 * k + 2]];
             self.warm.push((c.key, l));
@@ -953,6 +1123,15 @@ impl Aba {
                 let t1 = nrm.any_orthonormal_vector();
                 let t2 = nrm.cross(t1);
                 self.paw_forces[leg] += (nrm * l[0] + t1 * l[1] + t2 * l[2]) / h;
+            }
+        }
+        if std::env::var_os("ABA_DEBUG").is_some() {
+            self.velocities();
+            for i in 0..n {
+                let v = self.vel[i].at(self.com(i)).length();
+                if v > 0.8 && self.tree.links[i].mass > 0.0 {
+                    eprintln!("fast {} {:.2} m/s contacts {}", self.tree.links[i].name, v, contacts.iter().filter(|c| c.body == i).count());
+                }
             }
         }
         self.integrate(h);
