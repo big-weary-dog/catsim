@@ -8,7 +8,8 @@
 //!    height over the ground under it and its fall speed (what a cat sees). Extensor EMG starts 50–100 ms
 //!    before contact (`landing.pre_activation_ms`; Prochazka 1977 and McKinley 1983 not read: [E]).
 //! 3. **Absorb.** From its touchdown a leg pushes on the ground with its girdle's share of the force that
-//!    stops the girdle at a constant deceleration just above the ground: the front girdle's sternum
+//!    stops the girdle at a constant deceleration just above the ground under its paws (what its legs push
+//!    on; past a ledge's edge the ground under the girdle itself is a step lower): the front girdle's sternum
 //!    `Tuning::sternum_low_m` over it, the pelvis `Tuning::pelvis_low_m` over it. Each step that
 //!    deceleration is the one that stops the girdle's present fall in the height left, a = v²/(2·Δy), so
 //!    the force stays flat over the whole stroke, the least peak for the stroke. The leg's hinges carry it
@@ -21,7 +22,9 @@
 //!    stance hold's stiffness, both along a `Tuning::recover_s` ramp.
 //!
 //! The spine, neck, head and tail are held at their standing angles throughout. No axial muscle group has a
-//! strength in `muscle` but the lumbar one, so every axial hinge is capped by it [E].
+//! strength in `muscle` but the lumbar one, so every axial hinge is capped by it [E]. That includes the
+//! thoracic hinge the scapulae hang from, which carries the whole front's load: from 0.7 m it folds to its
+//! stop and the head touches down, until the slung scapula (#93) carries the trunk between the forelimbs.
 //!
 //! Nothing outside tests steps it yet: the engine is not yet the game's plant. `scenes` holds the drops,
 //! their gates and the report.
@@ -59,8 +62,9 @@ pub struct Pose {
 /// touchdown and peak joint angles as graphs only (`landing.not_read`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tuning {
-    /// Pre-landing extension (straight legs: the longest stroke), and where the absorbing legs' weak spring
-    /// pulls.
+    /// Pre-landing extension, and where the absorbing legs' weak spring pulls. The reach sets the stroke: the
+    /// fore legs reach to the elbow's extension stop, the sternum furthest over the fore paws the joints allow,
+    /// and the hind legs as far as they keep the fore paws landing first.
     pub reach: Pose,
     pub crouch: Pose,
     /// The stance hold, per N·m of the hinge group's mean strength (N·m/rad), and its damping time
@@ -74,7 +78,7 @@ pub struct Tuning {
     /// Absorbing, the posture spring per N·m of strength (N·m/rad) and its damping time, s.
     pub absorb: f64,
     pub absorb_damping_s: f64,
-    /// Where each girdle's fall is planned to stop, over the ground under it, m.
+    /// Where each girdle's fall is planned to stop, over the ground under its paws, m.
     pub sternum_low_m: f64,
     pub pelvis_low_m: f64,
     /// Recovery: its ramp, s, and the girdles' vertical spring, Hz (critically damped).
@@ -86,16 +90,16 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             reach: Pose {
-                scapula: 0.1,
-                shoulder: 0.0,
-                elbow: 0.0,
-                hip: 0.0,
-                knee: 0.0,
-                ankle: 0.0,
+                scapula: -0.3,
+                shoulder: 0.79,
+                elbow: -0.62,
+                hip: -0.1,
+                knee: 0.45,
+                ankle: -0.45,
             },
             crouch: Pose {
                 scapula: -0.1,
-                shoulder: -0.3,
+                shoulder: 0.0,
                 elbow: 1.2,
                 hip: 0.6,
                 knee: -0.9,
@@ -105,9 +109,9 @@ impl Default for Tuning {
             hold_damping_s: 0.1,
             reach_share: 0.5,
             preactive_share: 1.5,
-            absorb: 1.0,
+            absorb: 2.0,
             absorb_damping_s: 0.03,
-            sternum_low_m: 0.03,
+            sternum_low_m: 0.06,
             pelvis_low_m: 0.12,
             recover_s: 0.3,
             recover_hz: 3.0,
@@ -387,6 +391,7 @@ impl Landing {
             legs,
             stand: standing.q.clone(),
             groups,
+
             girdles,
             weight: mass * aba.settings.gravity,
             phase: [Phase::Reach; 4],
@@ -441,10 +446,15 @@ impl Landing {
                 }
             }
         }
-        // Each girdle's height over the ground under it and its vertical speed.
+        // Each girdle's height over the ground under its paws, which is what its legs push on (the ground under
+        // the girdle itself may be a step lower, past a ledge's edge), and its vertical speed.
         let girdle: [(f64, f64); 2] = std::array::from_fn(|k| {
             let (p, v) = self.girdles[k].mark.at(aba, &states);
-            (p.y - ground_under(&aba.obstacles, p), v.y)
+            let under: Vec<f64> = (0..4)
+                .filter(|&l| self.legs[l].fore == (k == 0))
+                .map(|l| ground_under(&aba.obstacles, paws[l].0))
+                .collect();
+            (p.y - under.iter().sum::<f64>() / under.len() as f64, v.y)
         });
         let (_, _, com_v) = centre_of_mass(aba, &states);
         if self.recover_from.is_none()
