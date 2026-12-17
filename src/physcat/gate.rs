@@ -859,6 +859,119 @@ fn g_start_steps_off() {
     assert!(started.failed.is_empty(), "G-start: {:#?}", started.failed);
 }
 
+/// The strides after the start's release on `$PHYSCAT_SCENE` (default p-start) and `$PHYSCAT_GAINS`, measured,
+/// not gated: per touchdown, where the paw landed against the extrapolated centre of mass and its placement
+/// target (along the heading, across it), when against the swing planned at its lift-off, how fast the
+/// load came onto it, and the pitch moment the effort QP left unmet until the next touchdown.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn start_strides() {
+    let gains = std::env::var("PHYSCAT_GAINS").map_or_else(
+        |_| gains(),
+        |path| ron::from_str(&std::fs::read_to_string(&path).expect("gains file")).expect("gains"),
+    );
+    let name = std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-start".into());
+    let scene = scene(&name);
+    let run = {
+        let _slot = Slot::take();
+        run(&scene, gains, true)
+    };
+    let trace = &run.trace;
+    let heading = Vec3::new(-scene.yaw.sin(), 0.0, -scene.yaw.cos());
+    let right = heading.cross(Vec3::Y);
+    let released = trace.iter().position(|t| t.released.is_some());
+    eprintln!("{name}: fell {:?}, release at {:?} s", run.fell_at, released.map(|i| trace[i].t));
+    let Some(from) = released else { return };
+    let mut planned_td: [Option<(f32, Vec3)>; 4] = [None; 4];
+    let touchdowns: Vec<usize> = (from..trace.len())
+        .filter(|i| {
+            trace[*i]
+                .events
+                .iter()
+                .any(|e| matches!(e.event, super::gait::Event::Touchdown { .. }))
+        })
+        .collect();
+    for i in from..trace.len() {
+        let t = &trace[i];
+        for e in &t.events {
+            match e.event {
+                super::gait::Event::Planned { leg, swing_s, .. } => {
+                    planned_td[leg] = Some((t.t + swing_s as f32, Vec3::ZERO));
+                }
+                super::gait::Event::Liftoff { leg, wait_s } => {
+                    eprintln!(
+                        "{:6.3} lift {} wait {:.3} s, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        wait_s,
+                        t.filtered[leg],
+                        pitch_deg(t, heading),
+                        speed(t, heading),
+                        t.drive,
+                    );
+                }
+                super::gait::Event::Touchdown { leg, phase, target } => {
+                    let paw = t.paws[leg];
+                    let x = Vec2::new(t.xcom.x, t.xcom.y);
+                    let rel = paw.xz() - x;
+                    let aim = trace[i.saturating_sub(1)].planned[leg];
+                    let miss = paw - aim;
+                    let next = touchdowns.iter().find(|j| **j > i).copied().unwrap_or(trace.len());
+                    let window = &trace[i..next.min(trace.len())];
+                    let pitch_miss = window.iter().map(|w| w.qp.miss[1].dot(right)).collect::<Vec<_>>();
+                    let mean = pitch_miss.iter().sum::<f32>() / pitch_miss.len().max(1) as f32;
+                    let worst = pitch_miss.iter().fold(0.0f32, |a, b| if b.abs() > a.abs() { *b } else { a });
+                    let n_at = |dt: f32| {
+                        trace.iter().skip(i).find(|w| w.t >= t.t + dt).map_or(f64::NAN, |w| w.filtered[leg])
+                    };
+                    let late = planned_td[leg].map_or(f32::NAN, |(at, _)| t.t - at);
+                    eprintln!(
+                        "{:6.3} touchdown {} phase {:.3} (graph {:.3}), {:+.3} s vs planned; paw − XcoM ahead {:+.3} \
+                         across {:+.3} m; paw − target ahead {:+.3} across {:+.3} up {:+.3} m; n̂ +50 ms {:.3} +100 ms \
+                         {:.3}; QP pitch miss mean {:+.2} worst {:+.2} N·m; pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2}",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        phase,
+                        target,
+                        late,
+                        rel.dot(heading.xz()),
+                        rel.dot(right.xz()),
+                        miss.dot(heading),
+                        miss.dot(right),
+                        miss.y,
+                        n_at(0.05),
+                        n_at(0.1),
+                        mean,
+                        worst,
+                        pitch_deg(t, heading),
+                        speed(t, heading),
+                        t.drive,
+                    );
+                }
+                super::gait::Event::Stumble { leg } | super::gait::Event::Search { leg } => {
+                    eprintln!("{:6.3} {:?} {}", t.t, e.event, crate::telemetry::joints::LEGS[leg].0);
+                }
+                _ => {}
+            }
+        }
+        if run.fell_at.is_some_and(|f| t.t > f + 0.2) {
+            break;
+        }
+    }
+}
+
+/// The trunk's pitch from the rear half's dorsal axis, deg (+ nose up).
+fn pitch_deg(t: &Trace, heading: Vec3) -> f32 {
+    // The dorsal axis tips back, against the heading, as the nose rises.
+    let up = t.up[0] + t.up[1];
+    (-up.dot(heading)).atan2(up.y).to_degrees()
+}
+
+/// The centre of mass's speed along `heading`, m/s, from its velocity in the segments.
+fn speed(t: &Trace, heading: Vec3) -> f32 {
+    super::control::centre_of_mass(&BODY, &t.segments).1.dot(heading)
+}
+
 /// `$PHYSCAT_SCENE` (default p-walk) on the gains in `$PHYSCAT_GAINS` (a RON file; default the shipped
 /// ones), measured, not gated: fall, distance, phases and duty, and the stride labels.
 #[test]

@@ -60,6 +60,9 @@ pub const RELEASE_BW: f64 = 0.02;
 /// (§4.2: "if the COM cannot enter the tripod, α is not raised"; G-start's b ≥ 0 with room for the
 /// lift-off's own sway). The tripod's centroid is about a third of the track inside its edge.
 pub const RELEASE_MARGIN_M: f32 = 0.01;
+/// How long every paw must have been down before the start's shift begins, s [E]: a cat still landing
+/// from its drop has no stand to shift from.
+pub const SETTLE_S: f32 = 0.5;
 /// The girdles' standing load shares, fore and hind: the plan's w_f, w_h (design §6.1). The body's statics
 /// (`Body::standing_loads`, the centre of mass between the girdles from the measured segment masses) give
 /// 0.551/0.449, and a quiet stand carries them (`gate::standing_shares_are_measured`). The walking peak
@@ -383,7 +386,9 @@ pub struct Controller {
     /// Each swing's start: the paw centre where it lifted.
     lift: [Vec3; 4],
     /// Each swing leg's last placement target (its planned contact), the paw's contact point else.
-    planned: [Vec3; 4],
+    pub planned: [Vec3; 4],
+    /// The extrapolated centre of mass this step (Hof 2005), against the paws' mean velocity, world x–z.
+    pub xcom: Vec2,
     /// n̂: each paw's load through `gait::filter_load`, BW, and the last `LEAD_WINDOW_S` of them.
     pub filtered: [f64; 4],
     recent: VecDeque<[f64; 4]>,
@@ -401,6 +406,8 @@ pub struct Controller {
     /// disagreed with it.
     pub contact: [bool; 4],
     disagree: [u8; 4],
+    /// How long every paw has been in contact, s.
+    settled: f32,
     /// Standing centre-of-mass height over the paws, m.
     pub standing_height: f32,
     /// `Body::standing_angles` and `Body::standing_paws`, kept.
@@ -594,9 +601,11 @@ impl Controller {
             held: Vec::new(),
             contact: [false; 4],
             disagree: [0; 4],
+            settled: 0.0,
             epaxial: 0.0,
             start: None,
             released: None,
+            xcom: Vec2::ZERO,
             t: 0.0,
         }
     }
@@ -649,7 +658,8 @@ impl Controller {
         self.recent.iter().map(|r| r[leg]).sum::<f64>() / n
     }
 
-    /// The start (coupling amendment §4.2; design §4): with the scheduler able to start and every paw down,
+    /// The start (coupling amendment §4.2; design §4): with the scheduler able to start and every paw down
+    /// for `SETTLE_S`,
     /// choose the lead and shift (steps 1–2); release it to the scheduler once its n̂ is `RELEASE_BW` under
     /// its standing load (step 3); hold the shift to the lead's first touchdown (step 4). A start no longer
     /// wanted before its release, or a scheduler idle again, drops the shift.
@@ -665,8 +675,9 @@ impl Controller {
             }
             return;
         }
-        // The shift begins with every paw down; once begun, the lead's unloading doesn't end it.
-        if !self.gait.can_start() || (self.start.is_none() && !self.contact.iter().all(|c| *c)) {
+        // The shift begins with every paw down for `SETTLE_S`; once begun, the lead's unloading doesn't end
+        // it.
+        if !self.gait.can_start() || (self.start.is_none() && self.settled < SETTLE_S) {
             self.start = None;
             return;
         }
@@ -704,6 +715,11 @@ impl Controller {
         let s = &sensed.segments;
 
         self.update_contact(sensed.load);
+        self.settled = if self.contact.iter().all(|c| *c) {
+            self.settled + dt
+        } else {
+            0.0
+        };
         // n̂ (design §3.2): the substep-mean load through the 10 ms filter, no spinal delay.
         for leg in 0..4 {
             self.filtered[leg] = gait::filter_load(
@@ -744,6 +760,7 @@ impl Controller {
         let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
         let omega = (G / self.standing_height.max(0.05)).sqrt();
         let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
+        self.xcom = xcom;
         self.postural_start(&sensed_gait, xcom, std::array::from_fn(|l| contact_of(l).xz()));
         for logged in self.gait.events() {
             if let gait::Event::Liftoff { leg, .. } = logged.event {

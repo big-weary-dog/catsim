@@ -384,6 +384,12 @@ pub struct Trace {
     pub filtered: [f64; 4],
     /// The start's last release: its shift, n̂ at it and s (coupling amendment §4.2).
     pub released: Option<(control::Start, f64, f32)>,
+    /// The scheduler's events this step, each leg's placement target (its contact in stance), the
+    /// extrapolated centre of mass (x–z) and F_x* (BW).
+    pub events: Vec<gait::Logged>,
+    pub planned: [Vec3; 4],
+    pub xcom: Vec2,
+    pub drive: f32,
     /// What the controller sensed of the segments, and the commands it gave.
     pub segments: Vec<SegmentState>,
     pub commands: Vec<Option<Command>>,
@@ -769,6 +775,10 @@ impl Harness {
             held: c.held.clone(),
             filtered: c.filtered,
             released: c.released,
+            events: c.gait.events().to_vec(),
+            planned: c.planned,
+            xcom: c.xcom,
+            drive: c.drive,
             commands: self.commands.clone(),
             segments,
         });
