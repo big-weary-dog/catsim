@@ -124,6 +124,24 @@ pub const NOT_SCORED: &[(&str, &str)] = &[
         "anatomy31_thoracic_torsion_deg",
         "a table check, tested in physcat::anatomy31",
     ),
+    ("hill_soleus_vmax", "a table check, tested in physcat::hill"),
+    ("hill_mg_vmax", "a table check, tested in physcat::hill"),
+    (
+        "hill_tendon_strain_at_f0",
+        "a table check, tested in physcat::hill",
+    ),
+    (
+        "hill_ankle_extensor_peak_nm",
+        "a check of the muscle model against its own [E] curves, tested in physcat::hill",
+    ),
+    (
+        "hill_soleus_best_ankle_deg",
+        "a check of the muscle model against its own [E] curves, tested in physcat::hill",
+    ),
+    (
+        "hill_ssc_tendon_return",
+        "a check of the muscle model against its own [E] curves, tested in physcat::hill",
+    ),
 ];
 
 const G: f64 = 9.81;

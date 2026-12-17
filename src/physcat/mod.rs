@@ -22,6 +22,7 @@ pub mod control;
 pub mod gait;
 #[cfg(test)]
 mod gate;
+pub mod hill;
 #[cfg(test)]
 mod motor_hold;
 pub mod muscle;
