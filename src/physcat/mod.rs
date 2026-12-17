@@ -31,6 +31,7 @@ pub mod optimise;
 pub mod plant;
 pub mod qp;
 pub mod rates;
+pub mod righting;
 pub mod spinal;
 
 use std::collections::BTreeMap;

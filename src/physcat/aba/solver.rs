@@ -33,10 +33,13 @@
 use avian3d::prelude::{ContactManifold, SimpleCollider};
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
+use std::sync::Arc;
+
+use super::caps::{CapModel, Caps};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
 use super::world::{Obstacle, Touch, touches};
-use crate::physcat::muscle::{self, Group};
+use crate::physcat::muscle::Group;
 
 /// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
 /// *J. Appl. Mech.* 42:440), δ the pad's compression.
@@ -116,6 +119,9 @@ pub struct Settings {
     pub keep_momentum: bool,
     /// The paws' pad, or rigid paws.
     pub pad: Option<Pad>,
+    /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
+    /// `PHYSCAT_CAPS` (`Caps::current`).
+    pub caps: Caps,
 }
 
 impl Default for Settings {
@@ -137,6 +143,7 @@ impl Default for Settings {
             midpoint_passes: 2,
             keep_momentum: true,
             pad: None,
+            caps: Caps::current(),
         }
     }
 }
@@ -146,7 +153,8 @@ impl Default for Settings {
 pub enum Drive {
     #[default]
     Free,
-    /// τ = k·(θ_eq − θ) − c·θ̇, capped by `group`'s muscles (`muscle::cap`) when one is given.
+    /// τ = k·(θ_eq − θ) − c·θ̇, capped by `group`'s muscles (the solver's cap model, `Aba::caps`) when one
+    /// is given.
     Law {
         k: f64,
         c: f64,
@@ -266,6 +274,8 @@ pub struct Aba {
     pub q: Vec<f64>,
     pub qd: Vec<f64>,
     pub drives: Vec<Drive>,
+    /// What each muscle-driven hinge can pull each way: `Settings::caps`' model for this tree.
+    pub caps: Arc<dyn CapModel>,
     pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
@@ -351,6 +361,7 @@ impl Aba {
     ) -> Self {
         let n = tree.links.len();
         Self {
+            caps: settings.caps.model(&tree),
             tree,
             settings,
             root_at,
@@ -768,7 +779,7 @@ impl Aba {
 
         // Each drive's law acts implicitly, spring and damper at the substep's end. A muscle-driven hinge
         // whose implicit torque at the end rate, k·(θ_eq − θ) − (c + h·k)·θ̇⁺, passes its muscles' cap that
-        // way (`muscle::cap`, at the substep's starting angle and rate) becomes a boxed motor row, and the
+        // way (`Aba::caps`, at the substep's starting angle and rate) becomes a boxed motor row, and the
         // substep is run again from its start, until no other hinge passes its cap: first after the free
         // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
@@ -820,8 +831,8 @@ impl Aba {
             {
                 let th = self.q[i];
                 let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
-                let cap = muscle::cap(g, end.signum() as f32, th as f32, qd_start[i] as f32);
-                if end.abs() > f64::from(cap) {
+                let [down, up] = self.caps.caps(i, g, th, qd_start[i], 1.0);
+                if end.abs() > if end >= 0.0 { up } else { down } {
                     boxed[i] = true;
                     crossed = true;
                 }
@@ -863,13 +874,13 @@ impl Aba {
                     // GDC 2011). Inside the box it is the implicit drive, at the box the cap, so a light
                     // hinge cannot bang between ± the cap as a constant torque would.
                     Some(g) if boxed[i] => {
-                        let cap = |pull: f32| f64::from(muscle::cap(g, pull, th as f32, w as f32));
+                        let [down, up] = self.caps.caps(i, g, th, w, 1.0);
                         motors.push(Motor {
                             joint: i,
                             rate: k * (theta_eq - th) / damping,
                             gamma: 1.0 / (h * damping),
-                            lo: -h * cap(-1.0),
-                            hi: h * cap(1.0),
+                            lo: -h * down,
+                            hi: h * up,
                         });
                     }
                     _ => {
@@ -1699,11 +1710,17 @@ mod tests {
     /// a muscle group capped by it, the others uncapped. Returns the over-cap substeps (each hinge's applied
     /// torque against its muscles' cap that way, at the substep's starting angle and rate), the capped
     /// hinge-substeps and the fastest hinge rate.
-    fn righting_replay(factor: f64, hold: bool, spin: f64) -> (Vec<String>, usize, f64) {
+    fn righting_replay(
+        caps: Caps,
+        factor: f64,
+        hold: bool,
+        spin: f64,
+    ) -> (Vec<String>, usize, f64) {
         use super::super::harness::{HOLD_DAMPING_S, stance};
         use crate::physcat::body::BODY;
         let settings = Settings {
             substeps: 1,
+            caps,
             ..Settings::default()
         };
         let mut aba = stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
@@ -1746,12 +1763,8 @@ mod tests {
             for i in 1..n {
                 let Some(g) = groups[i] else { continue };
                 let tau = aba.drive_torque[i];
-                let cap = f64::from(muscle::cap(
-                    g,
-                    tau.signum() as f32,
-                    q[i] as f32,
-                    qd[i] as f32,
-                ));
+                let [down, up] = aba.caps.caps(i, g, q[i], qd[i], 1.0);
+                let cap = if tau >= 0.0 { up } else { down };
                 capped += usize::from(aba.capped[i]);
                 if tau.abs() > cap * (1.0 + 1e-9) + 1e-12 {
                     let name = &aba.tree.links[i].name;
@@ -1763,7 +1776,7 @@ mod tests {
     }
 
     /// The righting-like replay, hinges pulled to a stop or holding, set turning at ± 8 or ± 20 rad/s, at
-    /// 1, 3 and 10 × the stance hold: no muscle-driven hinge's applied torque passes its cap either way, and
+    /// 1, 3 and 10 × the stance hold, under either cap model: no muscle-driven hinge's applied torque passes its cap either way, and
     /// the cat stays calm. Deciding the cap on the explicit law at the substep's start let the implicit
     /// torque at its end pass the cap (up to 13 ×), or pull against a cap of 0.
     #[test]
@@ -1772,13 +1785,15 @@ mod tests {
         for hold in [false, true] {
             for spin in [8.0, 20.0] {
                 for factor in [1.0, 3.0, 10.0] {
-                    let (o, c, fastest) = righting_replay(factor, hold, spin);
-                    assert!(
-                        fastest < 100.0,
-                        "×{factor} hold {hold} spin {spin}: {fastest} rad/s"
-                    );
-                    over.extend(o);
-                    capped += c;
+                    for caps in [Caps::Muscle, Caps::Hill] {
+                        let (o, c, fastest) = righting_replay(caps, factor, hold, spin);
+                        assert!(
+                            fastest < 100.0,
+                            "{caps:?} ×{factor} hold {hold} spin {spin}: {fastest} rad/s"
+                        );
+                        over.extend(o);
+                        capped += c;
+                    }
                 }
             }
         }
