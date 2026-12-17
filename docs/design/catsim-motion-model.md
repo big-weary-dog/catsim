@@ -179,7 +179,8 @@ axes, it is split across real segments that carry real mass. Nothing is a massle
 
 Further inputs and checks:
 - Total mass 4.0 kg [M, `body.mass_kg`]; tail 2% [E, `tail.mass_fraction`].
-- Fore/hind load split 58/42 [D, `body.fore_hind_load_split`] is a **check** on the result and is not tuned in.
+- Fore/hind load split 58/42 [D, `body.fore_hind_load_split`] is a **check** on the result and is not tuned in. It is
+  walking peak force, not a standing share; standing, the split is the body's centre of mass between its girdles.
 
 **Reduced body for the prototype (18 bodies, 17 actuated hinges).** This follows the critique's simpler path:
 - trunk: rear half and front half (the two trunk rows `MASSES` has today), joined by one lumbar **pitch** hinge. Head,

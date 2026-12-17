@@ -3,17 +3,25 @@
 //! ```text
 //! min_F  ‖S(A F − w*)‖²  +  Σᵢ Σ_j∈legᵢ ((Jᵢᵀ Fᵢ)_j / (τmax_j(dir) · cᵢ))²
 //! s.t.   F_z,i ≥ 0,   |F_x,i|, |F_y,i| ≤ μ·F_z,i / √2         (stance paws only)
+//!        −max(0, cap⁻_j + g_j) ≤ (Jᵢᵀ Fᵢ)_j ≤ max(0, cap⁺_j − g_j)   (each hinge, design rev 3.3 §9.1 item 3)
 //! S = diag(1/(m g) ×3, 1/(m g ℓ) ×3) × 10³
 //! ```
 //!
 //! A F is the wrench the paw forces put on the body about its centre of mass, w* the wrench the postural
 //! loops want. The 10³ makes tracking dominate, so effort only chooses within what tracks; an unreachable
-//! wrench gets the closest feasible forces.
+//! wrench gets the closest feasible forces, and its miss shows in the residual.
+//!
+//! **Torque rows.** The caps are the muscle's at the hinge's measured angle and rate; g_j is the torque that
+//! holds up the limb below it, taken out of what the QP may ask. Every bound is floored at 0, so F = 0 is
+//! always feasible: the solver's start, and no weight trading torque excess against wrench error. A hinge
+//! whose limb needs more than its cap gets bound 0 (gravity-limited; the caller counts it).
 //!
 //! **Solver.** An exact primal active-set method (Nocedal & Wright 2006, §16.5) over the paws' five pyramid
 //! rows each, dense and in f64, warm-started from the last step's forces and active rows. The amendment
 //! named projected Gauss–Seidel; it doesn't converge here (the tracking weight leaves the effort optimum in
-//! the internal-force null space, which no one-paw update can move along), so it was replaced. Each hinge's
+//! the internal-force null space, which no one-paw update can move along), so it was replaced. Each paw has
+//! its four pyramid rows and two torque rows per hinge; a warm start the torque rows refuse is pulled
+//! toward F = 0 until they hold. Each hinge's
 //! effort weight takes the cap of the direction it pulls at the warm start; if a hinge's torque changes sign
 //! in the solution, the problem is solved once more with the weights it gave. A solve that needs more than
 //! `MAX_CHANGES` active-set changes returns its current, feasible iterate and counts a cap hit.
@@ -21,20 +29,32 @@
 use bevy::math::{DMat3, DVec3};
 use bevy::prelude::*;
 
-/// Active-set changes (a row added or dropped) before a solve returns its iterate and counts a cap hit.
-pub const MAX_CHANGES: usize = 30;
+/// Active-set changes (a row added or dropped) before a solve returns its iterate and counts a cap hit
+/// [E]: about 2× the rows of four paws (16 pyramid and 32 torque rows), the ratio 30 had to the 16
+/// pyramid rows alone.
+pub const MAX_CHANGES: usize = 96;
 /// The wrench weight's factor over effort (§3.2).
 const TRACKING: f64 = 1e3;
 /// A step shorter than this, N, is no step: the working set is optimal or a row must go.
 const STEP_N: f64 = 1e-9;
 
 /// One hinge of a stance leg: the torque a paw force F asks of it is `lever · F`, and it pulls at most
-/// `cap_plus` one way and `cap_minus` the other, N·m.
+/// `cap_plus` one way and `cap_minus` the other, N·m (the effort weights). The torque rows hold
+/// `−bound_minus ≤ lever · F ≤ bound_plus` (`bounds`).
 #[derive(Debug, Clone, Copy)]
 pub struct Hinge {
     pub lever: Vec3,
     pub cap_plus: f32,
     pub cap_minus: f32,
+    pub bound_plus: f32,
+    pub bound_minus: f32,
+}
+
+/// The torque rows' bounds (`bound_plus`, `bound_minus`) of a hinge with caps `cap_plus`, `cap_minus` (N·m,
+/// both ≥ 0) whose limb takes `g` (signed in the plus direction): what each direction has left after
+/// holding the limb, floored at 0.
+pub fn bounds(cap_plus: f32, cap_minus: f32, g: f32) -> (f32, f32) {
+    ((cap_plus - g).max(0.0), (cap_minus + g).max(0.0))
 }
 
 /// A stance paw: where it touches, its leg's hinges and its support weight cᵢ.
@@ -70,6 +90,8 @@ pub struct Solution {
     pub forces: [Vec3; 4],
     /// ‖S(A F − w*)‖.
     pub residual: f32,
+    /// A F − w*, unscaled, per row: the force miss (N) and the moment miss (N·m).
+    pub miss: [Vec3; 2],
     /// Active-set changes made.
     pub changes: usize,
     pub capped: bool,
@@ -80,15 +102,15 @@ pub struct Solution {
 pub struct Solver {
     /// Last step's forces in each paw's (right, up, heading) frame, and its active rows.
     warm: [DVec3; 4],
-    active: [[bool; ROWS]; 4],
+    active: [Vec<bool>; 4],
     pub cap_hits: usize,
 }
 
 /// Pyramid rows per paw, each `row · f ≥ 0` on the paw's (right, up, heading) force: the four faces, which
 /// imply up ≥ 0 (so that row is left out: at the apex it would only make the working set dependent).
-const ROWS: usize = 4;
+const PYRAMID: usize = 4;
 
-fn rows(edge: f64) -> [DVec3; ROWS] {
+fn pyramid(edge: f64) -> [DVec3; PYRAMID] {
     [
         DVec3::new(-1.0, edge, 0.0),
         DVec3::new(1.0, edge, 0.0),
@@ -138,11 +160,14 @@ struct Setup {
     map: Vec<[[DVec3; 2]; 3]>,
     /// Per paw: hinge levers in its local frame, caps and support.
     hinges: Vec<Vec<(DVec3, f64, f64)>>,
+    /// Per paw: its rows `row · f ≥ b`, the pyramid's then two per hinge.
+    rows: Vec<Vec<(DVec3, f64)>>,
     support: Vec<f64>,
     /// S·w*.
     target: [DVec3; 2],
+    /// S's force and moment factors.
+    scale: [f64; 2],
     basis: DMat3,
-    edge: f64,
 }
 
 impl Setup {
@@ -154,11 +179,13 @@ impl Setup {
             legs: Vec::new(),
             map: Vec::new(),
             hinges: Vec::new(),
+            rows: Vec::new(),
             support: Vec::new(),
             target: [p.force.as_dvec3() * s_f, p.moment.as_dvec3() * s_m],
+            scale: [s_f, s_m],
             basis,
-            edge: f64::from(p.friction) / std::f64::consts::SQRT_2,
         };
+        let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
         for (leg, paw) in p.paws.iter().enumerate() {
             let Some(paw) = paw else { continue };
             let r = (paw.contact - p.com).as_dvec3();
@@ -179,6 +206,13 @@ impl Setup {
                     })
                     .collect(),
             );
+            let mut rows: Vec<(DVec3, f64)> = pyramid(edge).map(|r| (r, 0.0)).into();
+            for h in &paw.hinges {
+                let lever = basis.transpose() * h.lever.as_dvec3();
+                rows.push((lever, -f64::from(h.bound_minus)));
+                rows.push((-lever, -f64::from(h.bound_plus)));
+            }
+            setup.rows.push(rows);
             setup.support.push(f64::from(paw.support));
         }
         setup
@@ -221,7 +255,8 @@ impl Setup {
             .collect()
     }
 
-    fn residual(&self, x: &[DVec3]) -> f64 {
+    /// S(A F − w*).
+    fn miss(&self, x: &[DVec3]) -> [DVec3; 2] {
         let mut w = [-self.target[0], -self.target[1]];
         for (map, f) in self.map.iter().zip(x) {
             for (c, col) in map.iter().enumerate() {
@@ -229,7 +264,7 @@ impl Setup {
                 w[1] += col[1] * f[c];
             }
         }
-        (w[0].length_squared() + w[1].length_squared()).sqrt()
+        w
     }
 }
 
@@ -240,19 +275,24 @@ fn active_set(
     h: &[f64],
     c: &[f64],
     x: &mut [DVec3],
-    active: &mut [[bool; ROWS]],
+    active: &mut [Vec<bool>],
     changes: &mut usize,
 ) -> bool {
-    let rows = rows(setup.edge);
+    let rows = &setup.rows;
     let paws = x.len();
     let n = 3 * paws;
     // After a step of length zero, rows are dropped by Bland's rule (the first with a negative
     // multiplier), so a degenerate vertex can't cycle.
     let mut degenerate = false;
+    let mut optimal = false;
     loop {
-        let held: &[[bool; ROWS]] = active;
+        let held: &[Vec<bool>] = active;
         let working: Vec<(usize, usize)> = (0..paws)
-            .flat_map(|k| (0..ROWS).filter(move |r| held[k][*r]).map(move |r| (k, r)))
+            .flat_map(|k| {
+                (0..held[k].len())
+                    .filter(move |r| held[k][*r])
+                    .map(move |r| (k, r))
+            })
             .collect();
         let m = working.len();
         let size = n + m;
@@ -269,8 +309,8 @@ fn active_set(
         }
         for (w, &(k, r)) in working.iter().enumerate() {
             for a in 0..3 {
-                kkt[(3 * k + a) * size + n + w] = -rows[r][a];
-                kkt[(n + w) * size + 3 * k + a] = rows[r][a];
+                kkt[(3 * k + a) * size + n + w] = -rows[k][r].0[a];
+                kkt[(n + w) * size + 3 * k + a] = rows[k][r].0[a];
             }
         }
         if solve_dense(&mut kkt, &mut rhs, size).is_none() {
@@ -287,7 +327,7 @@ fn active_set(
             .map(|k| DVec3::new(rhs[3 * k], rhs[3 * k + 1], rhs[3 * k + 2]))
             .collect();
         let length = step.iter().map(|s| s.length_squared()).sum::<f64>().sqrt();
-        if length < STEP_N {
+        if length < STEP_N || std::mem::take(&mut optimal) {
             let negative = (0..m).filter(|w| rhs[n + w] < 0.0);
             let drop = if degenerate {
                 negative.min()
@@ -303,13 +343,13 @@ fn active_set(
             let mut alpha = 1.0;
             let mut blocking = None;
             for k in 0..paws {
-                for (r, row) in rows.iter().enumerate() {
+                for (r, &(row, b)) in rows[k].iter().enumerate() {
                     // A row the working set already spans has `along` zero, up to rounding.
                     let along = row.dot(step[k]);
                     if active[k][r] || along >= -1e-9 * row.length() * length {
                         continue;
                     }
-                    let to = (-row.dot(x[k]) / along).max(0.0);
+                    let to = ((b - row.dot(x[k])) / along).max(0.0);
                     if to < alpha {
                         alpha = to;
                         blocking = Some((k, r));
@@ -320,7 +360,12 @@ fn active_set(
                 *f += *s * alpha;
             }
             degenerate = alpha == 0.0;
-            let Some((k, r)) = blocking else { continue };
+            let Some((k, r)) = blocking else {
+                // A full step lands on the working set's optimum: the next pass only reads its
+                // multipliers (Nocedal & Wright, Alg. 16.3), whatever rounding leaves in its step.
+                optimal = true;
+                continue;
+            };
             active[k][r] = true;
         }
         *changes += 1;
@@ -335,33 +380,46 @@ impl Solver {
         let setup = Setup::new(p);
         if setup.legs.is_empty() {
             self.warm = [DVec3::ZERO; 4];
-            self.active = [[false; ROWS]; 4];
+            self.active = Default::default();
             return Solution::default();
         }
-        let rows = rows(setup.edge);
-        // The warm start, put back on the pyramid, keeping the rows that were active and still hold.
+        let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
+        // The warm start, put back on the pyramid, then pulled toward F = 0 (feasible: every bound is ≥ 0)
+        // until its torque rows hold; keeping the rows that were active and still hold.
         let mut x: Vec<DVec3> = setup
             .legs
             .iter()
-            .map(|&leg| {
+            .zip(&setup.rows)
+            .map(|(&leg, rows)| {
                 let f = self.warm[leg];
                 let up = f.y.max(0.0);
-                let bound = setup.edge * up;
-                DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound))
+                let bound = edge * up;
+                let f = DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound));
+                let t = rows[PYRAMID..]
+                    .iter()
+                    .filter(|(row, b)| row.dot(f) < *b)
+                    .map(|(row, b)| b / row.dot(f))
+                    .fold(1.0_f64, f64::min);
+                f * t
             })
             .collect();
-        let mut active: Vec<[bool; ROWS]> = setup
+        let mut active: Vec<Vec<bool>> = setup
             .legs
             .iter()
             .zip(&x)
-            .map(|(&leg, f)| {
-                let mut a = [false; ROWS];
-                for (r, row) in rows.iter().enumerate() {
-                    a[r] = self.active[leg][r] && row.dot(*f).abs() < 1e-9;
-                }
+            .zip(&setup.rows)
+            .map(|((&leg, f), rows)| {
+                let was = &self.active[leg];
+                let mut a: Vec<bool> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(r, (row, b))| {
+                        was.len() == rows.len() && was[r] && (row.dot(*f) - b).abs() < 1e-9
+                    })
+                    .collect();
                 // At the apex every face holds; three span it.
-                if a.iter().all(|b| *b) {
-                    a[3] = false;
+                if a[..PYRAMID].iter().all(|b| *b) {
+                    a[PYRAMID - 1] = false;
                 }
                 a
             })
@@ -383,15 +441,20 @@ impl Solver {
         }
         let mut forces = [Vec3::ZERO; 4];
         self.warm = [DVec3::ZERO; 4];
-        self.active = [[false; ROWS]; 4];
+        self.active = Default::default();
         for (k, &leg) in setup.legs.iter().enumerate() {
             self.warm[leg] = x[k];
-            self.active[leg] = active[k];
+            self.active[leg] = active[k].clone();
             forces[leg] = (setup.basis * x[k]).as_vec3();
         }
+        let miss = setup.miss(&x);
         Solution {
             forces,
-            residual: setup.residual(&x) as f32,
+            residual: (miss[0].length_squared() + miss[1].length_squared()).sqrt() as f32,
+            miss: [
+                (miss[0] / setup.scale[0]).as_vec3(),
+                (miss[1] / setup.scale[1]).as_vec3(),
+            ],
             changes,
             capped: !converged,
         }
@@ -416,11 +479,15 @@ mod tests {
                         lever: -axis.cross(contact - girdle),
                         cap_plus: 0.4,
                         cap_minus: 1.2,
+                        bound_plus: 1e3,
+                        bound_minus: 1e3,
                     },
                     Hinge {
                         lever: -Vec3::X.cross(contact - girdle),
                         cap_plus: 2.0,
                         cap_minus: 2.0,
+                        bound_plus: 1e3,
+                        bound_minus: 1e3,
                     },
                 ],
                 support: 1.0,
@@ -483,5 +550,96 @@ mod tests {
             );
         }
         assert!(s.residual > 1.0);
+    }
+
+    /// Every paw's every torque row, as `(lever · F, −bound_minus, bound_plus)`.
+    fn torques(p: &Problem, s: &Solution) -> Vec<(f32, f32, f32)> {
+        p.paws
+            .iter()
+            .zip(s.forces)
+            .filter_map(|(paw, f)| paw.as_ref().map(|paw| (paw, f)))
+            .flat_map(|(paw, f)| {
+                paw.hinges
+                    .iter()
+                    .map(move |h| (h.lever.dot(f), -h.bound_minus, h.bound_plus))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn torque_rows_hold_and_the_shortfall_is_residual() {
+        // A push along the heading only the pitch hinges (lever along z) can make.
+        let free = stance(Vec3::new(0.0, 40.0, -20.0), Vec3::ZERO);
+        let open = Solver::default().solve(&free);
+        assert!(open.residual < 0.05, "{open:?}");
+        // Each hinge allowed a third of the torque the free solve asked of it, the way it pulled.
+        let mut p = free.clone();
+        for (paw, f) in p.paws.iter_mut().zip(open.forces) {
+            for h in &mut paw.as_mut().unwrap().hinges {
+                let tau = h.lever.dot(f);
+                (h.bound_plus, h.bound_minus) =
+                    bounds(tau.max(0.0) / 3.0, (-tau).max(0.0) / 3.0, 0.0);
+            }
+        }
+        let s = Solver::default().solve(&p);
+        assert!(!s.capped, "{s:?}");
+        for (tau, lo, hi) in torques(&p, &s) {
+            assert!(
+                tau >= lo - 1e-6 && tau <= hi + 1e-6,
+                "{tau} outside {lo}–{hi}"
+            );
+        }
+        assert!(
+            s.residual > open.residual + 1.0,
+            "{} vs {}",
+            s.residual,
+            open.residual
+        );
+        assert!(
+            (s.miss[0].z - 20.0 / 1.5).abs() < 0.1,
+            "the two thirds of the push not made show as the force miss: {:?}",
+            s.miss
+        );
+    }
+
+    #[test]
+    fn a_gravity_limited_hinge_gets_nothing_and_the_solve_is_feasible() {
+        let mut p = stance(Vec3::Y * 40.0, Vec3::ZERO);
+        // The limb below takes more than either cap: both bounds 0, so only F = 0 holds the rows.
+        for paw in p.paws.iter_mut() {
+            let h = &mut paw.as_mut().unwrap().hinges[1];
+            (h.bound_plus, h.bound_minus) = bounds(h.cap_plus, h.cap_minus, 5.0);
+            assert_eq!(h.bound_plus, 0.0);
+        }
+        let mut solver = Solver::default();
+        // A warm start that the rows refuse, from a solve without them.
+        solver.solve(&stance(Vec3::Y * 40.0, Vec3::ZERO));
+        let s = solver.solve(&p);
+        assert!(!s.capped, "{s:?}");
+        for (tau, lo, hi) in torques(&p, &s) {
+            assert!(
+                tau >= lo - 1e-6 && tau <= hi + 1e-6,
+                "{tau} outside {lo}–{hi}"
+            );
+        }
+        for f in s.forces {
+            let bound = f.y / std::f32::consts::SQRT_2 + 1e-4;
+            assert!(
+                f.y >= -1e-6 && f.x.abs() <= bound && f.z.abs() <= bound,
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_the_shortening_limit_that_direction_has_no_bound() {
+        use super::super::muscle::{self, Group};
+        let m = muscle::strength(Group::Knee);
+        let theta = 0.0;
+        let plus = muscle::cap(Group::Knee, 1.0, theta, m.plus.omega_max());
+        let minus = muscle::cap(Group::Knee, -1.0, theta, m.plus.omega_max());
+        let (hi, lo) = bounds(plus, minus, 0.0);
+        assert!(hi < 1e-6, "{hi}");
+        assert!(lo > 0.0, "lengthening keeps its cap: {lo}");
     }
 }
