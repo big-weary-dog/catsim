@@ -767,4 +767,41 @@ fn measure_m6_schemes() {
         "fibre {:.2} us per unit-step",
         t0.elapsed().as_secs_f64() * 1e6 / n as f64
     );
+    let states: Vec<_> = m
+        .muscles
+        .iter()
+        .map(|mu| {
+            let l = mu.length(&stance());
+            (mu, l, MtuState::settled(m, mu, l, 0.5))
+        })
+        .collect();
+    let reps = 2000;
+    let t0 = std::time::Instant::now();
+    let mut acc = 0.0;
+    for k in 0..reps {
+        for (mu, l, s) in &states {
+            acc += s.implicit(m, mu, l + 1e-4 * (k % 3) as f64, 1.0, SUBSTEP).force;
+        }
+    }
+    let ti = t0.elapsed().as_secs_f64() * 1e6 / (reps * states.len()) as f64;
+    let sts: Vec<_> = states
+        .iter()
+        .map(|(mu, l, s)| s.implicit(m, mu, l + 1e-4, 1.0, SUBSTEP))
+        .collect();
+    let t0 = std::time::Instant::now();
+    for _ in 0..reps {
+        for ((mu, l, s), st) in states.iter().zip(&sts) {
+            let mut c = *s;
+            acc += c.commit(m, mu, st, l + 1.5e-4, SUBSTEP);
+        }
+    }
+    let tc = t0.elapsed().as_secs_f64() * 1e6 / (reps * states.len()) as f64;
+    let t0 = std::time::Instant::now();
+    for _ in 0..reps {
+        for (mu, l, s) in &states {
+            acc += mu.fibre_force(&m.passive, s.x, 0.5, 0.1) + mu.tendon_force(&m.passive, l - s.x);
+        }
+    }
+    let te = t0.elapsed().as_secs_f64() * 1e6 / (reps * states.len()) as f64;
+    eprintln!("implicit {ti:.2} us, commit {tc:.2} us, one residual {te:.3} us ({acc:.1})");
 }
