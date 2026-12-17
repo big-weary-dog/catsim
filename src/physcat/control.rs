@@ -30,6 +30,7 @@
 
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
+use std::sync::LazyLock;
 
 use bevy::math::{DMat3, DVec3};
 use bevy::prelude::*;
@@ -40,7 +41,7 @@ use super::body::{BODY, Body, FRONT, REAR};
 use super::gait::{self, Graph, Leg, Scheduler};
 use super::muscle::{self, Command};
 use super::qp;
-use crate::telemetry::joints::{LEGS, Limb};
+use crate::telemetry::joints::{LEGS, Limb, Side};
 
 const G: f32 = 9.81;
 /// A paw enters contact Stance once its load (the step's substep mean, per body weight) has been at least
@@ -95,7 +96,6 @@ pub const TRUNK_DECAY_MIN: f32 = 2.0;
 pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
-const WALK_SHIFT_FORE_AFT: bool = false;
 /// Extensor preactivation before predicted contact in stepping, s (design §3, [D]): the proximal flexion
 /// hinge (hip, and the shoulder alike) about 20 ms, the distal one (ankle, and the elbow alike) 60–80 ms.
 pub const PREACTIVATION_S: [f32; 2] = [0.020, 0.070];
@@ -445,8 +445,6 @@ pub struct Controller {
     /// gate.
     pub start: Option<Start>,
     pub released: Option<(Start, f64, f32)>,
-    /// The walk's shift this step: the leg about to lift and how far toward its tripod, 0–1.
-    pub walk_shift: Option<(usize, f32)>,
     /// Seconds since the controller began.
     t: f32,
 }
@@ -615,7 +613,6 @@ impl Controller {
             start: None,
             released: None,
             xcom: Vec2::ZERO,
-            walk_shift: None,
             t: 0.0,
         }
     }
@@ -755,12 +752,7 @@ impl Controller {
             s[i].vel + s[i].ang.cross(contact_of(l) - at)
         };
         let flat = |v: Vec3| [f64::from(v.x), f64::from(v.z)];
-        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
-        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
-        let omega = (G / self.standing_height.max(0.05)).sqrt();
-        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         let sensed_gait = gait::Sensed {
-            xcom: Some([f64::from(xcom.x), f64::from(xcom.y)]),
             v_star: f64::from(intent.speed.max(0.0)),
             com: flat(com),
             com_vel: flat(com_vel),
@@ -771,6 +763,10 @@ impl Controller {
         };
         self.t += dt;
         self.gait.step(f64::from(dt), &sensed_gait);
+        // The extrapolated centre of mass (Hof 2005) against the paws' mean velocity, as the scheduler's.
+        let paws_vel = (0..4).map(paw_vel).sum::<Vec3>() / 4.0;
+        let omega = (G / self.standing_height.max(0.05)).sqrt();
+        let xcom = (com + (com_vel - paws_vel).with_y(0.0) / omega).xz();
         self.xcom = xcom;
         self.postural_start(
             &sensed_gait,
@@ -958,51 +954,18 @@ impl Controller {
         // (each stance paw's, each swing paw's target) while stepping (design §6.1).
         let right = heading.cross(Vec3::Y);
         let wl = TAU * g.lateral_hz;
-        // The shift onto the tripod without `lead`: its centroid, and the fore–aft force that holds the
-        // centre of mass over it.
-        let shift = |lead: usize, paws: &[Vec3; 4]| {
-            let tripod = (0..4).filter(|l| *l != lead).map(|l| paws[l]).sum::<Vec3>() / 3.0;
-            let push = m
+        let support = if let Some(start) = shifting {
+            let tripod = (0..4)
+                .filter(|l| *l != start.lead)
+                .map(contact_of)
+                .sum::<Vec3>()
+                / 3.0;
+            push = m
                 * (wl * wl * (tripod - trunk.com).dot(heading)
                     - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
-            (tripod, push)
-        };
-        // The walk's lift-offs shift as the start's does (deviation from design §6.1): each stance leg's
-        // share w = (1 − cᵢ)/(1 − C_FLOOR) rises over its last `C_RAMP` of stance, and the support and
-        // fore–aft force move that far toward the tripod it leaves.
-        let walk_shift = if self.gait.graph() == gait::Graph::Walk && !self.gait.idle() {
-            (0..4)
-                .filter(|l| matches!(legs[*l], Leg::Stance { .. }))
-                .map(|l| {
-                    let c = self.gait.support(l);
-                    (
-                        l,
-                        ((1.0 - c) / (1.0 - gait::C_FLOOR)).clamp(0.0, 1.0) as f32,
-                    )
-                })
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .filter(|(_, w)| *w > 0.0)
-        } else {
-            None
-        };
-        self.walk_shift = walk_shift;
-        let support = if let Some(start) = shifting {
-            let paws = std::array::from_fn(contact_of);
-            let (tripod, f) = shift(start.lead, &paws);
-            push = f;
             tripod
         } else if !self.gait.idle() {
-            let planned = self.planned.iter().sum::<Vec3>() / 4.0;
-            match walk_shift {
-                Some((lead, w)) => {
-                    let (tripod, f) = shift(lead, &self.planned);
-                    if WALK_SHIFT_FORE_AFT {
-                        push += w * (f - push);
-                    }
-                    planned.lerp(tripod, w)
-                }
-                None => planned,
-            }
+            self.planned.iter().sum::<Vec3>() / 4.0
         } else if stance.is_empty() {
             trunk.com
         } else {
@@ -1262,16 +1225,16 @@ impl Controller {
             + v * (t_stance / 2.0)
             + (v - wanted) * t_lip * g.capture
             + 0.5 * t_lip * v.cross(Vec3::Y * turn);
-        // Capture step (motion model §2.5): with the capture point ξ outside the base, the paw goes at or
-        // beyond ξ across the heading.
+        // Across the heading, constant-offset foot placement (Hof 2008, J Biomech 41:1086; the main
+        // mediolateral stabiliser of walking, Bruijn & van Dieën 2018, J R Soc Interface 15:20170816): the
+        // paw at the extrapolated centre of mass ξ plus b to its own side.
         let side = heading.cross(Vec3::Y);
-        let Balance { xi, base, .. } = self.balance;
         let now = target.dot(side);
-        let across = match base {
-            Some((_, hi)) if xi > hi => now.max(xi),
-            Some((lo, _)) if xi < lo => now.min(xi),
-            _ => now,
+        let sign = match LEGS[leg].2 {
+            Side::Left => -1.0,
+            Side::Right => 1.0,
         };
+        let across = self.balance.xi + sign * step_half_width(LEGS[leg].1);
         let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
         let s01 = s01.clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
@@ -1280,6 +1243,23 @@ impl Controller {
         at.y = self.lift[leg].y.lerp(target.y, ease) + apex * (PI * s01).sin();
         (at, target)
     }
+}
+
+/// b of the constant-offset placement, m: half the cat's walk step width (`gaits.walk.step_width_m`,
+/// pressure-walkway data [M]), the middle of its range.
+fn step_half_width(limb: Limb) -> f32 {
+    static B: LazyLock<[f32; 2]> = LazyLock::new(|| {
+        let r = crate::reference::CatReference::get();
+        let half = |path: &str| {
+            let (lo, hi) = r.range(path);
+            (0.25 * (lo + hi)) as f32
+        };
+        [
+            half("gaits.walk.step_width_m.fore"),
+            half("gaits.walk.step_width_m.hind"),
+        ]
+    });
+    B[usize::from(limb == Limb::Hind)]
 }
 
 /// The step the reach search widens its turn by, rad, before it bisects to the least one.

@@ -935,18 +935,27 @@ fn start_strides() {
                             .collect();
                         super::control::triangle_margin(&tri, w.xcom)
                     };
-                    let least = trace[i..]
-                        .iter()
-                        .take_while(|w| !w.events.iter().any(|e| matches!(e.event, super::gait::Event::Touchdown { leg: l, .. } if l == leg)))
-                        .map(margin)
-                        .fold(f32::INFINITY, f32::min);
+                    // Hof's lateral margin of stability (Hof, Gazendam & Sinke 2005): ξ to the nearer side
+                    // of the stance paws' span across the heading.
+                    let hof = |w: &Trace| {
+                        w.balance.base.map_or(f32::NEG_INFINITY, |(lo, hi)| {
+                            (hi - w.balance.xi).min(w.balance.xi - lo)
+                        })
+                    };
+                    let swing = || {
+                        trace[i..].iter().take_while(|w| !w.events.iter().any(|e| matches!(e.event, super::gait::Event::Touchdown { leg: l, .. } if l == leg)))
+                    };
+                    let least = swing().map(margin).fold(f32::INFINITY, f32::min);
+                    let least_hof = swing().map(hof).fold(f32::INFINITY, f32::min);
                     eprintln!(
-                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
+                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, Hof margin {:+.3} least {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
                         t.t,
                         crate::telemetry::joints::LEGS[leg].0,
                         wait_s,
                         margin(t),
                         least,
+                        hof(t),
+                        least_hof,
                         t.filtered[leg],
                         pitch_deg(t, heading),
                         speed(t, heading),
