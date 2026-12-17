@@ -1125,7 +1125,6 @@ mod tests {
         );
     }
 
-    #[ignore = "baseline 0.621 (a-righting, torso section 1) .. 2.409 (a-righting, torso section 5; 1.991 torso section 7 in a-righting; all limbs and 9 of 14 scenes pass), target 0.7-1.4: torso dorsal-spine twist and bend stretch in a-righting, a-strafe, a-turn-gallop, a-prowl and a-drop-10"]
     #[test]
     fn skin_stretch_ratio() {
         holds("skin_stretch_ratio", |f, [lo, hi]| {

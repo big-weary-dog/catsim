@@ -76,6 +76,14 @@ pub struct RevoluteJoint {
     /// turn, after the motor (catsim patch). The point constraint's correction turns the bodies, so one
     /// pass leaves the axis out of line until the next substep; 1 is upstream's behaviour.
     pub position_iterations: usize,
+    /// Whether a [`MotorModel::SpringDamper`] motor carries its torque from one substep to the next
+    /// (catsim patch). Upstream divides each substep's spring and damper torque by `1 + 2ζωh + ω²h²`, the
+    /// implicit Euler step of a lone body of the joint's angular inverse mass `w`. A segment held by its
+    /// joints turns far less than `w` says, so on light segments the hinge then holds only that fraction
+    /// of the asked torque. Carried, each substep starts from the last substep's torque and closes the
+    /// divided share of the gap to the asked one, so a held hinge converges to the asked torque in a few
+    /// substeps. Off is upstream's behaviour.
+    pub motor_carried: bool,
 }
 
 impl EntityConstraint<2> for RevoluteJoint {
@@ -106,6 +114,7 @@ impl RevoluteJoint {
             limit_compliance: 0.0,
             motor: AngularMotor::new_disabled(MotorModel::DEFAULT),
             position_iterations: 1,
+            motor_carried: false,
         }
     }
 
@@ -332,6 +341,14 @@ impl RevoluteJoint {
     #[inline]
     pub const fn with_position_iterations(mut self, iterations: usize) -> Self {
         self.position_iterations = iterations;
+        self
+    }
+
+    /// Sets whether a spring-damper motor carries its torque between substeps (catsim patch); see
+    /// [`motor_carried`](Self::motor_carried).
+    #[inline]
+    pub const fn with_motor_carried(mut self, carried: bool) -> Self {
+        self.motor_carried = carried;
         self
     }
 

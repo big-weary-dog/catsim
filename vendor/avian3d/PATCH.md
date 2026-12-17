@@ -1,6 +1,6 @@
 # catsim's patched avian3d
 
-This is avian3d **0.8.0** from crates.io (avianphysics/avian, released 2026-10-20), with four changes that
+This is avian3d **0.8.0** from crates.io (avianphysics/avian, released 2026-10-20), with five changes that
 catsim's physics cat needs. catsim uses it through `[patch.crates-io]` in its `Cargo.toml`, so
 bevy-tnua-avian3d builds against this copy as well. Everything else is the upstream crate unchanged,
 including its licences (`LICENSE-MIT`, `LICENSE-APACHE`). catsim's gate doesn't format, lint or test
@@ -69,7 +69,8 @@ as upstream does.
 
 `RevoluteJoint` gains `position_iterations` (default 1, upstream's behaviour) and a
 `with_position_iterations` builder. Its XPBD `solve` runs align → limits → point that many times per
-substep, and the motor only on the first pass, so the motor's spring-damper stays as asked.
+substep, and the motor only on the first pass, so the motor's spring-damper doesn't change with the
+pass count. (It still under-delivers in a loaded hinge; see change 5.)
 
 **Symptom.** In 0.8 each substep solves the axis alignment, motor, limit and pivot once. The pivot's
 correction turns the bodies and leaves the axis out of line until the next substep, whose alignment undoes
@@ -101,6 +102,47 @@ put stance slip at 3.0 mm and three at 1.6 mm. Whole-cat step cost (harness and 
 with the normal impulse when the solver stores impulses, and negated when the contact is flipped. Upstream
 keeps friction only in the per-step tangent basis (`warm_start_tangent_impulse`), which isn't stored, so a
 contact's horizontal force couldn't be read back. catsim measures each paw's ground reaction force from it.
+
+## Change 5: an opt-in motor that carries its torque between substeps
+
+`RevoluteJoint` gains `motor_carried` (default off, upstream's behaviour) and a `with_motor_carried`
+builder, and `RevoluteJointSolverData` gains `motor_lagrange` and `limit_lagrange`, the step's summed
+multipliers in world space, so a hinge's delivered torque can be read back (each substep's part over h²).
+
+**Symptom.** A `SpringDamper` motor divides each substep's spring and damper correction by
+`1 + 2ζωh + ω²h²`, with ω² = k·w and w the joint's angular inverse mass about the bodies' centres of mass:
+the implicit Euler step of a lone pair of bodies. A segment held at its pivot by a joint turns far less
+than w says, so in a held, loaded hinge the motor delivers k/D of the asked stiffness, not k. In physcat's
+standing cat the motor's own torque (Σ Δλ/h²) equals what statics says each hinge carries, to within 1%,
+and the paw forces balance in force and moment. The shortfall is the divisor: 1/D at each hinge's
+command matches the delivered share on the lumbar, shoulder, hip and knee (0.98, 0.17, 0.53, 0.52) and
+comes close on the elbow and ankle (0.48 against 0.55, 0.29 against 0.41). Running the motor in every
+position pass, each with its share of the strength, changes nothing (it keeps the divisor). The gate's
+shoulder pair cannot see this: a pure couple with no gravity turns the pair about their centres, as the
+divisor assumes.
+
+**Change.** Carried, each substep starts from the last substep's multiplier and closes the divided share
+of the gap to the undivided one: λ ← λ_last + (λ_full − λ_last)/D. A held hinge converges to the asked
+torque within a few substeps, and each substep still takes the implicit step's damping. Dropping the
+divisor outright instead also delivers the torque but rings (hinge rates 0.1–0.2 rad/s rms in the
+standing cat).
+
+**Bench** (catsim's `held_stiffness`: each left leg pitch segment pinned to a static parent, its centre of
+mass held level under gravity at the gains' stance stiffness; delivered stiffness over asked; both motors
+settle from a 0.1 rad release with no overshoot in 0.113–0.121 s):
+
+| segment | upstream | carried |
+|---|---|---|
+| scapula | 0.615 | 1.000 |
+| humerus | 0.456 | 1.000 |
+| forearm | 0.745 | 1.000 |
+| femur | 0.821 | 1.000 |
+| tibia | 0.591 | 1.000 |
+| tarsus | 0.334 | 1.000 |
+
+In the standing cat at physcat's current gains, carried, the hinges deliver the asked torque (shoulder,
+hip and knee 1.00 of asked) but the cat rings at 0.1–0.4 rad/s rms, though it stands. Those gains were
+tuned on the divided motor, so physcat doesn't switch it on until they are refit.
 
 ## Results (changes 1 and 2)
 
@@ -416,4 +458,125 @@ diff -ru a/src/dynamics/solver/xpbd/plugin.rs b/src/dynamics/solver/xpbd/plugin.
          );
  
          // Prepare joints before the substepping loop.
+```
+
+Change 5, against the copy with changes 1–4:
+
+```diff
+diff -ru a/src/dynamics/joints/revolute.rs b/src/dynamics/joints/revolute.rs
+--- a/src/dynamics/joints/revolute.rs
++++ b/src/dynamics/joints/revolute.rs
+@@ -76,6 +76,14 @@ pub struct RevoluteJoint {
+     /// turn, after the motor (catsim patch). The point constraint's correction turns the bodies, so one
+     /// pass leaves the axis out of line until the next substep; 1 is upstream's behaviour.
+     pub position_iterations: usize,
++    /// Whether a [`MotorModel::SpringDamper`] motor carries its torque from one substep to the next
++    /// (catsim patch). Upstream divides each substep's spring and damper torque by `1 + 2ζωh + ω²h²`, the
++    /// implicit Euler step of a lone body of the joint's angular inverse mass `w`. A segment held by its
++    /// joints turns far less than `w` says, so on light segments the hinge then holds only that fraction
++    /// of the asked torque. Carried, each substep starts from the last substep's torque and closes the
++    /// divided share of the gap to the asked one, so a held hinge converges to the asked torque in a few
++    /// substeps. Off is upstream's behaviour.
++    pub motor_carried: bool,
+ }
+ 
+ impl EntityConstraint<2> for RevoluteJoint {
+@@ -106,6 +114,7 @@ impl RevoluteJoint {
+             limit_compliance: 0.0,
+             motor: AngularMotor::new_disabled(MotorModel::DEFAULT),
+             position_iterations: 1,
++            motor_carried: false,
+         }
+     }
+ 
+@@ -335,6 +344,14 @@ impl RevoluteJoint {
+         self
+     }
+ 
++    /// Sets whether a spring-damper motor carries its torque between substeps (catsim patch); see
++    /// [`motor_carried`](Self::motor_carried).
++    #[inline]
++    pub const fn with_motor_carried(mut self, carried: bool) -> Self {
++        self.motor_carried = carried;
++        self
++    }
++
+     /// Sets the compliance of the point-to-point constraint (inverse of stiffness, m / N).
+     #[inline]
+     pub const fn with_point_compliance(mut self, compliance: f32) -> Self {
+diff -ru a/src/dynamics/solver/xpbd/joints/revolute.rs b/src/dynamics/solver/xpbd/joints/revolute.rs
+--- a/src/dynamics/solver/xpbd/joints/revolute.rs
++++ b/src/dynamics/solver/xpbd/joints/revolute.rs
+@@ -37,6 +37,24 @@ pub struct RevoluteJointSolverData {
+     /// Motor Lagrange multiplier from the previous frame, used for warm starting.
+     /// This is zeroed after being applied in the first substep.
+     pub(super) warm_start_motor_lagrange: AngularVector,
++    /// The motor's Lagrange multiplier in the last substep, along the hinge axis, for
++    /// [`RevoluteJoint::motor_carried`] (catsim patch). Kept across steps.
++    pub(super) carried_motor_lagrange: f32,
++}
++
++impl RevoluteJointSolverData {
++    /// The motor's Lagrange multiplier summed over this step's substeps, world, along the hinge axis
++    /// (catsim patch). Each substep's part over `h²`, for a substep of length `h`, is the torque the motor
++    /// applied that substep on the second body; the opposite acts on the first.
++    pub fn motor_lagrange(&self) -> AngularVector {
++        self.total_motor_lagrange
++    }
++
++    /// The angle limit's Lagrange multiplier summed over this step's substeps, world (catsim patch); see
++    /// [`motor_lagrange`](Self::motor_lagrange).
++    pub fn limit_lagrange(&self) -> AngularVector {
++        self.total_limit_lagrange
++    }
+ }
+ 
+ impl XpbdConstraintSolverData for RevoluteJointSolverData {
+@@ -311,10 +329,19 @@ impl RevoluteJoint {
+         let position_error = (raw_error + PI).rem_euclid(TAU) - PI;
+ 
+         let Some(delta_lagrange) =
+-            Self::compute_angular_motor_lagrange(velocity_error, position_error, w_sum, motor, dt)
++            Self::compute_angular_motor_lagrange(
++                velocity_error,
++                position_error,
++                w_sum,
++                motor,
++                self.motor_carried.then_some(solver_data.carried_motor_lagrange),
++                dt,
++            )
+         else {
++            solver_data.carried_motor_lagrange = 0.0;
+             return;
+         };
++        solver_data.carried_motor_lagrange = delta_lagrange;
+ 
+         #[cfg(feature = "2d")]
+         {
+@@ -353,6 +380,7 @@ impl RevoluteJoint {
+         position_error: f32,
+         w_sum: f32,
+         motor: &AngularMotor,
++        carried: Option<f32>,
+         dt: f32,
+     ) -> Option<f32> {
+         let target_velocity_change = match motor.motor_model {
+@@ -381,7 +409,16 @@ impl RevoluteJoint {
+             return None;
+         }
+ 
+-        let delta_lagrange = correction / w_sum;
++        let mut delta_lagrange = correction / w_sum;
++        // catsim patch: carried, start from the last substep's multiplier and close the divided share of
++        // the gap to the undivided one; see `RevoluteJoint::motor_carried`.
++        if let (Some(last), MotorModel::SpringDamper { frequency, damping_ratio }) =
++            (carried, motor.motor_model)
++        {
++            let omega = TAU * frequency;
++            let divisor = 1.0 + 2.0 * damping_ratio * omega * dt + omega * omega * dt * dt;
++            delta_lagrange = last + (delta_lagrange * divisor - last) / divisor;
++        }
+ 
+         // Clamp to limit instantaneous torque per substep.
+         let delta_lagrange = if motor.max_torque < f32::MAX && motor.max_torque > 0.0 {
 ```

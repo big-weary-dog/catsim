@@ -14,6 +14,7 @@ mod gait;
 mod landing;
 pub(crate) mod math;
 mod solve;
+mod spine;
 mod tail;
 
 use bevy::app::AnimationSystems;
