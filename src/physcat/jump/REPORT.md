@@ -6,18 +6,23 @@ widened and no cap was scaled.
 
 ## What is here
 
-- `mod.rs`: the cat's link map. The controller runs Settle → Crouch → Launch → Flight → Land. It crouches to
-  the reference's angles (hip 90°, knee 45°, ankle 80°), then extends hip → knee → ankle at full drive
-  toward the take-off angles (hip at its 164° range limit, knee 160°, ankle 150°). During the launch the fore
-  limbs lift and the spine extends. In flight it tucks and reaches, then it lands. A `Plan` has 16 timing and
-  angle values for CMA-ES to search; the hind crouch and take-off angles are fixed at the reference's.
+- `mod.rs`: the cat's link map. The controller runs Settle → Crouch → Launch → Flight → Land. It crouches
+  (hip 90°, knee 95°, ankle 100° by default), then pushes with `launch.rs` (below). During the launch the
+  fore limbs lift and the spine extends. In flight it tucks and reaches, then it lands. A `Plan` has 20
+  timing, angle and aim values for CMA-ES to search, the hind crouch among them. The hind take-off angles
+  stay at the reference's.
+- `launch.rs`: the push. It aims the centre of mass at a ballistic target, reaching a set apex in the time left,
+  with a 0.03 s ramp-in and at most 2.5 g. A 4 Hz PD holds the trunk's pitch, and a QP over the loaded paws
+  picks ground forces within every hinge's cap. Each hinge's torque is its lever times those forces, plus
+  gravity hold and a null-space posture term. This replaces the earlier bang-bang PD push.
 - `measure.rs` reads, at every substep:
   - the launch: take-off speed, angle and duration, mean and peak hind ground force, mean power and the
     centre-of-mass rise;
   - the crouch and take-off angles, extensor onsets and peaks (extension order) and torque over the cap;
   - the landing: soles on top, centre of mass over the ledge, upright and slide.
-- `tests.rs` has the searches (max effort, onto a ledge) and the measurements `caps_against_hill` and
-  `hill_work_budget`. It also has `clip_one`, which writes the GIFs.
+- `tests.rs` has the searches (max effort, onto a ledge) and the measurements `caps_against_hill`,
+  `hill_work_budget` and `hop_stroke`. It also has `clip_one`, which writes the GIFs. Every run on the Hill
+  caps shares one process-wide cap model, because its tables fill lazily (48 s); a run then takes 0.2 s.
 
 ## Shortfall: best run found against the reference
 
@@ -122,10 +127,60 @@ An independent review found the following (`critic-actuation-2026-12-17.md` in t
 - This controller uses about 6% of even the 13.7 J ceiling. Its PD pushes are bang-bang, and the trunk's pitch
   and the ground force's direction are not controlled.
 
+## The ledge launch on the Hill caps: an honest hop
+
+The owner chose accurate physics over play, so there is no scripted impulse and no strength scaling. The
+launch above is shipped as it is: a hop, not a ledge jump. These are measurements, not gates, and they go to
+M6 (muscle-level actuation).
+
+**Take-off.** The best plan was found by a sweep over crouch depth, push time and pitch, and by 100
+generations of CMA-ES at 0.3 m. It takes off at **0.82 m/s** (vertical 0.82; 0.78 in `hop_stroke`'s run),
+and the centre of mass rises 0.03 m. The reference needs 2.43 m/s for a 0.3 m rise and 2.97 m/s for 0.45 m.
+Neither ledge is reached: in the 0.3 m and 0.5 m clips the cat hops in front of the face. The fore paws stay
+down; only the hind paws leave the ground. The bang-bang push it replaces reached 0.71–0.73 m/s.
+
+**The binding hinge is the ankle.** At 105°, opening at 5.7 rad/s, its Hill cap is 1.49 N·m (isometric peak
+4.35 N·m at 100°). Through a 5.7 cm lever (paw to ankle, along the ground force), that is about 26 N per hind
+paw. For the pair that is about 1.3 body weights (BW 39 N). The knee is not at its cap, and the hip sits
+almost over the paw, so it adds little vertical force. A net 0.3 g over the 0.08–0.10 m stroke gives
+√(2 · 0.3 g · 0.09) ≈ 0.7–0.9 m/s, which matches the measured take-off.
+
+**The ankle cap against the cited sum.** Each ankle extensor's F0 · cos(pennation) · moment arm, summed
+with every unit at F0 at once. The Achilles units' arms scale with sin(angle) from their value at 110°.
+
+| | 80° | 100° | 110° | 130° | 150° |
+|---|---|---|---|---|---|
+| Sum, this table's F0 (MG 97.9, LG 105, PLA 46.2, SOL 24.4, FHL 110, FDL 21 N) | 4.45 | 4.45 | 4.26 | 3.53 | 2.41 |
+| Sum, the cited F0 (MG 92, LG 105, PLAN 78.4 per MacFadden 2010, SOL 25.8 per Scott/Brown/Loeb 1996, FHL 110 N) | 4.84 | 4.84 | 4.63 | 3.82 | 2.58 |
+| Hill cap, isometric | 2.84 | 4.35 | 4.00 | 2.64 | 1.28 |
+
+At its peak the cap delivers 94–98% of the all-at-F0 sum. Away from the peak the shortfall is the units'
+force–length curve. So the cap is not under-delivering, and the cited F0 values raise the ceiling by 9% at
+most. Even an isometric ankle can't make 2.43 m/s over this stroke: that needs about 4.8 BW, or 5.4 N·m
+per ankle.
+
+**The stroke** (`hop_stroke`):
+
+| | Centre of mass, crouch → take-off | Hip–paw | Hip | Knee | Ankle | Lumbar pitch |
+|---|---|---|---|---|---|---|
+| Hop | 0.180 → 0.277 m (0.097) | 0.200 → 0.269 m | 91 → 114° | 94 → 152° | 100 → 156° | 4 → −1° |
+| Reference angles on this leg | | 0.135 → 0.266 m (0.131) | 90 → 175° | 45 → 160° | 80 → 150° | |
+| Reference kinematics, 23 m/s² for 0.15 s from rest | 0.26 m | | | | | |
+
+The hop extends the knee and ankle and barely the hip, and the back does not extend at all. The reference's
+0.26 m stroke needs about twice the leg's 0.13 m, so the rest must come from hip extension raising the
+trunk and from lumbar extension [E]. A deeper crouch at the reference's knee angle puts the knee where its
+cap is least (0.5 N·m at 40°). And even the full 0.26 m at the ankle-bound 1.3 BW gives only about 1.2 m/s.
+
+**What this hands to M6.** The ankle's force–velocity loss sets the limit. A per-hinge cap charges the
+gastrocnemius and plantaris the full ankle rate, but in a jump knee extension keeps them nearer isometric.
+A tendon catapult would also lift the limit. Both need caps at the leg's actual angles and rates (stage 2)
+or muscle–tendon state (stage 3). Clips (`hop_0`, `hop_0.3`, `hop_0.5`) are in the shots folder.
+
 ## Next
 
 1. Data: cited thigh units, the lateral gastrocnemius, the flexors hallucis and digitorum longus and an
    epaxial unit (a separate PR), then rerun the budget.
 2. aba-solver: evaluate each hinge's cap at the leg's actual angles and rates.
-3. Muscle-level actuation: stateful muscle–tendon units drive the ABA, with activations solved for. The jump
-   controller is redone on it, with pitch and ground-force direction controlled.
+3. Muscle-level actuation: stateful muscle–tendon units drive the ABA, with activations solved for. The push
+   above, which controls pitch and the ground force's direction, drives it as it is.

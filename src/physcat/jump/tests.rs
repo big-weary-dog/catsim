@@ -5,6 +5,14 @@ use crate::physcat::cma::{Cma, Score};
 /// The ledge's near face: this far ahead of the standing fore paws, m [E].
 const LEDGE_GAP_M: f64 = 0.10;
 
+/// The jump's engine settings: per-hinge Hill caps (#88's units).
+fn settings() -> Settings {
+    Settings {
+        caps: crate::physcat::aba::caps::Caps::Hill,
+        ..Settings::default()
+    }
+}
+
 /// The standing fore paws' z and the paws' radii.
 fn stance_paws() -> (f64, [f64; 4]) {
     let mut aba = spawn(Settings::default(), vec![ground()], 0.0, 0.0, 0.0);
@@ -50,7 +58,14 @@ fn jump(plan: Plan, height: f64, strength: Option<f64>) -> Option<Jump> {
     }
     // A blown-up step (a NaN pose) panics in the narrowphase: it scores as the worst.
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_with(plan, Settings::default(), world, seconds(&plan), strength)
+        run_with(
+            plan,
+            settings(),
+            world,
+            (height > 0.0).then_some((height, face)),
+            seconds(&plan),
+            strength,
+        )
     }))
     .ok()?;
     let (ctl, log, _) = r;
@@ -245,8 +260,9 @@ fn clip(dir: &std::path::Path, name: &str, plan: Plan, height: f64, strength: Op
     let mut n = 0usize;
     run_each(
         plan,
-        Settings::default(),
+        settings(),
         world,
+        (height > 0.0).then_some((height, face)),
         seconds(&plan),
         strength,
         |aba, ctl, t| {
@@ -516,4 +532,75 @@ fn hill_fore_work_budget() {
             eprintln!("FORE {name}, T {t}: two legs {:.2} J", 2.0 * total);
         }
     }
+}
+
+/// Hip pivot to hind paw, m, with the left hind leg set to `deg` (hip, knee, ankle included angles).
+fn leg_length(aba: &mut Aba, cat: &Cat, deg: Option<[f64; 3]>) -> f64 {
+    let joints = [Joint::Hip, Joint::Knee, Joint::Ankle].map(|j| cat.joint(j, "l"));
+    if let Some(deg) = deg {
+        for (i, d) in joints.into_iter().zip(deg) {
+            aba.q[i] = cat.theta(i, d);
+        }
+    }
+    let hip = aba.states()[joints[0]].0;
+    measure::paws(aba)[2].0.distance(hip)
+}
+
+/// Measurement, not a gate: the hop's push stroke against the reference's, and which joints make it.
+#[test]
+#[ignore = "measurement; run with --ignored --nocapture"]
+fn hop_stroke() {
+    let plan = Plan::default();
+    let mut low: Option<(f64, f64, [f64; 4], f64)> = None;
+    let mut off: Option<(f64, f64, [f64; 4], f64, f64)> = None;
+    let lumbar = |aba: &Aba| [1, 4, 7].iter().map(|&i| aba.q[i]).sum::<f64>();
+    run_each(
+        plan,
+        settings(),
+        vec![ground()],
+        None,
+        seconds(&plan).min(2.0),
+        None,
+        |aba, ctl, _| {
+            let joints = [Joint::Hip, Joint::Knee, Joint::Ankle].map(|j| ctl.cat.joint(j, "l"));
+            let deg = joints.map(|i| ctl.cat.included(i, aba.q[i]));
+            let (c, v) = measure::com(aba);
+            let leg = leg_length(aba, &ctl.cat, None);
+            let row = [deg[0], deg[1], deg[2], lumbar(aba).to_degrees()];
+            match ctl.phase {
+                Phase::Crouch | Phase::Launch if low.is_none_or(|l| c.y < l.0) => {
+                    low = Some((c.y, leg, row, 0.0))
+                }
+                Phase::Flight if off.is_none() => off = Some((c.y, leg, row, v.length(), v.y)),
+                _ => {}
+            }
+        },
+    );
+    let (low, off) = (low.expect("a crouch"), off.expect("a take-off"));
+    let aba = &mut spawn(settings(), vec![ground()], 0.0, 0.0, 0.0);
+    let cat = Cat::new(&aba.tree);
+    let ref_crouch = leg_length(aba, &cat, Some([90.0, 45.0, 80.0]));
+    let ref_off = leg_length(aba, &cat, Some([175.0, 160.0, 150.0]));
+    eprintln!(
+        "STROKE hop: com {:.3} -> {:.3} m (stroke {:.3}), hip-paw {:.3} -> {:.3} m, speed {:.2} m/s (vy {:.2})",
+        low.0,
+        off.0,
+        off.0 - low.0,
+        low.1,
+        off.1,
+        off.3,
+        off.4
+    );
+    eprintln!(
+        "STROKE hop: deg hip {:.0}->{:.0}, knee {:.0}->{:.0}, ankle {:.0}->{:.0}, lumbar pitch {:.0}->{:.0}",
+        low.2[0], off.2[0], low.2[1], off.2[1], low.2[2], off.2[2], low.2[3], off.2[3]
+    );
+    eprintln!(
+        "STROKE reference angles on this leg: hip-paw {ref_crouch:.3} -> {ref_off:.3} m ({:.3})",
+        ref_off - ref_crouch
+    );
+    eprintln!(
+        "STROKE reference kinematics: 23 m/s^2 for 0.15 s from rest = {:.3} m",
+        0.5 * 23.0 * 0.15 * 0.15
+    );
 }

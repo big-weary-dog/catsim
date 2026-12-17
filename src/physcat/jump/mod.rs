@@ -5,24 +5,26 @@
 //! its muscle group (`muscle::cap`), through five phases:
 //!
 //! 1. **Settle**: the stance hold (the scale bench's law) on the standing pose.
-//! 2. **Crouch** (the preparatory phase, `jump.crouch_prep_s`): the hind limb folds toward the reference's
-//!    crouch angles (`jump.joint_angles_deg.crouch`), the fore limb folds and the trunk lowers.
-//! 3. **Launch** (`jump.launch_duration_s`): the hind extensors switch to their caps proximal to distal, the
-//!    hip first, then the knee, then the ankle (Zajac 1981; `jump.extension_sequence`), toward the take-off
-//!    angles (`jump.joint_angles_deg.takeoff`); the fore limb pushes briefly and lifts, so the fore paws leave
-//!    first and the trunk pitches nose-up (`jump.forelimbs`).
+//! 2. **Crouch** (the preparatory phase, `jump.crouch_prep_s`): the hind limb folds toward the plan's crouch
+//!    angles, the fore limb folds and the trunk lowers.
+//! 3. **Launch**: the push (`launch::Push`) aims the centre of mass at a ballistic apex, holds the trunk's
+//!    pitch and spreads the ground force over the loaded paws within every hinge's cap, while the posture
+//!    opens from crouch toward the take-off angles (`jump.joint_angles_deg.takeoff`). A limb whose paws
+//!    leave the ground lifts (fore) or opens toward take-off (hind).
 //! 4. **Flight**, from the hind paws' lift-off: the hind limb tucks, the fore limb reaches up and forward.
 //! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold, the hind limb
 //!    folds under and the stance hold returns.
 //!
-//! An extensor at its cap is the engine's max-force motor: a stiff law toward the take-off angle whose torque
-//! the cap bounds, so the controller never asks more than a muscle can give. `measure` reads a run against
+//! The push never asks a hinge for more than its cap, so the controller never asks more than a muscle can
+//! give. On the Hill caps it is a hop, not a ledge jump: the ankle's force–velocity loss bounds take-off near
+//! 0.8 m/s (REPORT.md). `measure` reads a run against
 //! the reference; `view` draws its side view.
 #![cfg_attr(
     not(test),
     allow(dead_code, reason = "the plant seam will step the jumping cat")
 )]
 
+pub mod launch;
 pub mod measure;
 
 use measure::Log;
@@ -33,7 +35,7 @@ mod view;
 
 use bevy::math::{DQuat, DVec3};
 
-use super::aba::caps::CapModel;
+use super::aba::caps::{CapModel, Caps};
 use super::aba::model::{Tree, d3};
 use super::aba::solver::{Aba, Drive, Settings};
 use super::aba::world::Obstacle;
@@ -48,10 +50,6 @@ pub const STEP_S: f64 = 1.0 / PHYSICS_HZ;
 /// mean strength, c = k × `HOLD_DAMPING_S` [E].
 pub const HOLD_STIFFNESS: f64 = 7.9;
 pub const HOLD_DAMPING_S: f64 = 0.03;
-
-/// The fore limb's push at most, s [E: the reference measures none (`jump.forelimbs`), so a brief one
-/// that only starts the trunk's nose-up pitch].
-pub const FORE_PUSH_MAX_S: f64 = 0.05;
 
 /// A push's damping, N·m·s/rad [E]: light beside its stiffness, `Plan::k_max`.
 pub const PUSH_DAMPING: f64 = 0.2;
@@ -250,15 +248,13 @@ pub struct Plan {
     /// The crouch's fold, then its hold, s (`jump.crouch_prep_s`).
     pub crouch_s: f64,
     pub hold_s: f64,
-    /// Crouch angles, deg: hip, knee, ankle (`jump.joint_angles_deg.crouch`); shoulder, elbow.
+    /// Crouch angles, deg: hip, knee, ankle; shoulder, elbow. The reference's maximal-jump crouch
+    /// (`jump.joint_angles_deg.crouch`: 90°, 45°, 80°) puts the knee where its Hill cap is least; a ledge
+    /// needs less, so the hind angles are searched from a shallower crouch [E].
     pub crouch: [f64; 5],
-    /// Launch's extensor onsets after the launch begins, s: hip, knee, ankle.
-    pub onset: [f64; 3],
     /// Take-off targets, deg: hip, knee, ankle (`jump.joint_angles_deg.takeoff`).
     pub takeoff: [f64; 3],
-    /// The fore limb's push (elbow and shoulder open) and then its lift: push length, s; lift angles, deg
-    /// (shoulder, elbow).
-    pub fore_push_s: f64,
+    /// The fore limb's lift once its paws carry nothing, deg: shoulder, elbow.
     pub fore_lift: [f64; 2],
     /// The spine's pitch during launch, rad per pitch hinge (+ lifts the front).
     pub spine_launch: f64,
@@ -270,6 +266,13 @@ pub struct Plan {
     pub land_tuck_s: f64,
     /// Stiffness of a drive at its cap, N·m/rad: far beyond any cap, so the cap is the torque.
     pub k_max: f64,
+    /// The push (`launch`): the centre of mass's apex over the ledge's top (or over standing, with no
+    /// ledge), m; its place past the ledge's face there, m; the trunk's pitch change over the push, rad; the
+    /// push's planned length, s.
+    pub apex_over: f64,
+    pub apex_past: f64,
+    pub pitch: f64,
+    pub push_s: f64,
 }
 
 impl Default for Plan {
@@ -278,35 +281,33 @@ impl Default for Plan {
             settle_s: 0.3,
             crouch_s: 0.4,
             hold_s: 0.1,
-            crouch: [90.0, 45.0, 80.0, 80.0, 80.0],
-            onset: [0.0, 0.02, 0.04],
+            crouch: [90.0, 95.0, 100.0, 80.0, 80.0],
             takeoff: [164.0, 160.0, 150.0],
-            fore_push_s: 0.04,
             fore_lift: [70.0, 60.0],
             spine_launch: 0.05,
             tuck: [70.0, 50.0, 60.0],
             reach: [150.0, 150.0],
             land_tuck_s: 0.1,
             k_max: 400.0,
+            apex_over: 0.4,
+            apex_past: 0.0,
+            pitch: 0.2,
+            push_s: 0.3,
         }
     }
 }
 
 impl Plan {
-    /// The searched part of a plan as a vector (the search's order), and back. The hind limb's crouch and
-    /// take-off angles are the reference's and stay out of it.
+    /// The searched part of a plan as a vector (the search's order), and back. The hind limb's take-off
+    /// angles are the reference's and stay out of it.
     pub fn as_vec(self) -> Vec<f64> {
         let mut v = vec![self.crouch_s, self.hold_s, self.crouch[3], self.crouch[4]];
-        v.extend([self.onset[1], self.onset[2] - self.onset[1]]);
-        v.extend([
-            self.fore_push_s,
-            self.fore_lift[0],
-            self.fore_lift[1],
-            self.spine_launch,
-        ]);
+        v.extend([self.fore_lift[0], self.fore_lift[1], self.spine_launch]);
         v.extend(self.tuck);
         v.extend(self.reach);
         v.push(self.land_tuck_s);
+        v.extend([self.apex_over, self.apex_past, self.pitch, self.push_s]);
+        v.extend([self.crouch[0], self.crouch[1], self.crouch[2]]);
         v
     }
 
@@ -314,25 +315,20 @@ impl Plan {
     /// sane timings.
     pub fn with_vec(self, v: &[f64]) -> Self {
         let deg = |x: f64| x.clamp(25.0, 170.0);
-        let mut crouch = self.crouch;
-        crouch[3] = deg(v[2]);
-        crouch[4] = deg(v[3]);
+        let crouch = [deg(v[17]), deg(v[18]), deg(v[19]), deg(v[2]), deg(v[3])];
         Self {
             crouch_s: v[0].clamp(0.15, 1.5),
             hold_s: v[1].clamp(0.0, 0.5),
             crouch,
-            // The knee after the hip and the ankle after the knee (Zajac 1981).
-            onset: [
-                0.0,
-                v[4].clamp(0.0, 0.1),
-                v[4].clamp(0.0, 0.1) + v[5].clamp(0.0, 0.1),
-            ],
-            fore_push_s: v[6].clamp(0.0, FORE_PUSH_MAX_S),
-            fore_lift: [deg(v[7]), deg(v[8])],
-            spine_launch: v[9].clamp(-0.15, 0.15),
-            tuck: [deg(v[10]), deg(v[11]), deg(v[12])],
-            reach: [deg(v[13]), deg(v[14])],
-            land_tuck_s: v[15].clamp(0.0, 0.5),
+            fore_lift: [deg(v[4]), deg(v[5])],
+            spine_launch: v[6].clamp(-0.15, 0.15),
+            tuck: [deg(v[7]), deg(v[8]), deg(v[9])],
+            reach: [deg(v[10]), deg(v[11])],
+            land_tuck_s: v[12].clamp(0.0, 0.5),
+            apex_over: v[13].clamp(0.0, 0.4),
+            apex_past: v[14].clamp(-0.1, 0.4),
+            pitch: v[15].clamp(-0.3, 1.0),
+            push_s: v[16].clamp(0.08, 0.4),
             ..self
         }
     }
@@ -366,6 +362,12 @@ pub struct Controller {
     /// The ground's whole force on the cat over the last step, N: `run` sets it from the cat's change in
     /// momentum (m·Δv/Δt + m·g), so a shin or a tarsus on the ground counts as well as a paw.
     pub ground: DVec3,
+    /// The ledge, if any: its height and its near face's z.
+    pub ledge: Option<(f64, f64)>,
+    /// The centre of mass's height standing, m, read as the crouch begins.
+    pub stand_com: Option<f64>,
+    /// The push's memory.
+    pub push: launch::Push,
 }
 
 /// The smoothstep from 0 to 1 over `x` in 0..1.
@@ -385,6 +387,9 @@ impl Controller {
             land_at: None,
             strength: None,
             ground: DVec3::ZERO,
+            ledge: None,
+            stand_com: None,
+            push: launch::Push::default(),
         }
     }
 
@@ -414,14 +419,17 @@ impl Controller {
         let crouch_at = p.settle_s;
         let launch_at = p.settle_s + p.crouch_s + p.hold_s;
         self.phase = match self.phase {
-            Phase::Settle if t >= crouch_at => Phase::Crouch,
+            Phase::Settle if t >= crouch_at => {
+                self.stand_com = Some(measure::com(aba).0.y);
+                Phase::Crouch
+            }
             Phase::Crouch if t >= launch_at => {
                 self.launch_at = Some(t);
                 Phase::Launch
             }
             // The hind paws have pushed and left (a step past the onsets, so a crouch's lightness does not
             // count).
-            Phase::Launch if !hind_down && t > launch_at + p.onset[2] + 0.02 => {
+            Phase::Launch if !hind_down && t > launch_at + 0.05 => {
                 self.flight_at = Some(t);
                 Phase::Flight
             }
@@ -462,22 +470,48 @@ impl Controller {
             }
             Phase::Launch => {
                 let since = t - launch_at;
+                // Off the ground, the fore limb lifts and the hind limb opens toward take-off.
+                set(&mut drives, Joint::Shoulder, p.fore_lift[0], None);
+                set(&mut drives, Joint::Elbow, p.fore_lift[1], None);
                 for (j, joint) in hind.iter().enumerate() {
-                    if since >= p.onset[j] {
-                        set(&mut drives, *joint, p.takeoff[j], Some(p.k_max));
-                    } else {
-                        set(&mut drives, *joint, p.crouch[j], None);
-                    }
-                }
-                if since < p.fore_push_s {
-                    for joint in fore {
-                        set(&mut drives, joint, stand_deg(joint), Some(p.k_max));
-                    }
-                } else {
-                    set(&mut drives, Joint::Shoulder, p.fore_lift[0], Some(p.k_max));
-                    set(&mut drives, Joint::Elbow, p.fore_lift[1], Some(p.k_max));
+                    set(&mut drives, *joint, p.takeoff[j], None);
                 }
                 self.spine(&mut drives, p.spine_launch);
+                // The posture each pushing leg keeps: the hind limb from crouch to take-off with the push.
+                let mut posture = standing.clone();
+                let s = ease(since / p.push_s);
+                for (j, joint) in hind.iter().enumerate() {
+                    for side in sides {
+                        let i = self.cat.joint(*joint, side);
+                        posture[i] = self
+                            .cat
+                            .theta(i, p.crouch[j] + (p.takeoff[j] - p.crouch[j]) * s);
+                    }
+                }
+                for (j, joint) in fore.iter().enumerate() {
+                    for side in sides {
+                        let i = self.cat.joint(*joint, side);
+                        posture[i] = self.cat.theta(i, p.crouch[3 + j]);
+                    }
+                }
+                let stand = self.stand_com.unwrap_or(0.2);
+                let aim = match self.ledge {
+                    Some((height, face)) => launch::Aim {
+                        apex: height + p.apex_over,
+                        apex_z: face - p.apex_past,
+                        pitch: p.pitch,
+                        push_s: p.push_s,
+                    },
+                    None => launch::Aim {
+                        apex: stand + p.apex_over,
+                        apex_z: measure::com(aba).0.z - p.apex_past,
+                        pitch: p.pitch,
+                        push_s: p.push_s,
+                    },
+                };
+                let cat = self.cat.clone();
+                self.push
+                    .drive(aba, &cat, aim, since, STEP_S, &posture, &mut drives);
             }
             Phase::Flight => {
                 for (j, joint) in hind.iter().enumerate() {
@@ -530,6 +564,13 @@ impl Controller {
     }
 }
 
+/// One `HillCaps` for every run in the process: its cap tables fill lazily, so a fresh one per run would
+/// refill them each time. Every run's tree is `Tree::anatomy31`.
+fn shared_hill_caps(tree: &Tree) -> std::sync::Arc<dyn CapModel> {
+    static SHARED: std::sync::OnceLock<std::sync::Arc<dyn CapModel>> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| Caps::Hill.model(tree)).clone()
+}
+
 /// One run of a jump: the controller over `seconds` on `obstacles`, every substep logged, with the pushes'
 /// muscles `strength` times as strong (`Controller::strength`, for measurement; `None`: as they are). The
 /// engine steps at `STEP_S` in `settings.substeps` substeps, taken one at a time so each is logged; the drives
@@ -538,17 +579,28 @@ pub fn run_with(
     plan: Plan,
     settings: Settings,
     obstacles: Vec<Obstacle>,
+    ledge: Option<(f64, f64)>,
     seconds: f64,
     strength: Option<f64>,
 ) -> (Controller, Log, Aba) {
-    run_each(plan, settings, obstacles, seconds, strength, |_, _, _| {})
+    run_each(
+        plan,
+        settings,
+        obstacles,
+        ledge,
+        seconds,
+        strength,
+        |_, _, _| {},
+    )
 }
 
-/// `run_with`, calling `each` after every step with the cat, the controller and the step's end time.
+/// `run_with` (`ledge`: the ledge's height and near face's z, for the push's aim), calling `each` after every step with the cat, the controller and the step's end time.
+#[allow(clippy::too_many_arguments)]
 pub fn run_each(
     plan: Plan,
     settings: Settings,
     obstacles: Vec<Obstacle>,
+    ledge: Option<(f64, f64)>,
     seconds: f64,
     strength: Option<f64>,
     mut each: impl FnMut(&mut Aba, &Controller, f64),
@@ -564,8 +616,12 @@ pub fn run_each(
         0.0,
         0.0,
     );
+    if matches!(settings.caps, Caps::Hill) {
+        aba.caps = shared_hill_caps(&aba.tree);
+    }
     let mut ctl = Controller::new(Cat::new(&aba.tree), plan);
     ctl.strength = strength;
+    ctl.ledge = ledge;
     let mut log = Log::default();
     let h = STEP_S / f64::from(substeps);
     let steps = (seconds / STEP_S).round() as usize;
