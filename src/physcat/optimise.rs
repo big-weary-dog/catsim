@@ -90,8 +90,8 @@ const UNSCORABLE: f64 = 1.0e3;
 fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     match name {
         "p0" => Ok(vec!["p-stand"]),
-        // §6.2 adds p-start (physcat-start) to P1, and P2 needs p-sweep (physcat-sweep).
-        "p1" => Ok(vec!["p-stand", "p-walk"]),
+        // §6.2: P1 is the stand, the start and the walk; P2 needs p-sweep (physcat-sweep).
+        "p1" => Ok(vec!["p-stand", "p-start", "p-walk"]),
         other => Err(format!("no physcat objective `{other}` (have: p0, p1)")),
     }
 }
