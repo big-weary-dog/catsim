@@ -133,7 +133,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             substeps: 2,
-            iterations: 30,
+            iterations: std::env::var("PROF_IT").ok().and_then(|v| v.parse().ok()).unwrap_or(30),
             limit_block_every: 3,
             active_set_passes: 4,
             warm_limits: true,
@@ -368,7 +368,8 @@ struct FvBox {
 impl FvBox {
     /// The impulse bounds at end rate `rate`, the plant's other hinges at `rates`.
     fn bounds(&self, caps: &dyn CapModel, rate: f64, rates: &[f64]) -> (f64, f64) {
-        let [down, up] = caps.caps_moving(self.link, self.group, self.angle, rate, 1.0, rates);
+        WORST[5].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let [down, up] = pcaps(caps, self.link, self.group, self.angle, rate, 1.0, rates);
         (-self.h * down, self.h * up)
     }
 
@@ -388,13 +389,14 @@ impl FvBox {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
-            let [down, up] = caps.caps_moving(self.link, self.group, self.angle, at, 1.0, rates);
+            let [down, up] = pcaps(caps, self.link, self.group, self.angle, at, 1.0, rates);
             if pulls_up {
                 l - self.h * up
             } else {
                 l + self.h * down
             }
         };
+        WORST[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let gf = g(free);
         if (pulls_up && gf <= 0.0) || (!pulls_up && gf >= 0.0) {
             return free;
@@ -409,7 +411,12 @@ impl FvBox {
         for _ in 0..60 {
             let c = (a * gb - b * ga) / (gb - ga);
             let gc = g(c);
-            if gc.abs() < tol || (b - a).abs() < tol {
+            if gc.abs() < tol {
+                EXITS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return c;
+            }
+            if (b - a).abs() < tol {
+                EXITS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return c;
             }
             if (gc > 0.0) == (gb > 0.0) {
@@ -427,6 +434,10 @@ impl FvBox {
             }
         }
         // Not settled: the end on 0's side, within the cap.
+        EXITS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if EXITS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+            println!("NOSETTLE a {a:e} b {b:e} ga {ga:e} gb {gb:e} free {free:e} lambda {lambda:e} rate {rate} rigid {rigid}");
+        }
         a
     }
 }
@@ -468,6 +479,28 @@ fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec
         };
     }
     rhs
+}
+
+fn pcaps(c: &dyn CapModel, l: usize, g: Group, a: f64, r: f64, act: f64, rates: &[f64]) -> [f64; 2] {
+    prof::cnt(12, 1);
+    c.caps_moving(l, g, a, r, act, rates)
+}
+pub static MOTOR_BIG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static EXITS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub static TRACE_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TRACE_M: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static WORST: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+struct Guard2(std::time::Instant);
+impl Drop for Guard2 { fn drop(&mut self) { prof::add(11, self.0); } }
+struct Guard(std::time::Instant);
+impl Drop for Guard { fn drop(&mut self) { prof::add(3, self.0); } }
+pub mod prof {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static T: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+    pub fn add(k: usize, t: std::time::Instant) { T[k].fetch_add(t.elapsed().as_nanos() as u64, Relaxed); }
+    pub fn cnt(k: usize, v: u64) { T[k].fetch_add(v, Relaxed); }
+    pub fn take() -> [u64; 16] { std::array::from_fn(|k| T[k].swap(0, Relaxed)) }
 }
 
 /// The ground's push on each paw over the last substep, world, N.
@@ -1137,6 +1170,8 @@ impl Aba {
     }
 
     fn substep(&mut self, h: f64) {
+        let t_sub = std::time::Instant::now();
+        let _g = Guard(t_sub);
         let n = self.n();
         let cfg = self.settings;
         self.kinematics();
@@ -1162,7 +1197,10 @@ impl Aba {
         let mut muscles = Vec::new();
         loop {
             // 1. Free motion.
+            let t0 = std::time::Instant::now();
             let motors = self.free_motion_boxed(h, &qd_start, &mut boxed, root_start);
+            prof::add(8, t0);
+            let t0 = std::time::Instant::now();
             // The muscle rows, from the predicted rates.
             muscles.clear();
             if let Some(actuators) = self.actuators.as_mut() {
@@ -1178,8 +1216,12 @@ impl Aba {
                     "a muscle row spans a hinge with a muscle-capped drive"
                 );
             }
-            // 2. Constraints.
+                        // 2. Constraints.
+            let t0 = std::time::Instant::now();
             let contacts = self.contacts(h);
+            prof::add(0, t0);
+            
+            prof::cnt(6, 1);
             self.constrain(h, &contacts, &motors, &muscles);
             if !self.box_over_cap(h, &mut boxed) {
                 break;
@@ -1210,10 +1252,12 @@ impl Aba {
             .map(|row| row.joints.iter().map(|&(j, d)| d * self.qd[j]).sum())
             .collect();
         self.integrate(h);
+        let t0 = std::time::Instant::now();
         if let Some(actuators) = self.actuators.as_mut() {
             let impulses = &self.pull_impulse[self.springs.len()..];
             actuators.after(&self.q, &self.qd, impulses, &v_end, h);
         }
+        prof::add(10, t0);
         self.rebuild_base(mass, ang, lin);
         self.held = Some(Held {
             ang,
@@ -1226,6 +1270,7 @@ impl Aba {
     /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
     /// that way, at the substep's starting angle and the rate now (its end rate); whether any was.
     fn box_over_cap(&self, h: f64, boxed: &mut [bool]) -> bool {
+        let _g = Guard2(std::time::Instant::now());
         let mut crossed = false;
         for i in 1..self.n() {
             if let Drive::Law {
@@ -1238,9 +1283,7 @@ impl Aba {
             {
                 let th = self.q[i];
                 let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
-                let [down, up] = self
-                    .caps
-                    .caps_moving(i, g, th, self.qd[i], 1.0, &self.cap_rates);
+                let [down, up] = pcaps(&*self.caps, i, g, th, self.qd[i], 1.0, &self.cap_rates);
                 if end.abs() > if end >= 0.0 { up } else { down } {
                     boxed[i] = true;
                     crossed = true;
@@ -1301,7 +1344,10 @@ impl Aba {
                     }
                 }
             }
+            let t0 = std::time::Instant::now();
             self.free_motion(h, &tau, &armature);
+            prof::add(7, t0);
+            prof::cnt(5, 1);
             if !self.box_over_cap(h, boxed) {
                 return motors;
             }
@@ -1448,7 +1494,13 @@ impl Aba {
         }
         let model = self.caps.clone();
         let rates = std::mem::take(&mut self.cap_rates);
+        let t0 = std::time::Instant::now();
         let mut w = self.delassus(&rows);
+        prof::add(1, t0);
+        prof::cnt(14, m as u64);
+        prof::cnt(15, motors.len() as u64);
+        
+        let t0 = std::time::Instant::now();
         for (r, kind) in kinds.iter().enumerate() {
             if let Some(gamma) = kind.soft() {
                 w[r * m + r] += gamma;
@@ -1595,18 +1647,13 @@ impl Aba {
                         // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
                         // fall short.
                         Kind::Motor { caps, gamma, .. } => {
-                            let short = target[r] - v;
+                            let wrr = w[r * m + r];
                             let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
-                            let tol = 1e-12 * caps.h;
-                            // An impulse past its bound at the rate the others leave it, as a rate.
-                            let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
-                            over.max(if lambda[r] >= hi - tol {
-                                (-short).max(0.0)
-                            } else if lambda[r] <= lo + tol {
-                                short.max(0.0)
-                            } else {
-                                short.abs()
-                            })
+                            // How far the row's own update would move its impulse, as a rate: its
+                            // shortfall inside the box, nothing at a bound it pushes on, and the
+                            // excess of an impulse past a bound at the rate the others leave it.
+                            let free = lambda[r] + (target[r] - v) / wrr;
+                            (free.clamp(lo, hi) - lambda[r]).abs() * wrr
                         }
                     };
                     worst = worst.max(err);
@@ -1679,7 +1726,7 @@ impl Aba {
             // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
             // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
             let limits: Vec<usize> = (0..m)
-                .filter(|&r| matches!(kinds[r], Kind::Limit { .. }))
+                .filter(|&r| matches!(kinds[r], Kind::Limit { .. } | Kind::Motor { .. }))
                 .collect();
             let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
                 for &r in &limits {
@@ -1691,27 +1738,44 @@ impl Aba {
                     }
                 }
             };
-            let short = |r: usize, lambda: &[f64], vel: &[f64]| {
-                lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged
+            // A row's place in the block: solved (`None`), or held at an impulse: a limit that neither
+            // pushes nor is short at 0, a motor whose own update would pass a bound at that bound (its
+            // caps at the rate now).
+            let held = |r: usize, lambda: &[f64], vel: &[f64]| -> Option<f64> {
+                match kinds[r] {
+                    Kind::Motor { caps, gamma, .. } => {
+                        let (lo, hi) = caps.bounds(&*model, vel[r] - gamma * lambda[r], &rates);
+                        let free = lambda[r] + (target[r] - vel[r]) / w[r * m + r];
+                        if free >= hi {
+                            Some(hi)
+                        } else if free <= lo {
+                            Some(lo)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => (!(lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged)).then_some(0.0),
+                }
             };
             let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
                 if limits.is_empty() {
                     return false;
                 }
                 let before = error(lambda, vel);
-                let mut active: Vec<bool> = limits.iter().map(|&r| short(r, lambda, vel)).collect();
+                let mut state: Vec<Option<f64>> =
+                    limits.iter().map(|&r| held(r, lambda, vel)).collect();
                 let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
                 for _ in 0..cfg.active_set_passes {
                     let mut next = cur.clone();
                     for (k, &r) in limits.iter().enumerate() {
-                        if !active[k] {
-                            next[r] = 0.0;
+                        if let Some(l) = state[k] {
+                            next[r] = l;
                         }
                     }
                     let mut nvel = cvel.clone();
                     moved(&cur, &next, &mut nvel);
                     let set: Vec<usize> = (0..limits.len())
-                        .filter(|&k| active[k])
+                        .filter(|&k| state[k].is_none())
                         .map(|k| limits[k])
                         .collect();
                     let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
@@ -1721,16 +1785,24 @@ impl Aba {
                         next[r] += step[k];
                     }
                     moved(&base, &next, &mut nvel);
-                    let now: Vec<bool> = limits.iter().map(|&r| short(r, &next, &nvel)).collect();
-                    let settled = now == active;
-                    (cur, cvel, active) = (next, nvel, now);
+                    let now: Vec<Option<f64>> =
+                        limits.iter().map(|&r| held(r, &next, &nvel)).collect();
+                    let settled = now.iter().zip(&state).all(|(a, b)| a.is_some() == b.is_some());
+                    (cur, cvel, state) = (next, nvel, now);
                     if settled {
                         break;
                     }
                 }
+                // Limits only push; motors stay in their boxes at the rate reached.
                 let mut next = cur.clone();
                 for &r in &limits {
-                    next[r] = next[r].max(0.0);
+                    next[r] = match kinds[r] {
+                        Kind::Motor { caps, gamma, .. } => {
+                            let (lo, hi) = caps.bounds(&*model, cvel[r] - gamma * cur[r], &rates);
+                            cur[r].clamp(lo, hi)
+                        }
+                        _ => cur[r].max(0.0),
+                    };
                 }
                 let mut nvel = cvel;
                 moved(&cur, &next, &mut nvel);
@@ -1741,17 +1813,20 @@ impl Aba {
                     false
                 }
             };
+            let (lambda0, vel0) = (lambda.clone(), vel.clone());
+            let tr = m > 30 && error(&lambda, &vel) > 0.05 && TRACE_M.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 200;
             let mut swept = 0;
             while swept < cfg.iterations {
                 sweep(&mut lambda, &mut vel);
                 swept += 1;
                 self.sweeps += 1;
+                if tr { println!("LOOP sw {swept} err {:.6}", error(&lambda, &vel)); }
                 if error(&lambda, &vel) < cfg.converged {
                     break;
                 }
                 if cfg.limit_block_every > 0
                     && swept.is_multiple_of(cfg.limit_block_every)
-                    && block(&mut lambda, &mut vel)
+                    && { let kept = block(&mut lambda, &mut vel); if tr { println!("LOOP block kept {kept} err {:.6}", error(&lambda, &vel)); } kept }
                 {
                     self.solves += 1;
                     if error(&lambda, &vel) < cfg.converged {
@@ -1761,6 +1836,64 @@ impl Aba {
             }
             exact = (0..m).map(|r| vel_of(r, &lambda)).collect();
             self.residual = error(&lambda, &exact);
+            if swept == cfg.iterations {
+                // which kind is worst
+                let mut worst = (0.0, 0usize);
+                for r in 0..m {
+                    let mut one = lambda.clone();
+                    let _ = &mut one;
+                    let k = match kinds[r] { Kind::Normal{..} => 0, Kind::Tangent{..} => 1, Kind::Limit{..} => 2, Kind::Motor{..} => 3, Kind::Pull{..} => 4, _ => 5 };
+                    let v = exact[r];
+                    let err = match kinds[r] {
+                        Kind::Normal { .. } | Kind::Limit { .. } => if lambda[r] > 0.0 { (v - target[r]).abs() } else { (target[r] - v).max(0.0) },
+                        Kind::Tangent { contact, part } => { let n = r - part; let (a, b) = (lambda[n + 1], lambda[n + 2]);
+                            if (a * a + b * b).sqrt() < contacts[contact].friction * lambda[n] * (1.0 - 1e-6) { v.abs() } else { 0.0 } }
+                        Kind::Motor { caps, gamma, .. } => {
+                            let short = target[r] - v;
+                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
+                            let tol = 1e-12 * caps.h;
+                            let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
+                            let e = over.max(if lambda[r] >= hi - tol { (-short).max(0.0) } else if lambda[r] <= lo + tol { short.max(0.0) } else { short.abs() });
+                            if e > 1.0 { MOTOR_BIG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if over > 0.5 * e { MOTOR_BIG.fetch_add(1000000, std::sync::atomic::Ordering::Relaxed); } }
+                            e
+                        }
+                        _ => 0.0 };
+                    if err > worst.0 { worst = (err, k); }
+                }
+                prof::cnt(9, 1);
+                if TRACE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 4000 && !TRACED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let (mut l, mut v) = (lambda0.clone(), vel0.clone());
+                    let motors: Vec<usize> = (0..m).filter(|&r| matches!(kinds[r], Kind::Motor{..})).collect();
+                    println!("TRACE m={m} motors {motors:?}");
+                    for sw in 0..cfg.iterations {
+                        sweep(&mut l, &mut v);
+                        let mut line = format!("sw {sw} err {:.4}:", error(&l, &v));
+                        for &r in &motors {
+                            let Kind::Motor { caps, gamma, joint } = kinds[r] else { unreachable!() };
+                            let (lo, hi) = caps.bounds(&*model, v[r] - gamma * l[r], &rates);
+                            if sw + 1 == cfg.iterations { line += &format!(" (l-hi {:e} lo-l {:e} tol {:e})", l[r]-hi, lo-l[r], 1e-12*caps.h); }
+                            line += &format!(" [j{joint} l {:.5} lo {:.5} hi {:.5} v {:.3} tgt {:.3} rate {:.3} wrr {:.3} g {:.3}]", l[r], lo, hi, v[r], target[r], v[r]-gamma*l[r], w[r*m+r], gamma);
+                        }
+                        let mut per = [0.0f64; 4];
+                        for r in 0..m {
+                            let mut one = vec![0.0; m]; let _ = &mut one;
+                            let vv = v[r];
+                            let (k, e) = match kinds[r] {
+                                Kind::Normal { .. } => (0, if l[r] > 0.0 { (vv - target[r]).abs() } else { (target[r] - vv).max(0.0) }),
+                                Kind::Limit { .. } => (2, if l[r] > 0.0 { (vv - target[r]).abs() } else { (target[r] - vv).max(0.0) }),
+                                Kind::Tangent { contact, part } => { let n = r - part; let (a, b) = (l[n + 1], l[n + 2]);
+                                    (1, if (a * a + b * b).sqrt() < contacts[contact].friction * l[n] * (1.0 - 1e-6) { vv.abs() } else { 0.0 }) }
+                                Kind::Motor { caps, gamma, .. } => { let (lo, hi) = caps.bounds(&*model, vv - gamma * l[r], &rates);
+                                    let free = l[r] + (target[r] - vv) / w[r * m + r]; (3, (free.clamp(lo, hi) - l[r]).abs() * w[r * m + r]) }
+                                _ => (0, 0.0) };
+                            per[k] = per[k].max(e);
+                        }
+                        println!("sw {sw} err {:.6} N/T/L/M {per:.6?} motors {}", error(&l, &v), motors.len()); let _ = line;
+                    }
+                }
+                prof::cnt(10 + 0 * worst.1, 0);
+                WORST[worst.1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             if muscles.is_empty() || self.relinearised >= RELINEARISE_MAX {
                 break;
             }
@@ -1793,6 +1926,7 @@ impl Aba {
                 "a re-linearisation moved a muscle row's joints"
             );
             self.relinearised += 1;
+            
             for (r, kind) in kinds.iter_mut().enumerate() {
                 let pull = match *kind {
                     Kind::Pull { pull, .. } | Kind::Held { pull } if pull >= first => pull,
@@ -1816,6 +1950,8 @@ impl Aba {
                 w[r * m + r] += gamma - old;
             }
         }
+        prof::add(2, t0);
+        prof::cnt(4, self.sweeps as u64);
         self.apply_rows(rows.iter().zip(lambda.iter().copied()));
         self.warm.clear();
         self.warm_limits.clear();
@@ -2050,6 +2186,153 @@ impl Aba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fallen cat on its side or back with its limb drives pulling hard toward standing (muscle-capped),
+    /// recorded step by step and replayed: each step's cost on warm cap tables, deterministic.
+    #[test]
+    #[ignore]
+    fn fallen_replay() {
+        use crate::physcat::aba::harness;
+        use crate::physcat::body::BODY;
+        let dt = 1.0 / 240.0;
+        for (name, tree) in [("18", Tree::cat()), ("31", Tree::anatomy31())] {
+            for (label, turn) in [("standing", 0.0f64), ("side", 90.0), ("back", 175.0)] {
+                let mut aba = harness::stance(tree.clone(), Settings::default(), vec![crate::physcat::plant::ground()], Vec3::ZERO);
+                for i in 1..aba.n() {
+                    let seg = BODY.segments.iter().find(|s| s.name == aba.tree.links[i].name);
+                    if let (Some(h), Drive::Law { k, c, theta_eq, .. }) = (seg.and_then(|s| s.hinge), aba.drives[i]) {
+                        let boost = if turn == 0.0 { 1.0 } else { 4.0 };
+                        aba.drives[i] = Drive::Law { k: k * boost, c: c * boost, theta_eq, group: Some(h.group) };
+                    }
+                }
+                if turn != 0.0 {
+                    let q = DQuat::from_rotation_z(turn.to_radians());
+                    aba.root_rot = (q * aba.root_rot).normalize();
+                    aba.root_at.y = 0.12;
+                }
+                let base = aba.drives.clone();
+                let mut tape = Vec::new();
+                for step in 0..600 {
+                    if turn != 0.0 {
+                        let t = step as f64 * dt;
+                        for i in 1..aba.n() {
+                            if let Drive::Law { k, c, theta_eq, group: Some(g) } = base[i] {
+                                let wave = 0.7 * (std::f64::consts::TAU * 1.3 * t + i as f64).sin();
+                                aba.drives[i] = Drive::Law { k, c, theta_eq: theta_eq + wave, group: Some(g) };
+                            }
+                        }
+                    }
+                    if step >= 240 { tape.push(aba.clone()); }
+                    aba.step(dt);
+                }
+                let frames = tape.len() as f64 / 4.0;
+                let mut best = f64::MAX;
+                let (mut sweeps, mut rows, mut worst_res, mut pen, mut res) = (0, 0, 0.0f64, 0.0f64, Vec::new());
+                for round in 0..4 {
+                    let t = std::time::Instant::now();
+                    for a in &tape {
+                        let mut a = a.clone();
+                        a.step(dt);
+                        if round == 0 {
+                            sweeps += a.sweeps; rows += a.rows; worst_res = worst_res.max(a.residual);
+                            pen = pen.max(a.max_penetration); res.push(a.residual);
+                        }
+                    }
+                    best = best.min(t.elapsed().as_secs_f64());
+                }
+                // clone cost
+                let t = std::time::Instant::now();
+                for a in &tape { std::hint::black_box(a.clone()); }
+                let clone = t.elapsed().as_secs_f64();
+                res.sort_by(f64::total_cmp);
+                println!("exits {:?}", EXITS.each_ref().map(|a| a.swap(0, std::sync::atomic::Ordering::Relaxed)));
+                println!("worst kinds N/T/L/M {:?} motor big {}", WORST.each_ref().map(|a| a.swap(0, std::sync::atomic::Ordering::Relaxed))[..4].to_vec(), MOTOR_BIG.swap(0, std::sync::atomic::Ordering::Relaxed));
+                let n = tape.len() as f64;
+                println!("{name} {label}: {:.3} ms/fr (clone {:.3}) | last-substep sweeps {:.1} rows {:.1} | residual median {:.5} p90 {:.5} worst {:.4} | pen {:.5} | end y {:.3}",
+                    (best - clone) * 1e3 / frames, clone * 1e3 / frames, sweeps as f64 / n, rows as f64 / n, res[res.len() / 2], res[res.len() * 9 / 10], worst_res, pen, aba.root_at.y);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn table_fill_cost() {
+        use crate::physcat::muscle::Group;
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for g in [Group::Shoulder, Group::Elbow, Group::Hip, Group::Knee, Group::Ankle] {
+            let tg = std::time::Instant::now();
+            for a in -100..=100 {
+                let theta = a as f64 * 2f64.to_radians();
+                for r in -36..=36 {
+                    let rate = 2.0 * (r as f64 * 0.125).sinh();
+                    crate::physcat::aba::caps::hill_cap(g, theta, rate);
+                    crate::physcat::aba::caps::hill_cap(g, theta, -rate);
+                    n += 1;
+                }
+            }
+            println!("{g:?}: {:.2} s", tg.elapsed().as_secs_f64());
+        }
+        println!("all {n} reads: {:.2} s", t.elapsed().as_secs_f64());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_shove_cost() {
+        for round in 0..2 {
+        println!("round {round}");
+        let mut live = crate::physcat::Live::new(crate::physcat::gains());
+        let i = crate::physcat::Intent::default();
+        for _ in 0..240 { live.step(i); }
+        live.push(Vec3::X * 0.5);
+        for sec in 0..6 {
+            prof::take();
+            let t = std::time::Instant::now();
+            for _ in 0..240 { live.step(i); }
+            let ms = t.elapsed().as_secs_f64() * 1e3 / 60.0;
+            let p = prof::take();
+            let f = |k: usize| p[k] as f64 * 1e-6 / 60.0;
+            let subs = p[6] as f64;
+            println!("  free {:.3} (aba {:.3}, box_over_cap {:.3}) free-motion runs/substep {:.1} | caps {:.3} ms/fr, {:.0} calls/fr | rows/solve {:.1} motors/solve {:.1}", f(8), f(7), f(11), p[5] as f64 / 480.0, f(13), p[12] as f64 / 60.0, p[14] as f64 / subs, p[15] as f64/subs);
+            println!("  motor big {}", MOTOR_BIG.swap(0, std::sync::atomic::Ordering::Relaxed));
+            println!("  capped solves/fr {:.1} worst kinds N/T/L/M/P {:?}", p[9] as f64/60.0, WORST.each_ref().map(|a| a.swap(0, std::sync::atomic::Ordering::Relaxed)));
+            println!("t+{sec}s fell {:?}: {ms:.3} ms/fr | contacts {:.3} delassus {:.3} pgs {:.3} substep {:.3} | solves/substep {:.2} contacts/solve {:.1} rows/solve {:.1} sweeps/solve {:.1}",
+                live.fell_at(), f(0), f(1), f(2), f(3), subs / 480.0, p[5] as f64 / subs, p[7] as f64 / subs, p[4] as f64 / subs);
+        }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn fallen_frame_cost() {
+        use crate::physcat::aba::harness;
+        for (name, tree) in [("18", Tree::cat()), ("31", Tree::anatomy31())] {
+            for (label, turn) in [("standing", 0.0f64), ("side", 90.0), ("back", 175.0)] {
+                let mut aba = harness::stance(tree.clone(), Settings::default(), vec![crate::physcat::plant::ground()], Vec3::ZERO);
+                if turn != 0.0 {
+                    let q = DQuat::from_rotation_z(turn.to_radians());
+                    aba.root_rot = (q * aba.root_rot).normalize();
+                    aba.root_at.y = 0.12;
+                    for i in 1..aba.n() {
+                        if aba.tree.is_sling(i) { continue; }
+                        aba.drives[i] = Drive::Law { k: 0.4, c: 0.12, theta_eq: aba.q[i], group: None };
+                    }
+                }
+                let dt = 1.0 / 240.0;
+                for _ in 0..480 { aba.step(dt); }
+                prof::take();
+                let frames = 60;
+                let t = std::time::Instant::now();
+                for _ in 0..frames * 4 { aba.step(dt); }
+                let ms = t.elapsed().as_secs_f64() * 1e3 / frames as f64;
+                let p = prof::take();
+                let f = |k: usize| p[k] as f64 * 1e-6 / frames as f64;
+                let subs = p[6] as f64;
+                println!("{name} {label}: {ms:.3} ms/fr | contacts {:.3} delassus {:.3} pgs {:.3} substep {:.3} | solves/substep {:.2} contacts/solve {:.1} rows/solve {:.1} sweeps/solve {:.1} | y {:.3} pen {:.5} resid {:.5}",
+                    f(0), f(1), f(2), f(3), subs / (frames as f64 * 8.0), p[5] as f64 / subs, p[7] as f64 / subs, p[4] as f64 / subs, aba.root_at.y, aba.max_penetration, aba.residual);
+            }
+        }
+    }
 
     /// Inverse dynamics (Featherstone 2008 Table 5.1, floating base) on the ABA's accelerations gives back
     /// the joint forces it was given, and no force on the free root: on the 18-body cat, and on the
