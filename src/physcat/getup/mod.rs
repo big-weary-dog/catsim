@@ -475,6 +475,10 @@ pub struct Getup {
     t: f64,
     /// Girdle heights when `StandFore` / `StandAll` started.
     rise_from: [f64; 2],
+    /// Elapsed `StandFore` duration carried into `StandAll` so the fore-girdle rise ramp is continuous.
+    fore_t0: f64,
+    /// True once `Gather`'s initial unweighting tuck has cleared (or was not needed).
+    gather_tucked: bool,
     /// Continuous time standing criteria have held, s.
     stood_for: f64,
 }
@@ -586,6 +590,8 @@ impl Getup {
             phase_t: 0.0,
             t: 0.0,
             rise_from: [girdles[0].stand_m, girdles[1].stand_m],
+            fore_t0: 0.0,
+            gather_tucked: false,
             stood_for: 0.0,
         }
     }
@@ -697,7 +703,14 @@ impl Getup {
                 dir,
                 untwist: false,
             };
+        } else if down.paws_loaded >= 4 && down.com_above_paws_m > 0.65 * self.standing_com_m {
+            // Already upright with all four paws loaded (e.g. forward shove): stabilize directly
+            // without tucking limbs into Gather (which can rear the forequarters up).
+            self.rise_from = self.girdle_heights(aba, &states);
+            self.fore_t0 = 0.0;
+            self.phase = Phase::StandAll;
         } else {
+            self.gather_tucked = false;
             self.phase = Phase::Gather;
         }
     }
@@ -706,6 +719,9 @@ impl Getup {
         if self.phase != next {
             self.phase = next;
             self.phase_t = 0.0;
+            if next == Phase::Gather {
+                self.gather_tucked = false;
+            }
         }
     }
 
@@ -730,23 +746,32 @@ impl Getup {
             }
         }
 
-        // Phase transitions.
+        // Phase transitions — state-triggered by trunk orientation, paw contact force, and girdle
+        // height; time is used only as a failure limit that aborts and retries (Pellis et al. 1991,
+        // 1997 cephalocaudal contact righting: head/forequarters rotate to prone first, then spine
+        // untwists to bring hindquarters sternal; Feeney et al. 2007 quadruped sit-to-stand).
         let pelvis_roll = body_roll(states[self.pelvis].1);
         let thorax_roll = body_roll(states[self.thorax].1);
         let pelvis_up = (states[self.pelvis].1 * DVec3::Y).y;
         let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
-        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 22°)
-        // so Gather never interrupts the roll mid-way while the pelvis is still at 35°.
-        let sternal = thorax_roll.abs() < 22.0_f64.to_radians()
-            && pelvis_roll.abs() < 22.0_f64.to_radians()
+        let (_, _, com_v) = centre_of_mass(aba, &states);
+        let pelvis_ang = states[self.pelvis].3.length();
+        // Sternal reached by trunk roll and pitch (both girdles flat < 24°, upright, level pitch).
+        let sternal = pelvis_up > 0.50
             && thorax_up > 0.50
-            && pelvis_up > 0.50;
+            && down.pitch_rad.abs() < 35.0_f64.to_radians()
+            && thorax_roll.abs() < 24.0_f64.to_radians()
+            && pelvis_roll.abs() < 24.0_f64.to_radians();
 
         match self.phase {
             Phase::Standing => {}
-            Phase::RollToSternal { dir, untwist: _ } => {
+            Phase::RollToSternal { dir, untwist } => {
                 if sternal {
                     self.set_phase(Phase::Gather);
+                } else if !untwist && thorax_roll.abs() < 65.0_f64.to_radians() {
+                    // Cephalocaudal sequence (Pellis et al. 1991, 1997): forequarters past lateral,
+                    // now untwist spine so hindquarters follow to sternal.
+                    self.phase = Phase::RollToSternal { dir, untwist: true };
                 } else if self.phase_t > 0.45
                     && pelvis_roll.abs() < 145.0_f64.to_radians()
                     && thorax_roll.abs() < 145.0_f64.to_radians()
@@ -754,19 +779,24 @@ impl Getup {
                     && choose_roll_dir(thorax_roll) != dir
                 {
                     // Tumbling momentum carried both girdles past ±180° onto the other side:
-                    // switch roll direction to the new shortest path toward sternal.
+                    // abort and retry toward the new shortest path.
                     self.set_phase(Phase::RollToSternal {
                         dir: choose_roll_dir(pelvis_roll),
                         untwist: false,
                     });
-                } else if self.phase_t > self.tuning.roll.t3 + 0.15
-                    && pelvis_roll.abs() > 135.0_f64.to_radians()
-                {
-                    // Break supine deadlock if still upside-down after a full roll cycle [E].
-                    self.set_phase(Phase::RollToSternal {
-                        dir: -dir,
+                } else if self.phase_t > self.tuning.roll.t3 + 0.55 {
+                    // Failure limit [E]: roll cycle failed to reach sternal — abort and retry
+                    // (flipping direction if stuck supine past 135°).
+                    let next_dir = if pelvis_roll.abs() > 135.0_f64.to_radians() {
+                        -dir
+                    } else {
+                        choose_roll_dir(thorax_roll)
+                    };
+                    self.phase = Phase::RollToSternal {
+                        dir: next_dir,
                         untwist: false,
-                    });
+                    };
+                    self.phase_t = 0.0;
                 }
             }
             Phase::Gather => {
@@ -778,37 +808,51 @@ impl Getup {
                         dir,
                         untwist: false,
                     });
+                } else if self.stood_for >= self.tuning.settle_s {
+                    self.set_phase(Phase::HandOff);
                 } else {
-                    let paws = self.paws(aba, &states);
-                    let fore_near = [0, 1]
-                        .iter()
-                        .filter(|&&l| {
-                            let g = ground_under(&aba.obstacles, paws[l].0);
-                            (paws[l].0.y - g).abs() < 0.05
-                                || aba.paw_forces[l].y > 0.02 * self.weight
-                        })
-                        .count();
-                    let hind_near = [2, 3]
-                        .iter()
-                        .filter(|&&l| {
-                            let g = ground_under(&aba.obstacles, paws[l].0);
-                            (paws[l].0.y - g).abs() < 0.05
-                                || aba.paw_forces[l].y > 0.02 * self.weight
-                        })
-                        .count();
+                    // State-triggered Gather -> StandFore:
+                    // 1. Brief unweighting tuck clears post-roll/splayed paws from floor friction
+                    //    once flat and still.
+                    // 2. Once untucked, wait until spine is straightened and limbs reach the gather
+                    //    crouch at stance abduction width with low body speed — no fallthrough timer.
                     let pitch_ok = down.pitch_rad > -25.0_f64.to_radians();
-                    let roll_ok = pelvis_roll.abs() < 28.0_f64.to_radians()
-                        && thorax_roll.abs() < 28.0_f64.to_radians();
-                    if (self.phase_t >= self.tuning.gather_min_s
-                        && fore_near >= 1
-                        && hind_near >= 1
-                        && pitch_ok
-                        && roll_ok)
-                        || (self.phase_t >= self.tuning.gather_max_s && roll_ok)
-                        || self.phase_t >= self.tuning.gather_max_s + 0.35
+                    let roll_ok = pelvis_roll.abs() < 18.0_f64.to_radians()
+                        && thorax_roll.abs() < 18.0_f64.to_radians();
+                    let settled = com_v.length() < 0.25 && pelvis_ang < 1.2;
+                    let flat_and_still = pelvis_roll.abs() < 15.0_f64.to_radians()
+                        && thorax_roll.abs() < 15.0_f64.to_radians()
+                        && com_v.length() < 0.25
+                        && pelvis_ang < 1.0;
+                    if !self.gather_tucked {
+                        if flat_and_still
+                            && ((down.paws_loaded == 0 && self.limbs_near_tuck(aba, 0.35))
+                                || self.phase_t > 0.40)
+                        {
+                            self.gather_tucked = true;
+                        }
+                    } else if pitch_ok
+                        && roll_ok
+                        && settled
+                        && self.spine_straight(aba, 0.25)
+                        && self.limbs_near(aba, &self.tuning.gather, 0.42)
+                        && self.limbs_settled(aba, 1.2)
                     {
                         self.rise_from = self.girdle_heights(aba, &states);
                         self.set_phase(Phase::StandFore);
+                    }
+                    if self.phase == Phase::Gather && self.phase_t > 1.20 {
+                        // Failure limit [E]: failed to gather paws — abort and retry.
+                        if pelvis_roll.abs() > 30.0_f64.to_radians()
+                            || thorax_roll.abs() > 30.0_f64.to_radians()
+                        {
+                            self.set_phase(Phase::RollToSternal {
+                                dir: choose_roll_dir(thorax_roll),
+                                untwist: false,
+                            });
+                        } else {
+                            self.phase_t = 0.0;
+                        }
                     }
                 }
             }
@@ -821,9 +865,26 @@ impl Getup {
                         dir,
                         untwist: false,
                     });
-                } else if self.phase_t >= self.tuning.fore_lead_s {
-                    self.rise_from[1] = self.girdle_heights(aba, &states)[1];
-                    self.set_phase(Phase::StandAll);
+                } else if self.stood_for >= self.tuning.settle_s {
+                    self.set_phase(Phase::HandOff);
+                } else {
+                    // State-triggered StandFore -> StandAll: fore girdle has lifted by 15 mm
+                    // with at least one fore paw loaded — no fallthrough timer.
+                    let h = self.girdle_heights(aba, &states);
+                    let fore_loaded = [0, 1]
+                        .into_iter()
+                        .filter(|&l| aba.paw_forces[l].y > 0.02 * self.weight)
+                        .count();
+                    let fore_target =
+                        (self.rise_from[0] + 0.015).min(0.80 * self.girdles[0].stand_m);
+                    if fore_loaded >= 1 && h[0] >= fore_target {
+                        self.fore_t0 = self.phase_t.min(0.14);
+                        self.rise_from[1] = h[1];
+                        self.set_phase(Phase::StandAll);
+                    } else if self.phase_t > 0.60 {
+                        // Failure limit [E]: forequarters stalled — abort back to Gather.
+                        self.set_phase(Phase::Gather);
+                    }
                 }
             }
             Phase::StandAll => {
@@ -842,6 +903,9 @@ impl Getup {
             Phase::HandOff => {}
         }
 
+        // Clear any stale drives left by a prior controller (e.g. axial hold on shoulder slings)
+        // before writing get-up's own drives for the active phase.
+        aba.drives.fill(Drive::Free);
         // Compute and apply muscle-capped joint drives for the active phase.
         match self.phase {
             Phase::Standing | Phase::HandOff => self.drive_stance_hold(aba, &states),
@@ -859,6 +923,61 @@ impl Getup {
         } else {
             Status::Active(self.phase)
         }
+    }
+
+    /// True when all spine roll and yaw hinges are within `max_err_rad` of neutral standing posture.
+    fn spine_straight(&self, aba: &Aba, max_err_rad: f64) -> bool {
+        (1..aba.n()).all(|i| {
+            !matches!(self.axial[i], Some(Axial::SpineRoll | Axial::SpineYaw))
+                || (aba.q[i] - self.stand[i]).abs() < max_err_rad
+        })
+    }
+
+    /// True when the four limbs' mean joint-angle speed is below `max_qd_rads`.
+    fn limbs_settled(&self, aba: &Aba, max_qd_rads: f64) -> bool {
+        let mut sum_qd = 0.0;
+        let mut count = 0usize;
+        for leg in &self.legs {
+            for &(i, _, _) in &leg.hinges {
+                sum_qd += aba.qd[i].abs();
+                count += 1;
+            }
+        }
+        count > 0 && (sum_qd / count as f64) < max_qd_rads
+    }
+
+    /// True when the four limbs' mean joint-angle error relative to `roll_tuck` (with tucked
+    /// abduction `-0.35`) is below `max_err_rad`.
+    fn limbs_near_tuck(&self, aba: &Aba, max_err_rad: f64) -> bool {
+        let mut sum_err = 0.0;
+        let mut count = 0usize;
+        for leg in &self.legs {
+            for &(i, _, role) in &leg.hinges {
+                let l = &aba.tree.links[i];
+                let abd = share_angle(-0.35, l.lo, l.hi);
+                let target =
+                    clamp_to_range(pose_angle(role, &self.tuning.roll_tuck, abd), l.lo, l.hi);
+                sum_err += (aba.q[i] - target).abs();
+                count += 1;
+            }
+        }
+        count > 0 && (sum_err / count as f64) < max_err_rad
+    }
+
+    /// True when the four limbs' mean joint-angle error relative to `pose` (with `stand` abduction)
+    /// is below `max_err_rad`.
+    fn limbs_near(&self, aba: &Aba, pose: &Pose, max_err_rad: f64) -> bool {
+        let mut sum_err = 0.0;
+        let mut count = 0usize;
+        for leg in &self.legs {
+            for &(i, _, role) in &leg.hinges {
+                let l = &aba.tree.links[i];
+                let target = clamp_to_range(pose_angle(role, pose, self.stand[i]), l.lo, l.hi);
+                sum_err += (aba.q[i] - target).abs();
+                count += 1;
+            }
+        }
+        count > 0 && (sum_err / count as f64) < max_err_rad
     }
 
     fn girdle_heights(&self, aba: &Aba, states: &States) -> [f64; 2] {
@@ -930,27 +1049,17 @@ impl Getup {
         }
     }
 
-    fn drive_roll(&self, aba: &mut Aba, states: &States, dir: f64, _pelvis_ready: bool) {
+    fn drive_roll(&self, aba: &mut Aba, states: &States, dir: f64, untwist: bool) {
         let tune = self.tuning;
         let plan = tune.roll;
-        // Smooth 3-keyframe cranial-first dynamic roll:
+        // Smooth 3-keyframe cranial-first dynamic roll (Pellis et al. 1991, 1997):
         // [0..t1]: neutral -> k1 (wind-up), [t1..t2]: k1 -> k2 (forequarters to sternal),
-        // [t2..t3]: k2 -> k3 (spine untwist, hindquarters follow to sternal),
-        // [t3..t3+0.40]: hold k3, then cycle smoothly ONLY if still far from sternal.
-        let near_sternal = body_roll(states[self.thorax].1).abs() < 30.0_f64.to_radians()
-            && body_roll(states[self.pelvis].1).abs() < 40.0_f64.to_radians();
-        let cycle = plan.t3 + 0.40;
-        let tc = if near_sternal && self.phase_t >= plan.t3 {
-            plan.t3
-        } else {
-            self.phase_t % cycle
-        };
-        let key = if self.phase_t < plan.t1 {
-            let u = smoothstep(self.phase_t / plan.t1.max(0.05));
-            RollKey::lerp(RollKey::from_slice(&[0.0; RollKey::N]), plan.k1, u)
-        } else if tc < plan.t1 {
+        // [t2..t3]: k2 -> k3 (spine untwist, hindquarters follow to sternal), then hold k3
+        // (abort/retry is handled by step()'s failure timeout, never by silent modulo wrapping).
+        let tc = self.phase_t.min(plan.t3);
+        let mut key = if tc < plan.t1 {
             let u = smoothstep(tc / plan.t1.max(0.05));
-            RollKey::lerp(plan.k3, plan.k1, u)
+            RollKey::lerp(RollKey::from_slice(&[0.0; RollKey::N]), plan.k1, u)
         } else if tc < plan.t2 {
             let u = smoothstep((tc - plan.t1) / (plan.t2 - plan.t1).max(0.05));
             RollKey::lerp(plan.k1, plan.k2, u)
@@ -958,6 +1067,18 @@ impl Getup {
             let u = smoothstep((tc - plan.t2) / (plan.t3 - plan.t2).max(0.05));
             RollKey::lerp(plan.k2, plan.k3, u)
         };
+        // Once k3 has completed (`phase_t > t3`) and the pelvis is near sternal (< 40°),
+        // progressively untwist the spine roll/yaw to neutral over 0.30 s so k3 never holds the
+        // thorax tilted at ~35° when the cat rolled from a live dynamic fall.
+        if untwist
+            && self.phase_t > plan.t3
+            && body_roll(states[self.pelvis].1).abs() < 40.0_f64.to_radians()
+        {
+            let u = smoothstep((self.phase_t - plan.t3) / 0.30);
+            let twist_scale = 1.0 - u;
+            key.spine_roll *= twist_scale;
+            key.spine_yaw *= twist_scale;
+        }
 
         let lumbar_s = mean_strength(Group::Lumbar);
         for i in 1..aba.n() {
@@ -1250,7 +1371,7 @@ impl Getup {
             } else {
                 0.0
             };
-            let need_tuck = flat_and_still && self.phase_t < 0.24;
+            let need_tuck = flat_and_still && !self.gather_tucked;
             let push_y = if grounded {
                 (base_y + if is_left { roll_df } else { -roll_df }).max(0.0)
             } else {
@@ -1352,11 +1473,12 @@ impl Getup {
             };
         }
 
-        // Progress [0..1] for fore girdle (0) and hind girdle (1): fore leads by `fore_lead_s`.
+        // Progress [0..1] for fore girdle (0) and hind girdle (1): fore continues smoothly from
+        // where `StandFore` loaded the front paws / started lifting.
         let u_fore = if fore_only {
             (self.phase_t / tune.rise_s).clamp(0.0, 1.0)
         } else {
-            ((self.phase_t + tune.fore_lead_s) / tune.rise_s).clamp(0.0, 1.0)
+            ((self.phase_t + self.fore_t0) / tune.rise_s).clamp(0.0, 1.0)
         };
         let u_hind = if fore_only {
             0.0
@@ -1377,8 +1499,8 @@ impl Getup {
             } else {
                 0.0
             };
-            let target = self.rise_from[k] + (gd.stand_m * 1.04 - self.rise_from[k]) * s;
-            let rate = (gd.stand_m * 1.04 - self.rise_from[k]) * ds;
+            let target = self.rise_from[k] + (gd.stand_m - self.rise_from[k]) * s;
+            let rate = (gd.stand_m - self.rise_from[k]) * ds;
             gd.mass * (g + w * w * (target - heights[k]) + 2.0 * w * (rate - v.y)).max(0.0)
         });
 
@@ -1409,7 +1531,7 @@ impl Getup {
             let r = body_roll(states[link_idx].1);
             let z = (states[link_idx].1 * DVec3::Z).normalize_or(DVec3::Z);
             let w = states[link_idx].3.dot(z);
-            ((0.40 * r + 0.07 * w) * self.weight)
+            ((0.40 * r + 0.12 * w) * self.weight)
                 .clamp(-max_share * self.weight, max_share * self.weight)
         };
         let roll_df_fore = girdle_roll_df(self.thorax, 0.15);

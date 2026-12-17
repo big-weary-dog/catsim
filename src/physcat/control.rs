@@ -558,6 +558,21 @@ impl Controller {
         self
     }
 
+    /// Resets the controller to a fresh stance state from the cat's current pose and paw loads:
+    /// integrators zeroed, scheduler in stance, delay buffers cleared, and paw targets at the
+    /// current paws (used on hand-off from `physcat::getup`).
+    pub fn reset(&mut self, sensed: &Sensed) {
+        let body = &*BODY;
+        let in_contact = sensed.load.map(|l| l >= CONTACT_BW);
+        let mut fresh = Self::new(self.gains, self.standing_height).spawned(in_contact);
+        fresh.filtered = sensed.load.map(f64::from);
+        fresh.planned = std::array::from_fn(|l| {
+            let (c, r) = paw_centre(body, &sensed.segments, l);
+            c - Vec3::Y * r
+        });
+        *self = fresh;
+    }
+
     /// Debounces this step's loads into the contact states.
     fn update_contact(&mut self, load: [f32; 4]) {
         for (leg, &load) in load.iter().enumerate() {
