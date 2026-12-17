@@ -157,19 +157,22 @@ fn report() {
     let reference = CatReference::get();
     let plan = Plan::tuned();
     let step_s = step();
+    let keep_momentum = std::env::var("RIGHTING_KEEP_MOMENTUM").as_deref() != Ok("0");
+    let caps = super::super::aba::caps::Caps::current();
     let tree = Tree::anatomy31();
     let stand = standing_height();
     let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * Settings::default().gravity;
     let mut md = String::new();
     let _ = writeln!(
         md,
-        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step. Released on its back, at rest, zero angular momentum.\n",
+        "# Air righting on the ABA: measurements\n\nStep {:.3} ms ({}), one substep a step, caps `{caps:?}`, momentum keeping {}. Released on its back, at rest, zero angular momentum.\n",
         step_s * 1e3,
         if step_s == ENGINE_STEP_S {
             "the engine's 240 Hz × 2"
         } else {
             "fine, exploratory"
-        }
+        },
+        if keep_momentum { "on" } else { "off" }
     );
 
     // 1. Flight: rotation against time, the sequence, momentum.
@@ -177,6 +180,7 @@ fn report() {
         &plan,
         Run {
             step_s,
+            keep_momentum,
             ..Run::flight(0.45)
         },
     );
@@ -308,6 +312,7 @@ fn report() {
             &plan,
             Run {
                 step_s,
+                keep_momentum,
                 // Past the free fall: the reaching limbs are flexed, so the paws are higher than standing.
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.2)
             },
@@ -367,6 +372,7 @@ fn report() {
                 &plan,
                 Run {
                     step_s,
+                    keep_momentum,
                     yielding,
                     ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 1.0)
                 },
@@ -388,16 +394,16 @@ fn report() {
                 if righted { "yes" } else { "no" },
                 if stood { "yes" } else { "no" },
             );
-            if cm == 100 && label == "yield" {
+            if label == "yield" {
                 for (v, name) in [(View::Side, "side"), (View::End, "end")] {
                     draw::gif(
                         &tree,
                         &t,
                         v,
-                        &format!("1 m drop, {name}"),
+                        &format!("{cm} cm drop, {name}"),
                         5,
                         2,
-                        &out.join(format!("righting-1m-{name}.gif")),
+                        &out.join(format!("righting-{cm}cm-{name}.gif")),
                     )
                     .expect("gif");
                 }
@@ -415,6 +421,7 @@ fn report() {
             &plan,
             Run {
                 step_s,
+                keep_momentum,
                 ..Run::from_height(h, (2.0 * h / 9.81).sqrt() + 0.4)
             },
         );
