@@ -397,6 +397,8 @@ struct Harness {
     /// Wall time in the plant's steps, s.
     solver_seconds: f64,
     spawned_in_contact: [bool; 4],
+    /// Present on 31-body `Live::on31` harnesses so `Harness::control` yields the plant while get-up owns it.
+    getup: Option<clips::GetupHandle>,
 }
 
 /// Runs `scene` with `gains` on this process's engine (`Engine::current`); with `record`, keeps a record
@@ -638,6 +640,7 @@ impl Harness {
             max_penetration: None,
             solver_seconds: 0.0,
             spawned_in_contact: st.in_contact,
+            getup: None,
         }
     }
 
@@ -688,6 +691,19 @@ impl Harness {
 
     /// The controller, and the plant's hinge laws set from its commands.
     fn control(&mut self) {
+        if self.getup.as_ref().is_some_and(|g| g.get().active) {
+            // One owner of the plant at a time: while get-up is active, do not step the stance
+            // controller. On hand-off, reset it to a fresh stance state from the current pose.
+            self.plant.drive(&[]);
+            if !self.getup.as_ref().is_some_and(|g| g.get().active) {
+                let segments = self.plant.states();
+                self.controller.reset(&Sensed {
+                    segments,
+                    load: self.load,
+                });
+            }
+            return;
+        }
         let t = self.step as f32 / PHYSICS_HZ as f32;
         let segments = self.plant.states();
         let intent = self.scene.intent(t);

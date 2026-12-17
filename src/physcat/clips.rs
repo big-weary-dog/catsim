@@ -203,6 +203,7 @@ impl super::Live {
         let st = super::standing(scene.yaw, super::DROP_M, layout.floor, layout.offset);
         let next = NextLevel::default();
         let report = GetupHandle::default();
+        harness.getup = Some(report.clone());
         harness.plant = Box::new(AbaCat31::new(
             Settings {
                 pad: Some(Pad::cat()),
@@ -217,6 +218,53 @@ impl super::Live {
             Some(report.clone()),
         ));
         (Self(harness), next, report)
+    }
+
+    /// Test-only `Live::on31` initialized to an explicit `Aba` state (e.g. a seeded fallen pose from
+    /// `getup::scenes`) so scene-vs-`Live` parity tests run the exact same starting state through the
+    /// live game's `Harness` + `AbaCat31` + `Getup` stack.
+    #[cfg(test)]
+    pub(crate) fn on31_from_aba(gains: super::Gains, aba: Aba) -> (Self, GetupHandle) {
+        let layout = super::plant::Layout {
+            floor: 0.0,
+            offset: Vec3::ZERO,
+            boxes: aba.obstacles.clone(),
+        };
+        let scene = super::Scene {
+            name: "live-parity",
+            seconds: f32::INFINITY,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        let bare = super::plant::Layout {
+            boxes: Vec::new(),
+            ..layout.clone()
+        };
+        let mut harness = super::Harness::new(
+            super::plant::Engine::Aba,
+            &scene,
+            gains,
+            super::DROP_M,
+            &bare,
+            false,
+        );
+        let st = super::standing(scene.yaw, super::DROP_M, layout.floor, layout.offset);
+        let next = NextLevel::default();
+        let report = GetupHandle::default();
+        let mut cat = AbaCat31::new(
+            aba.settings,
+            st.pose[REAR],
+            &st.angles,
+            aba.obstacles.clone(),
+            next,
+            true,
+            Some(report.clone()),
+        );
+        cat.aba = aba;
+        harness.getup = Some(report.clone());
+        harness.plant = Box::new(cat);
+        (Self(harness), report)
     }
 
     /// A pure torque impulse (N·m·s, body world) applied across the trunk over the next physics step,
@@ -282,9 +330,8 @@ fn hill_caps31(tree: &Tree) -> Arc<dyn CapModel> {
 /// sagittal lumbar pitch) and none for the 42 axial hinges of `Tree::anatomy31` (`lumbar_1..3`,
 /// `thorax_1..2`, `neck_1..2`, `head`, `tail_1..6` × pitch/yaw/roll). While standing (`hold_axial = true`),
 /// those 42 axial hinges are held at rest (`theta_eq = 0`) with the production `FRONT` command's `(k, c)`
-/// capped by `Group::Lumbar`. This is a deviation, not a controller; the cited fix is a spine/neck/tail
-/// controller (queued after). When `physcat-getup`'s symmetric axial roll/yaw muscle group lands, cap
-/// roll/yaw with it instead of `Group::Lumbar`.
+/// capped by `Group::Lumbar` on pitch hinges and symmetric `Group::AxialRollYaw` on roll/yaw hinges. This
+/// is a deviation, not a controller; the cited fix is a spine/neck/tail controller (queued after).
 /// Duration over which a `torque_impulse` is spread across `aba.applied`, s (smooth enough to tip the
 /// cat cleanly onto its side or back without shocking individual spine/limb joints).
 const TORQUE_PULSE_STEPS: u32 = 29; // ~0.12 s at 240 Hz
@@ -298,7 +345,7 @@ pub(crate) struct AbaCat31 {
     front_lump: Vec<(usize, f64)>,
     trunk_core: Vec<(usize, f64)>,
     limb_groups: Vec<Option<Group>>,
-    axial_links: Vec<usize>,
+    axial_links: Vec<(usize, Group)>,
     weight: f64,
     next: NextLevel,
     hold_axial: bool,
@@ -338,7 +385,18 @@ impl AbaCat31 {
             limb_groups[link] = s.hinge.map(|h| h.group);
             angles[link] = f64::from(angles18[seg]);
         }
-        let axial_links: Vec<usize> = (1..tree.links.len()).filter(|&i| !is_limb[i]).collect();
+        let axial_links: Vec<(usize, Group)> = (1..tree.links.len())
+            .filter(|&i| !is_limb[i])
+            .map(|i| {
+                let name = &tree.links[i].name;
+                let group = if name.ends_with(".roll") || name.ends_with(".yaw") {
+                    Group::AxialRollYaw
+                } else {
+                    Group::Lumbar
+                };
+                (i, group)
+            })
+            .collect();
         let table = Table::get();
         let lump_of = |key: &str| -> Vec<(usize, f64)> {
             let ids = &table.lumps[key];
@@ -484,21 +542,20 @@ impl Plant for AbaCat31 {
                 None => Drive::Free,
             };
         }
-        let axial_drive = if self.hold_axial {
-            match commands[FRONT] {
-                Some(c) => Drive::Law {
-                    k: f64::from(c.k),
-                    c: f64::from(c.c),
-                    theta_eq: 0.0,
-                    group: Some(Group::Lumbar),
-                },
-                None => Drive::Free,
-            }
-        } else {
-            Drive::Free
-        };
-        for &link in &self.axial_links {
-            self.aba.drives[link] = axial_drive;
+        for &(link, group) in &self.axial_links {
+            self.aba.drives[link] = if self.hold_axial {
+                match commands[FRONT] {
+                    Some(c) => Drive::Law {
+                        k: f64::from(c.k),
+                        c: f64::from(c.c),
+                        theta_eq: 0.0,
+                        group: Some(group),
+                    },
+                    None => Drive::Free,
+                }
+            } else {
+                Drive::Free
+            };
         }
         self.update_report();
     }
