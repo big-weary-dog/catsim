@@ -224,7 +224,7 @@ sees every stance begin.
 
 | Scene | Script (v*, ψ* = 0, perturbations) |
 |---|---|
-| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; 18 s in all |
+| `p-stand` | 10 s standing, then platform translations: to the left at 10 s, back-left (45°) at 14 s; then 0.1 BW tows for 1 s, forward at 18 s and to the right at 20 s; 22 s in all |
 | `p-push-strong` | measured, not gated: Δv 0.5 m/s impulses on the trunk halves, lateral at 10 s and rear at 14 s; 18 s |
 | `p-walk` | 0.6 m/s for 40 s |
 | `p-sweep` | 3 s at 0.2 m/s; ramp to 4.6 m/s at 0.05 m/s²; 3 s hold; ramp back to 0.2 m/s; 182 s in all |
@@ -239,6 +239,12 @@ place under it, so G1 tests that feet-in-place response. G1's push was earlier a
 trunk halves: 0.35 m/s whole body, about 2.3× the platform's peak, which needs a step. It is kept as
 `p-push-strong`, a stepping regime with no cat data, reported and not gated. Slip in the objective is the paw's
 speed over the ground's.
+
+**Tows** are a test device, not cat data [E]: a steady 0.1 BW horizontal force on the trunk's centre of mass
+(shared between the halves by mass) for 1 s. A load of known size makes the stance push back on the ground by as
+much, so the wrench gate (§9.1 item 8) measures force realisation where the command is large; the platform
+translations alone are answered with under 0.05 BW. G1's recovery clause and the objective's recovery term are
+judged on the translations only.
 
 **Determinism.** `p-stand` runs twice in one process, and the two recordings must be byte-identical. A difference is
 a bug to find, not a feature flag.
@@ -275,14 +281,17 @@ change, and their current callers pass today's values:
 
 **Objectives.** None contains a reference metric. Every objective includes `p-stand`, with the stand condition as a
 constraint, so a later re-tune cannot break G1.
-- **P0:** `p-stand` only.
+- **P0:** `p-stand` only. Its standing V also holds the stand gates' clauses, measured as they measure them, so
+  no optimum sits outside them: the hips' height against `stance_hip_height`, the paw track's 5 mm pin, the stance
+  hinges' 5° limit margin and the load split's ±0.05. (Without them P0 found a crouch on the joint limits: a
+  limit's reaction costs no work or activation.)
 - **P1:** plus `p-walk`. The terms are velocity and heading tracking, falls, mechanical cost of transport, head
   angular speed and slip.
 - **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
 
 **Budget.** About 4 500 rollouts (40 gains, population 15, 300 generations). A step costs about **0.65 ms** at 32
 substeps on the patched engine with three hinge passes (0.5 ms with one, measured by `physcat-body`), not the 0.15 ms
-first assumed. An 18 s `p-stand` rollout takes about 2.3 s, so a 15 × 100 P0 search is about an hour on 4 slots
+first assumed. A 22 s `p-stand` rollout takes about 2.8 s, so a 15 × 100 P0 search is about 75 minutes on 4 slots
 (`scripts/physcat-optimise.sh` runs it in resumable chunks inside `heavy`'s deadline). Each P2 rollout is about 50 k steps,
 or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first budget.
 
@@ -292,7 +301,7 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; pelvis height back after each perturbation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; the hips in `stance_hip_height`'s band over its last second; pelvis height back after each platform translation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |

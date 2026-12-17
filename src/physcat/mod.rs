@@ -106,7 +106,25 @@ pub enum Perturbation {
     Push(Vec3),
     /// The ground translated by this displacement in `platform_velocity`'s ramp and hold.
     Platform(Vec3),
+    /// A steady horizontal force on the trunk's centre of mass for `TOW_S`, in body weights along it.
+    Tow(Vec3),
 }
+
+impl Perturbation {
+    /// How long it acts, s (a push is one step).
+    pub fn seconds(&self) -> f32 {
+        match self {
+            Perturbation::Push(_) => 1.0 / PHYSICS_HZ as f32,
+            Perturbation::Platform(_) => PLATFORM_S,
+            Perturbation::Tow(_) => TOW_S,
+        }
+    }
+}
+
+/// A calibrated tow [E]: a test device, not cat data. Its steady force needs the stance to push back on
+/// the ground by as much, so the wrench gate can measure force realisation against a known load.
+pub const TOW_BW: f32 = 0.1;
+pub const TOW_S: f32 = 1.0;
 
 /// A platform translation (Torres-Oviedo, Macpherson & Ting 2006, Methods): "ramp-and-hold displacements
 /// of 5-cm amplitude, 370-ms duration, and 15-cm/s mean peak velocity in 12 or 16 directions evenly spaced
@@ -158,16 +176,18 @@ pub fn scene(name: &str) -> Scene {
     match name {
         // 10 s standing, then the platform translations cats stand through: to the left at 10 s (the cat
         // is carried left, its body lags to the right), and back and to the left at 14 s (the paper's
-        // 16 directions include the diagonals).
+        // 16 directions include the diagonals). Then the tows, forward at 18 s and to the right at 20 s.
         "p-stand" => Scene {
             name: "p-stand",
-            seconds: 18.0,
+            seconds: 22.0,
             perturbations: vec![
                 (10.0, Perturbation::Platform(Vec3::NEG_X * PLATFORM_M)),
                 (
                     14.0,
                     Perturbation::Platform(Vec3::new(-1.0, 0.0, 1.0).normalize() * PLATFORM_M),
                 ),
+                (18.0, Perturbation::Tow(Vec3::NEG_Z * TOW_BW)),
+                (20.0, Perturbation::Tow(Vec3::X * TOW_BW)),
             ],
             speed: Vec::new(),
             yaw: 0.0,
@@ -479,6 +499,7 @@ fn spawn(
                 NoAutoAngularInertia,
                 NoAutoCenterOfMass,
                 SleepingDisabled,
+                ConstantForce::default(),
                 Transform::from_translation(*at + lift).with_rotation(*rot),
             ))
             .id();
@@ -582,11 +603,34 @@ pub fn platform_velocity(scene: &Scene, t: f32) -> Vec3 {
 
 /// Before physics: the scene's perturbations: pushes as velocity changes to both trunk halves, and the
 /// ground's velocity.
-fn perturb(harness: Res<Harness>, mut velocities: Query<&mut LinearVelocity>) {
+fn perturb(
+    harness: Res<Harness>,
+    mut velocities: Query<&mut LinearVelocity>,
+    mut forces: Query<&mut ConstantForce>,
+) {
     let t = harness.step as f32 / PHYSICS_HZ as f32;
     let dt = 1.0 / PHYSICS_HZ as f32;
     if let Ok(mut v) = velocities.get_mut(harness.ground) {
         v.0 = platform_velocity(&harness.scene, t);
+    }
+    // Tows, shared between the trunk halves by mass, so the force acts at the trunk's centre of mass.
+    let body = &*BODY;
+    let tow: Vec3 = harness
+        .scene
+        .perturbations
+        .iter()
+        .filter_map(|(at, p)| match p {
+            Perturbation::Tow(f) if (0.0..p.seconds()).contains(&(t - at)) => Some(*f),
+            _ => None,
+        })
+        .sum::<Vec3>()
+        * body.total_mass
+        * 9.81;
+    let trunk = body.segments[REAR].mass + body.segments[FRONT].mass;
+    for half in [REAR, FRONT] {
+        if let Ok(mut f) = forces.get_mut(harness.bodies[half]) {
+            f.0 = tow * body.segments[half].mass / trunk;
+        }
     }
     for (at, p) in &harness.scene.perturbations {
         let Perturbation::Push(dv) = p else {
@@ -907,6 +951,39 @@ pub fn stance_ranges(rows: &[&Trace]) -> Vec<StanceRange> {
         }
     }
     out
+}
+
+/// How far the standing paw track may sit from the reference stance track, m: the pin (coupling amendment
+/// §5.2 step 5).
+pub const TRACK_PIN_M: f32 = 0.005;
+
+/// The mean distance across between a girdle's two paws (`legs`, left and right) over `rows`, m.
+pub fn paw_track(rows: &[&Trace], legs: [usize; 2]) -> f32 {
+    rows.iter()
+        .map(|t| (t.paws[legs[0]].x - t.paws[legs[1]].x).abs())
+        .sum::<f32>()
+        / rows.len().max(1) as f32
+}
+
+/// How far the fore pair's share of the ground's vertical force may sit from the standing share (design
+/// §9.1 item 8).
+pub const SPLIT_BAND: f32 = 0.05;
+
+/// The fore pair's share of the ground's vertical force in each whole second of `rows`.
+pub fn fore_shares(rows: &[&Trace]) -> Vec<f32> {
+    rows.as_chunks::<{ PHYSICS_HZ as usize }>()
+        .0
+        .iter()
+        .map(|second| {
+            let (fore, all) = second.iter().fold((0.0, 0.0), |(f, a), tr| {
+                (
+                    f + tr.grf[0].y + tr.grf[1].y,
+                    a + tr.grf.iter().map(|g| g.y).sum::<f32>(),
+                )
+            });
+            fore / all
+        })
+        .collect()
 }
 
 /// The hip joints' mean height, m: the femurs' heads, the reference's `stance_hip_height` measure.

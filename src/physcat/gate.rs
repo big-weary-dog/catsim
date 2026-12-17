@@ -11,8 +11,8 @@ use bevy::time::TimeUpdateStrategy;
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
 use super::{
-    LIMIT_MARGIN_DEG, PHYSICS_HZ, PLATFORM_S, Perturbation, Run, Scene, Trace, gains, hip_height,
-    muscle, run, run_from, scene, stance_ranges,
+    LIMIT_MARGIN_DEG, Perturbation, Run, SPLIT_BAND, Scene, TRACK_PIN_M, Trace, fore_shares, gains,
+    hip_height, muscle, paw_track, run, run_from, scene, stance_ranges,
 };
 use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
@@ -46,8 +46,6 @@ const UNDER_JOINT_SHARE: f32 = 0.03;
 const MIRROR_SHARE: f32 = 0.03;
 /// The effort QP may hit its change cap on at most this share of steps (amendment §7, G1).
 const QP_CAP_SHARE: f32 = 0.001;
-/// How far the standing paw track may sit from the reference stance track, m: the pin (§5.2 step 5).
-const TRACK_PIN_M: f32 = 0.005;
 
 fn stand() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
@@ -101,7 +99,13 @@ fn pelvis_y(r: &Record) -> f32 {
 fn g1_stands_and_recovers() {
     let run = stand();
     let records = fixed(run);
-    let pushes = scene("p-stand").perturbations;
+    // Recovery is judged after the platform translations, the measured perturbation; the tows are the
+    // wrench gate's device.
+    let pushes: Vec<(f32, Perturbation)> = scene("p-stand")
+        .perturbations
+        .into_iter()
+        .filter(|(_, p)| matches!(p, Perturbation::Platform(_)))
+        .collect();
     // The standing height: the pelvis over the last second before the first push.
     let settled: Vec<f32> = records
         .iter()
@@ -197,11 +201,7 @@ fn g1_stance_forces(run: &Run) {
     let mut failed = Vec::new();
     let reference = CatReference::get();
     for (limb, legs) in [("fore", [0, 1]), ("hind", [2, 3])] {
-        let track = rows
-            .iter()
-            .map(|t| (t.paws[legs[0]].x - t.paws[legs[1]].x).abs())
-            .sum::<f32>()
-            / n;
+        let track = paw_track(&rows, legs);
         let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
         eprintln!("{limb} track {track:.4} m (reference {want})");
         if (track - want).abs() > TRACK_PIN_M {
@@ -463,19 +463,12 @@ fn drive_integral_waits_for_touchdown() {
 /// the ground's vertical force, in 1 s means from 1 s on, within `SPLIT_BAND` of the standing share.
 #[test]
 fn standing_holds_the_load_split() {
-    const SPLIT_BAND: f32 = 0.05;
     let loads = BODY.standing_loads();
     let standing = loads[0] + loads[1];
     let run = still();
     assert_eq!(run.fell_at, None, "fell");
-    for (k, second) in run.trace.chunks(PHYSICS_HZ as usize).enumerate().skip(1) {
-        let (fore, all) = second.iter().fold((0.0, 0.0), |(f, a), tr| {
-            (
-                f + tr.grf[0].y + tr.grf[1].y,
-                a + tr.grf.iter().map(|g| g.y).sum::<f32>(),
-            )
-        });
-        let share = fore / all;
+    let rows: Vec<&Trace> = run.trace.iter().collect();
+    for (k, share) in fore_shares(&rows).into_iter().enumerate().skip(1) {
         assert!(
             (share - standing).abs() <= SPLIT_BAND,
             "second {k}: fore share {share:.3}, standing {standing:.3}"
@@ -483,10 +476,10 @@ fn standing_holds_the_load_split() {
     }
 }
 
-/// Design §9.1 item 8: in `p-stand`, over quiet stance and through each platform translation, in 100 ms
-/// windows, each stance paw's measured vertical force within 0.05 BW of the QP's, and the summed horizontal
-/// force within 0.05 BW [E]. Each translation must have a window commanding |ΣF_h| ≥ 0.05 BW, realised
-/// the same way. The measured force at a step is the step before's, so it is paired with that step's
+/// Design §9.1 item 8: in `p-stand`, over quiet stance, through each platform translation and through each
+/// tow, in 100 ms windows, each stance paw's measured vertical force within 0.05 BW of the QP's, and the
+/// summed horizontal force within 0.05 BW [E]. Each translation and tow must have a window commanding
+/// |ΣF_h| ≥ 0.05 BW, realised the same way: the 0.1 BW tow (`TOW_BW`) needs that much by itself. The measured force at a step is the step before's, so it is paired with that step's
 /// command.
 #[test]
 fn stance_wrench_is_realised() {
@@ -544,10 +537,13 @@ fn stance_wrench_is_realised() {
         from += WINDOW_S;
     }
     for (at, p) in &scene("p-stand").perturbations {
-        assert!(matches!(p, Perturbation::Platform(_)));
+        assert!(matches!(
+            p,
+            Perturbation::Platform(_) | Perturbation::Tow(_)
+        ));
         let mut live = false;
         let mut from = *at;
-        while from < at + PLATFORM_S {
+        while from < at + p.seconds() {
             let (asked, got) = check(from, &mut failed);
             eprintln!("{from:.1} s: horizontal asked {asked:.2} N, realised {got:.2} N");
             if asked.length() >= MISS_BW * weight {
@@ -562,7 +558,7 @@ fn stance_wrench_is_realised() {
         }
         if !live {
             failed.push(format!(
-                "the translation at {at} s never commands |ΣF_h| ≥ {MISS_BW} BW"
+                "the perturbation at {at} s never commands |ΣF_h| ≥ {MISS_BW} BW"
             ));
         }
     }

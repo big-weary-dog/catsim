@@ -18,9 +18,10 @@
 //!   is negative; the margin rollouts use the gated magnitude in the three directions;
 //! - the second seed: the harness has no noise, so a second seed reruns the first.
 //!
-//! Standing V also holds two terms beyond §6.2, so resting on the joint limits (free of work and
-//! activation) is no optimum: the hips' height against `stance_hip_height` (G1) and the stance hinges'
-//! limit margin (item 2's `LIMIT_MARGIN_DEG`).
+//! Standing V also holds the stand gates' clauses beyond §6.2, measured as they measure them, so no optimum
+//! sits outside them (resting on the joint limits is free of work and activation): the hips' height
+//! against `stance_hip_height` and the paw track's pin (G1), the stance hinges' limit margin (item 2's
+//! `LIMIT_MARGIN_DEG`) and the load split (item 8's `SPLIT_BAND`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,8 +33,8 @@ use super::body::BODY;
 use super::cma::{Cma, Score};
 use super::control::{Gains, MAX_STIFFNESS_PER_RAD};
 use super::{
-    GAINS_PATH, LIMIT_MARGIN_DEG, Perturbation, Run, Scene, Trace, gains, hip_height, muscle, run,
-    scene, stance_ranges,
+    GAINS_PATH, LIMIT_MARGIN_DEG, Perturbation, Run, SPLIT_BAND, Scene, TRACK_PIN_M, Trace,
+    fore_shares, gains, hip_height, muscle, paw_track, run, scene, stance_ranges,
 };
 use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
@@ -90,6 +91,7 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
                 *p = match *p {
                     Perturbation::Push(v) => Perturbation::Push(turn * v),
                     Perturbation::Platform(d) => Perturbation::Platform(turn * d),
+                    Perturbation::Tow(f) => Perturbation::Tow(turn * f),
                 };
             }
             s
@@ -253,6 +255,19 @@ fn score(scene: &Scene, run: &Run) -> Score {
             .map(|r| r.margin.to_degrees())
             .fold(f32::INFINITY, f32::min);
         v += (1.0 - nearest / LIMIT_MARGIN_DEG).max(0.0);
+        // Paw track (G1's pin) and load split (item 8's band), over the same window.
+        let reference = CatReference::get();
+        for (limb, legs) in [("fore", [0, 1]), ("hind", [2, 3])] {
+            let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
+            v += ((paw_track(&rows, legs) - want).abs() / TRACK_PIN_M - 1.0).max(0.0);
+        }
+        let loads = BODY.standing_loads();
+        let standing = loads[0] + loads[1];
+        let split = fore_shares(&rows)
+            .iter()
+            .map(|s| (s - standing).abs())
+            .fold(0.0, f32::max);
+        v += (split / SPLIT_BAND - 1.0).max(0.0);
     }
     v += fall.max(short);
 
@@ -267,10 +282,14 @@ fn score(scene: &Scene, run: &Run) -> Score {
     let mean_error = errors.iter().sum::<f32>() / errors.len().max(1) as f32;
     v += (mean_error.abs() / HEADING_DEG.to_radians() - 1.0).max(0.0);
 
-    // Recovery: the last time after each perturbation the pelvis is off standing height; never back by
-    // the end counts the time left.
+    // Recovery (G1): the last time after each platform translation the pelvis is off standing height;
+    // never back by the end counts the time left.
     let end = records.last().map_or(big_t, |r| r.t);
-    for (at, _) in &scene.perturbations {
+    for (at, _) in scene
+        .perturbations
+        .iter()
+        .filter(|(_, p)| matches!(p, Perturbation::Platform(_)))
+    {
         let last_off = records
             .iter()
             .rev()
