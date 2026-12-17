@@ -6,9 +6,11 @@
 //!    drive. A hinge's spring-damper τ = k·(θ_eq − θ) − c·θ̇ acts implicitly, spring and damper both at the
 //!    substep's end: with θ⁺ = θ + h·θ̇⁺ it is k·(θ_eq − θ) − (c + h·k)·θ̇⁺, so the ABA's joint inertia D
 //!    gains h·(c + h·k) as an armature and the step solves (M + h·(C + h·K))·q̇⁺ = M·q̇ + h·(τ − bias), with
-//!    τ = K·(θ_eq − θ) − (C + h·K)·q̇: stable for any k, c ≥ 0 (backward Euler on the drive). A drive over its
-//!    muscle cap leaves the free motion and joins the constraints as a soft joint row with its impulse
-//!    boxed to ± cap·h (a max-force motor), so the cap too acts at the substep's end. The velocity-product terms are taken at the substep's
+//!    τ = K·(θ_eq − θ) − (C + h·K)·q̇: stable for any k, c ≥ 0 (backward Euler on the drive). A drive whose
+//!    torque at the substep's end, after the free motion or after the constraints, passes its muscles' cap
+//!    that way leaves the free motion and joins the constraints as a soft joint row, its impulse boxed by
+//!    the caps each way times h (a max-force motor), and the substep is run again from its start, so no
+//!    applied torque passes its cap either way. The velocity-product terms are taken at the substep's
 //!    mean velocity (implicit midpoint in velocity, by fixed-point passes, `Settings::midpoint_passes`);
 //!    one pass is the explicit semi-implicit Euler the prototype used, which gains energy in free tumble.
 //! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): every body's
@@ -272,7 +274,7 @@ pub struct Aba {
     pub paw_forces: PawForces,
     pub max_penetration: f64,
     pub max_pad: f64,
-    /// Whether the last substep's torque on each hinge was its law (`true`) or the cap.
+    /// Whether the last substep's torque on each hinge was held at its muscles' cap (`true`) or its law.
     pub capped: Vec<bool>,
     /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
     /// or the implicit law at the substep's end rate; 0 on an undriven hinge.
@@ -1709,7 +1711,7 @@ mod tests {
         let groups: Vec<Option<Group>> = (0..n)
             .map(|i| {
                 let name = &aba.tree.links[i].name;
-                let segment = BODY.segments.iter().find(|s| &s.name == name);
+                let segment = BODY.segments.iter().find(|s| s.name == *name);
                 segment.and_then(|s| s.hinge).map(|h| h.group)
             })
             .collect();
