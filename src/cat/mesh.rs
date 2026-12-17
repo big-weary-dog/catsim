@@ -479,57 +479,57 @@ fn sample_color(
             let bib = chest_zone * smoothstep(-0.08, -0.45, sin) * midline;
             let belly_t =
                 (smoothstep(-0.34, -0.66, sin) * (1.0 - smoothstep(0.72, 0.90, u))).max(bib * 0.95);
-            // Smooth dark dorsal spine stripe along the top of the back (sin near +1).
-            let dorsal = smoothstep(0.62, 0.92, sin) * (1.0 - smoothstep(0.86, 0.98, u));
-            // Continuous mackerel tabby flank bars sweeping gently down-and-back, plus subtle
-            // neck collar rings — evaluated in continuous `u` so stripes never crease along rings.
-            let flank_wave = ((u * 5.8 - 0.14 * sin) * std::f32::consts::TAU).sin();
-            let flank_bars = smoothstep(0.08, 0.82, flank_wave)
-                * smoothstep(0.06, 0.18, u)
-                * (1.0 - smoothstep(0.74, 0.86, u))
-                * smoothstep(-0.34, 0.22, sin);
-            let collar_wave = ((u * 8.5 + 0.10 * sin) * std::f32::consts::TAU).sin();
-            let collar_rings = smoothstep(0.20, 0.82, collar_wave)
+            // Crisp dark dorsal spine stripe along the top of the back (sin near +1).
+            let dorsal = smoothstep(0.64, 0.90, sin) * (1.0 - smoothstep(0.86, 0.98, u));
+            // Crisp continuous mackerel tabby flank bars sweeping gently down-and-back, plus
+            // distinct neck collar rings — evaluated in continuous `u` so bars never snap to rings.
+            let flank_wave = ((u * 8.8 - 0.16 * sin) * std::f32::consts::TAU).sin();
+            let flank_bars = smoothstep(0.24, 0.66, flank_wave)
+                * smoothstep(0.05, 0.15, u)
+                * (1.0 - smoothstep(0.76, 0.86, u))
+                * smoothstep(-0.55, 0.02, sin);
+            let collar_wave = ((u * 9.5 + 0.10 * sin) * std::f32::consts::TAU).sin();
+            let collar_rings = smoothstep(0.22, 0.66, collar_wave)
                 * smoothstep(0.76, 0.84, u)
                 * (1.0 - smoothstep(0.93, 0.99, u))
                 * smoothstep(-0.52, 0.08, sin);
-            let stripe = flank_bars.max(collar_rings * 0.80);
+            let stripe = flank_bars.max(collar_rings * 0.90);
             let mut c = mix_color(GINGER_LIGHT, GINGER, smoothstep(-0.32, 0.35, sin));
-            c = mix_color(c, STRIPE, stripe * 0.65);
-            c = mix_color(c, SPINE_STRIPE, dorsal * 0.84);
+            c = mix_color(c, STRIPE, stripe * 0.92);
+            c = mix_color(c, SPINE_STRIPE, dorsal * 0.94);
             mix_color(c, CREAM, belly_t)
         }
         CoatPattern::HeadTabby => {
             // Cream chin and whisker pads at the front muzzle (u > 0.62).
             let muzzle_cream = smoothstep(0.56, 0.78, u) * smoothstep(0.32, -0.05, sin);
             let chin_cream = smoothstep(-0.28, -0.55, sin);
-            // Forehead "M" / crown tabby stripes (distinct dark bars on crown and brow).
+            // Crisp forehead "M" / crown tabby stripes.
             let crown_zone = smoothstep(0.08, 0.22, u)
                 * (1.0 - smoothstep(0.58, 0.74, u))
                 * smoothstep(0.18, 0.52, sin);
             let m_wave = (cos.abs() * 3.0 * std::f32::consts::PI).cos();
-            let forehead_m = smoothstep(0.05, 0.55, m_wave) * crown_zone;
-            // Smooth cheek tabby stripes sweeping back below the eyes (continuous in `u`).
+            let forehead_m = smoothstep(0.12, 0.58, m_wave) * crown_zone;
+            // Crisp cheek tabby stripes sweeping back below the eyes (continuous in `u`).
             let cheek_zone = smoothstep(0.18, 0.34, u)
                 * (1.0 - smoothstep(0.60, 0.76, u))
                 * smoothstep(-0.32, -0.02, sin)
                 * (1.0 - smoothstep(0.05, 0.30, sin));
             let cheek_wave = ((u * 5.0) * std::f32::consts::TAU).sin();
-            let cheek_stripe = smoothstep(0.20, 0.75, cheek_wave) * cheek_zone;
+            let cheek_stripe = smoothstep(0.24, 0.68, cheek_wave) * cheek_zone;
             let mut c = base;
             c = mix_color(
                 c,
                 STRIPE,
-                (forehead_m * 0.85 + cheek_stripe * 0.68).min(0.90),
+                (forehead_m * 0.92 + cheek_stripe * 0.82).min(0.95),
             );
             mix_color(c, CREAM, chin_cream.max(muzzle_cream))
         }
         CoatPattern::LegTabby => {
-            // Smooth tabby leg bracelets on upper arm/thigh and forearm/shank, fading into cream socks.
-            let sock = smoothstep(0.56, 0.74, u);
-            let bar_wave = ((u * 5.2) * std::f32::consts::TAU).sin();
-            let bar = smoothstep(0.20, 0.78, bar_wave) * (1.0 - smoothstep(0.54, 0.68, u));
-            let c = mix_color(base, STRIPE, bar * 0.72 * (1.0 - sock));
+            // Crisp tabby leg bracelets on upper arm/thigh and forearm/shank, fading into cream socks.
+            let sock = smoothstep(0.58, 0.75, u);
+            let bar_wave = ((u * 5.5) * std::f32::consts::TAU).sin();
+            let bar = smoothstep(0.24, 0.66, bar_wave) * (1.0 - smoothstep(0.56, 0.70, u));
+            let c = mix_color(base, STRIPE, bar * 0.88 * (1.0 - sock));
             mix_color(c, CREAM, sock)
         }
         CoatPattern::TailTabby => {
@@ -990,12 +990,12 @@ fn torso() -> Tube {
             // Rounded rear rump / ischium curving smoothly downward around the tail root.
             sec(at(0, 0.0, v(0.0, -0.003, 0.058)), 0.038, 0.036, 0.039, g),
             sec(at(0, 0.0, v(0.0, 0.001, 0.036)), 0.055, 0.046, 0.053, g),
-            // Pelvis / hips: full haunch width blending into the upper thigh mass.
-            sec(at(0, 0.0, v(0.0, 0.002, 0.012)), 0.062, 0.047, 0.058, g),
+            // Pelvis / hips: full rounded haunch width sweeping down smoothly over the thigh root.
+            sec(at(0, 0.0, v(0.0, 0.002, 0.012)), 0.0665, 0.047, 0.064, g),
             // Rear lumbar: gentle dorsal loin rise + smoothly rising flank.
-            sec(at(1, 0.111, v(0.0, -0.031, 0.0)), 0.055, 0.058, 0.062, g),
+            sec(at(1, 0.111, v(0.0, -0.031, 0.0)), 0.052, 0.058, 0.062, g),
             // Waist / flank: tucked feline waist between ribcage and thigh.
-            sec(at(2, 0.323, v(0.0, -0.029, 0.0)), 0.050, 0.056, 0.058, g),
+            sec(at(2, 0.323, v(0.0, -0.029, 0.0)), 0.048, 0.056, 0.058, g),
             // Last ribs expanding smoothly into the deep feline ribcage (axial spacing preserved
             // across T4-T11 torsion zone so 180-deg aerial righting twist stays inside skin_stretch_ratio).
             sec(at(4, 0.015, v(0.0, -0.044, 0.0)), 0.062, 0.064, 0.069, g),
@@ -1047,20 +1047,20 @@ fn head() -> Tube {
             sec(at(0, 0.08, v(0.0, 0.0085, 0.0)), 0.052, 0.051, 0.050, g),
             sec(at(0, 0.24, v(0.0, 0.0080, 0.0)), 0.051, 0.048, 0.049, g),
             // Brow & broad cheekbones (just behind eye sockets).
-            sec(at(0, 0.40, v(0.0, 0.0058, 0.0)), 0.045, 0.040, 0.044, g),
-            // Forehead stop / orbital plane.
-            sec(at(0, 0.54, v(0.0, 0.0022, 0.0)), 0.036, 0.028, 0.034, g),
-            // Muzzle bridge & plump whisker pads.
-            sec(at(0, 0.67, v(0.0, 0.0000, 0.0)), 0.028, 0.020, 0.025, g),
+            sec(at(0, 0.40, v(0.0, 0.0058, 0.0)), 0.046, 0.040, 0.044, g),
+            // Forehead stop / orbital plane transitioning into plump feline whisker pads.
+            sec(at(0, 0.54, v(0.0, 0.0020, 0.0)), 0.039, 0.028, 0.035, g),
+            // Broad, rounded whisker pads & muzzle bridge (muzzle width ~0.52 of head width).
+            sec(at(0, 0.67, v(0.0, 0.0000, 0.0)), 0.033, 0.021, 0.026, g),
             sec(
                 at(0, 0.78, v(0.0, -0.0008, 0.0)),
-                0.022,
-                0.015,
-                0.019,
+                0.027,
+                0.016,
+                0.020,
                 CREAM,
             ),
-            // Nose tip / upper lip front.
-            sec(at(0, 0.86, v(0.0, 0.0002, 0.0)), 0.014, 0.010, 0.012, CREAM),
+            // Rounded nose tip / plump upper lip front.
+            sec(at(0, 0.86, v(0.0, 0.0002, 0.0)), 0.018, 0.011, 0.013, CREAM),
         ],
         end: at(0, 0.90, v(0.0, 0.0010, 0.0)),
         ring: HEAD_RING,
@@ -1078,8 +1078,8 @@ fn head() -> Tube {
 }
 
 /// The left foreleg, shoulder joint to the knuckle (MCP) the digits bend at.
-/// Fur volume fills the upper arm and elbow (`humerus_girth_top_m` ~5.8 cm, `bottom` ~3.3 cm),
-/// tapering cleanly to a slim forearm and wrist (`radius_girth_bottom_m` ~1.8 cm).
+/// Upper arm is tucked medially under the chest skin so the forelimb emerges as a slim, smoothly
+/// tapered column with no protruding shoulder bulb or boxy elbow joint.
 fn foreleg() -> Tube {
     let g = GINGER;
     Tube {
@@ -1091,42 +1091,30 @@ fn foreleg() -> Tube {
             "front_paw_l",
             "front_toes_l",
         ],
-        start: at(1, 0.0, v(0.022, 0.008, 0.004)),
+        start: at(1, 0.0, v(0.026, 0.008, 0.010)),
         sections: vec![
-            // Soft proximal shoulder dome tucked smoothly inside the ribcage flank.
-            sec(at(1, 0.0, v(0.014, 0.005, 0.003)), 0.017, 0.024, 0.024, g),
-            // Muscular furred shoulder / proximal humerus tucked smoothly into the ribcage flank.
+            // Soft proximal shoulder dome buried inside the chest so no detached bulb protrudes.
+            sec(at(1, 0.0, v(0.022, 0.004, 0.008)), 0.012, 0.018, 0.018, g),
+            // Upper humerus tucked deep under the ribcage flank so the limb emerges smoothly.
             sec(
-                at(1, 0.06, v(0.005, 0.0005, 0.0010)),
-                0.024,
-                0.034,
-                0.034,
+                at(1, 0.14, v(0.016, 0.0005, 0.005)),
+                0.0158,
+                0.0268,
+                0.0268,
                 g,
             ),
+            sec(at(1, 0.30, v(0.010, 0.0, 0.003)), 0.0152, 0.0242, 0.0242, g),
+            sec(at(1, 0.50, v(0.005, 0.0, 0.001)), 0.0145, 0.0205, 0.0205, g),
+            sec(at(1, 0.71, v(0.0015, 0.0, 0.0)), 0.0138, 0.0178, 0.0172, g),
+            // Soft, fur-rounded elbow flowing cleanly into the slim vertical forearm.
+            sec(at(1, 1.0, v(0.0, 0.0, 0.0008)), 0.0130, 0.0152, 0.0146, g),
+            // Slim, smoothly tapered forearm column.
+            sec(at(2, 0.25, v(0.0, 0.0, 0.0008)), 0.0122, 0.0138, 0.0138, g),
             sec(
-                at(1, 0.26, v(0.001, 0.0, 0.0005)),
-                0.0225,
-                0.0305,
-                0.0305,
-                g,
-            ),
-            sec(at(1, 0.50, v(-0.001, 0.0, 0.0)), 0.0200, 0.0255, 0.0255, g),
-            sec(at(1, 0.71, v(-0.0005, 0.0, 0.0)), 0.0160, 0.0200, 0.0200, g),
-            // Furred elbow (hides the bony joint).
-            sec(at(1, 1.0, Vec3::ZERO), 0.0148, 0.0178, 0.0172, g),
-            // Muscular upper forearm tapering to slim wrist.
-            sec(
-                at(2, 0.31, v(-0.0003, 0.0, 0.0005)),
-                0.0126,
-                0.0144,
-                0.0144,
-                g,
-            ),
-            sec(
-                at(2, 0.498, v(-0.0005, -0.0001, 0.001)),
-                0.0114,
-                0.0128,
-                0.0128,
+                at(2, 0.50, v(-0.0002, -0.0001, 0.0010)),
+                0.0108,
+                0.0120,
+                0.0120,
                 g,
             ),
             // Slim carpus (wrist) & pastern transitioning to wider, rounder cream paw.
@@ -1219,71 +1207,85 @@ fn fore_digits() -> Tube {
     }
 }
 
-/// The left hind leg, haunch to the knuckle (MTP) the hind digits bend at, with furred thigh/stifle
-/// and slender hock.
-/// Girths from `body_shape`: thigh ~7.2 -> 4.0 cm (bands 5.0..8.0 / 2.6..4.2), shank ~3.5 -> 1.9 cm
-/// (bands 2.3..3.8 / 1.2..2.1), metatarsus ~1.6 -> 1.8 cm (dossier § 1.5).
+/// The left hind leg, haunch to the knuckle (MTP) the hind digits bend at.
+/// Teardrop upper thigh blended medially into the pelvis/flank, tapering smoothly through a soft
+/// stifle and muscular calf into a slender, rounded hock (no rectangular slab or angular knee).
 fn hind_leg() -> Tube {
     let g = GINGER;
     Tube {
         name: "hind_leg_l",
         chain: vec!["femur_l", "tibia_l", "tarsus_l", "hind_paw_l"],
-        start: at(0, 0.0, v(0.020, -0.005, -0.006)),
+        start: at(0, 0.0, v(0.026, -0.006, -0.006)),
         sections: vec![
-            // Soft proximal haunch dome tucked inside the pelvis so no seam shows on the rump.
-            sec(at(0, 0.0, v(0.013, -0.002, -0.008)), 0.024, 0.026, 0.026, g),
-            // Full plush haunch / upper thigh tucked smoothly into the pelvis below torso back line.
+            // Soft proximal haunch dome tucked medially inside the pelvis so the thigh blends
+            // smoothly out of the flank with no slab step or protruding top cap.
+            sec(at(0, 0.0, v(0.018, -0.005, -0.007)), 0.016, 0.020, 0.019, g),
+            // Teardrop upper thigh mass: flatter laterally so it sits flush with the rump,
+            // fuller sagittal ham (up/down) sweeping down into the calf.
             sec(
-                at(0, 0.06, v(0.004, 0.0005, -0.009)),
-                0.034,
-                0.036,
-                0.036,
-                g,
-            ),
-            // Broad, rounded feline upper thigh mass (ham) sweeping smoothly into the flank.
-            sec(
-                at(0, 0.28, v(0.001, 0.0020, -0.006)),
-                0.032,
-                0.041,
-                0.041,
+                at(0, 0.14, v(0.008, -0.0015, -0.006)),
+                0.0240,
+                0.0360,
+                0.0340,
                 g,
             ),
             sec(
-                at(0, 0.535, v(-0.0013, 0.0025, -0.0033)),
-                0.0275,
+                at(0, 0.34, v(0.004, 0.0010, -0.004)),
+                0.0230,
                 0.0370,
-                0.0370,
+                0.0330,
                 g,
             ),
             sec(
-                at(0, 0.72, v(-0.0011, 0.0015, -0.0010)),
+                at(0, 0.52, v(0.002, 0.0018, -0.002)),
+                0.0185,
+                0.0300,
+                0.0270,
+                g,
+            ),
+            sec(
+                at(0, 0.75, v(0.0, 0.0012, -0.0008)),
+                0.0155,
+                0.0220,
                 0.0200,
-                0.0255,
-                0.0255,
                 g,
             ),
-            // Furred stifle (hides the knee angle).
+            // Smooth, fur-rounded stifle flowing into the tapered calf.
             sec(
-                at(1, 0.0, v(-0.001, 0.001, 0.0007)),
-                0.0172,
-                0.0205,
-                0.0205,
+                at(1, 0.0, v(-0.0008, 0.0008, 0.0005)),
+                0.0145,
+                0.0184,
+                0.0174,
                 g,
             ),
-            // Muscular upper shank tapering cleanly to the tendon-slim hock.
+            // Muscular upper shank tapering cleanly to a slender, rounded hock.
             sec(
-                at(1, 0.38, v(-0.001, 0.0004, 0.0002)),
-                0.0152,
-                0.0185,
-                0.0185,
+                at(1, 0.32, v(-0.0008, 0.0004, 0.0002)),
+                0.0134,
+                0.0165,
+                0.0158,
                 g,
             ),
-            sec(at(1, 0.50, v(-0.001, 0.0, 0.0)), 0.0128, 0.0155, 0.0155, g),
-            // Slim hock (tarsus).
-            sec(at(1, 1.0, Vec3::ZERO), 0.0086, 0.0095, 0.0095, g),
-            // Slender metatarsus transitioning into wider, rounder cream hind paw.
+            sec(at(1, 0.56, v(-0.0008, 0.0, 0.0)), 0.0112, 0.0132, 0.0128, g),
             sec(
-                at(2, 0.509, v(-0.0005, -0.0005, 0.0012)),
+                at(1, 0.80, v(-0.0004, 0.0, -0.0008)),
+                0.0096,
+                0.0108,
+                0.0104,
+                g,
+            ),
+            // Slender, gently rounded hock (tarsus / calcaneus).
+            sec(at(1, 1.0, v(0.0, 0.0, -0.0022)), 0.0086, 0.0098, 0.0094, g),
+            // Smooth upper-to-mid metatarsus transitioning into wider, rounder cream hind paw.
+            sec(
+                at(2, 0.28, v(-0.0003, -0.0003, 0.0008)),
+                0.0085,
+                0.0090,
+                0.0088,
+                CREAM,
+            ),
+            sec(
+                at(2, 0.56, v(-0.0004, -0.0005, 0.0010)),
                 0.0088,
                 0.0090,
                 0.0090,
@@ -1426,53 +1428,53 @@ fn tail() -> Tube {
     }
 }
 
-/// The left ear: a large, cupped triangular feline pinna with pink inner face and wide base.
-/// Placement matches `ear_base_lateral` ~0.60 (0.40..0.85) and `ear_base_along_head` ~0.32
-/// (0.18..0.45) from `body_shape`.
+/// The left ear: a domestic-shorthair cupped triangular pinna with pink inner face, seated closer
+/// toward the crown midline (`ear_base_lateral` ~0.50) and proportional in height (~4.6 cm).
 fn ear() -> Tube {
     Tube {
         name: "ear_l",
         chain: vec!["ear_l"],
-        start: at(0, 0.0, v(0.0, -0.015, 0.002)),
+        start: at(0, 0.0, v(0.004, -0.014, 0.002)),
         sections: vec![
-            // Wide ear base anchored smoothly into the fuller crown.
+            // Wide ear base seated inward on the rounded crown, tilting gently outward to the tip
+            // so ear_h/head_h (~0.28) and ear_tips/head_w (~0.90) match the #104 face photos.
             sec(
-                at(0, 0.0, v(0.0, -0.003, 0.000)),
-                0.025,
-                0.013,
-                0.011,
-                GINGER,
-            ),
-            sec(
-                at(0, 0.0, v(0.0, 0.012, 0.001)),
-                0.022,
-                0.011,
-                0.009,
-                GINGER,
-            ),
-            sec(
-                at(0, 0.0, v(0.0, 0.028, 0.002)),
-                0.017,
-                0.009,
-                0.007,
-                GINGER,
-            ),
-            sec(
-                at(0, 0.0, v(0.0, 0.043, 0.003)),
+                at(0, 0.0, v(0.004, -0.004, 0.000)),
+                0.023,
+                0.012,
                 0.010,
-                0.006,
+                GINGER,
+            ),
+            sec(
+                at(0, 0.0, v(0.001, 0.011, 0.001)),
+                0.020,
+                0.010,
+                0.0085,
+                GINGER,
+            ),
+            sec(
+                at(0, 0.0, v(-0.003, 0.027, 0.002)),
+                0.0155,
+                0.0085,
+                0.0065,
+                GINGER,
+            ),
+            sec(
+                at(0, 0.0, v(-0.008, 0.042, 0.0025)),
+                0.0100,
+                0.0060,
                 0.0045,
                 GINGER,
             ),
             sec(
-                at(0, 0.0, v(0.0, 0.054, 0.003)),
-                0.0045,
-                0.0032,
-                0.0028,
+                at(0, 0.0, v(-0.011, 0.055, 0.003)),
+                0.0052,
+                0.0036,
+                0.0030,
                 EAR_TIP,
             ),
         ],
-        end: at(0, 0.0, v(0.0, 0.059, 0.003)),
+        end: at(0, 0.0, v(-0.012, 0.059, 0.003)),
         ring: EAR_RING,
         // The ear bone's own +Z in root space; set from the rest pose in `parts`.
         reference: Vec3::Z,
@@ -1608,8 +1610,8 @@ fn nose_leather() -> Tube {
         chain: vec!["head"],
         start: at(0, 0.0, off - n * 0.0038),
         sections: vec![
-            sec(at(0, 0.0, off), 0.0082, 0.0050, 0.0048, NOSE),
-            sec(at(0, 0.0, off + n * 0.0026), 0.0058, 0.0034, 0.0032, NOSE),
+            sec(at(0, 0.0, off), 0.0092, 0.0054, 0.0050, NOSE),
+            sec(at(0, 0.0, off + n * 0.0026), 0.0064, 0.0038, 0.0034, NOSE),
         ],
         end: at(0, 0.0, off + n * 0.0040),
         ring: NOSE_RING,
@@ -1677,10 +1679,10 @@ fn whisker_left(idx: usize) -> Tube {
         1 => ("whisker_l_1", 0.0008, -0.0702, -0.0038, 0.006, 0.062),
         _ => ("whisker_l_2", -0.0022, -0.0690, -0.0105, 0.008, 0.054),
     };
-    let p0 = v(-0.0195, y0, z0);
-    let p1 = v(-0.0195 - len * 0.35, y0 + dy_tip * 0.25, z0 + dz_tip * 0.25);
-    let p2 = v(-0.0195 - len * 0.72, y0 + dy_tip * 0.65, z0 + dz_tip * 0.65);
-    let p3 = v(-0.0195 - len, y0 + dy_tip, z0 + dz_tip);
+    let p0 = v(-0.0235, y0, z0);
+    let p1 = v(-0.0235 - len * 0.35, y0 + dy_tip * 0.25, z0 + dz_tip * 0.25);
+    let p2 = v(-0.0235 - len * 0.72, y0 + dy_tip * 0.65, z0 + dz_tip * 0.65);
+    let p3 = v(-0.0235 - len, y0 + dy_tip, z0 + dz_tip);
     Tube {
         name,
         chain: vec!["head"],
@@ -1754,24 +1756,24 @@ fn ear_tuft_left() -> Tube {
     Tube {
         name: "ear_tuft_l",
         chain: vec!["ear_l"],
-        start: at(0, 0.0, v(0.010, 0.008, -0.002)),
+        start: at(0, 0.0, v(0.014, 0.006, -0.002)),
         sections: vec![
             sec(
-                at(0, 0.0, v(0.005, 0.011, -0.005)),
+                at(0, 0.0, v(0.010, 0.009, -0.005)),
                 0.0030,
                 0.0022,
                 0.0022,
                 CREAM,
             ),
             sec(
-                at(0, 0.0, v(-0.001, 0.014, -0.005)),
+                at(0, 0.0, v(0.005, 0.012, -0.005)),
                 0.0020,
                 0.0015,
                 0.0015,
                 CREAM,
             ),
         ],
-        end: at(0, 0.0, v(-0.005, 0.016, -0.004)),
+        end: at(0, 0.0, v(0.001, 0.014, -0.004)),
         ring: 6,
         reference: Vec3::Z,
         belly: None,
@@ -2634,6 +2636,32 @@ mod tests {
             .to_degrees();
         let elbow_y = rest["radius_l"].translation.y;
         let chest_depth = withers_y - brisket_y;
+        let ear_l_pts = tube_pts("ear_l");
+        let ear_r_pts = tube_pts("ear_r");
+        let ear_top = ear_l_pts.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let ear_l_tip_x = ear_l_pts
+            .iter()
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .map(|p| p.x)
+            .unwrap();
+        let ear_r_tip_x = ear_r_pts
+            .iter()
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .map(|p| p.x)
+            .unwrap();
+        let head_width = head_pts.iter().map(|p| p.x).fold(f32::MIN, f32::max)
+            - head_pts.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        let muzzle_z = head_tube.sections[7].at.resolve(&rest, &head_tube.chain).z;
+        let (_, _, muzzle_width) = ring_metrics_at_z("head", muzzle_z);
+        let ear_height_over_head_h = (ear_top - head_top) / (head_top - head_chin);
+        let ear_tip_span_over_head_w = (ear_r_tip_x - ear_l_tip_x).abs() / head_width;
+        let muzzle_over_head_w = muzzle_width / head_width;
+        eprintln!(
+            "FACE RATIOS: ear_h/head_h={ear_height_over_head_h:.2} | ear_tips/head_w={ear_tip_span_over_head_w:.2} | muzzle_w/head_w={muzzle_over_head_w:.2} (head_w={:.1}cm, muzzle_w={:.1}cm, ear_above_crown={:.1}cm)",
+            head_width * 100.0,
+            muzzle_width * 100.0,
+            (ear_top - head_top) * 100.0,
+        );
         eprintln!(
             "STUDY RATIOS: H={:.3}m body_len={:.3}m | head_h/H={:.2} | neck/body={:.2} | head-chest={:.1}deg | leg/chest_depth={:.2} | H/body={:.2}",
             withers_y,
