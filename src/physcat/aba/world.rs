@@ -3,7 +3,9 @@
 //! shape-pair dispatch).
 
 use avian3d::collision::collider::contact_query::contact_manifolds;
-use avian3d::prelude::{Collider, ContactManifold, Friction, Restitution, SimpleCollider};
+use avian3d::prelude::{
+    Collider, ColliderAabb, ContactManifold, Friction, Restitution, SimpleCollider,
+};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
@@ -53,13 +55,21 @@ impl Obstacle {
             .map(|(t, _)| at.y + reach - f64::from(t))
     }
 
-    /// Whether the box `lo`..`hi` meets the obstacle's bounds (the broad phase).
-    fn near(&self, lo: Vec3, hi: Vec3) -> bool {
-        let b = self
-            .collider
-            .aabb(self.at.as_vec3(), self.rot.as_quat(), 0.0);
-        b.min.cmple(hi).all() && lo.cmple(b.max).all()
+    /// The obstacle's bounds in the world.
+    pub fn bounds(&self) -> ColliderAabb {
+        self.collider
+            .aabb(self.at.as_vec3(), self.rot.as_quat(), 0.0)
     }
+}
+
+/// Whether two boxes meet (the broad phase).
+pub fn overlap(a: &ColliderAabb, b: &ColliderAabb) -> bool {
+    a.min.cmple(b.max).all() && b.min.cmple(a.max).all()
+}
+
+/// A shape's box at `at`, `rot`, grown by `margin`: what `touches_near` takes and the broad phase tests.
+pub fn shape_bounds(collider: &Collider, at: DVec3, rot: DQuat, margin: f64) -> ColliderAabb {
+    collider.aabb(at.as_vec3(), rot.as_quat(), margin as f32)
 }
 
 /// A contact point between a cat shape and an obstacle: on the obstacle's surface, its outward normal there,
@@ -76,6 +86,7 @@ const CLIP_PAD_M: f64 = 0.05;
 
 /// The touches between `collider` at `at`, `rot` and `obstacle`, within `margin`, into `out` (cleared).
 /// `scratch` is reused between calls.
+#[cfg(test)]
 pub fn touches(
     collider: &Collider,
     at: DVec3,
@@ -86,11 +97,27 @@ pub fn touches(
     out: &mut Vec<Touch>,
 ) {
     out.clear();
-    let (p, r) = (at.as_vec3(), rot.as_quat());
-    let b = collider.aabb(p, r, margin as f32);
-    if !obstacle.near(b.min, b.max) {
+    let b = shape_bounds(collider, at, rot, margin);
+    if !overlap(&b, &obstacle.bounds()) {
         return;
     }
+    touches_near(collider, at, rot, &b, obstacle, margin, scratch, out);
+}
+
+/// `touches` past the broad phase: `b` is the shape's `shape_bounds`, known to meet the obstacle's.
+#[allow(clippy::too_many_arguments)]
+pub fn touches_near(
+    collider: &Collider,
+    at: DVec3,
+    rot: DQuat,
+    b: &ColliderAabb,
+    obstacle: &Obstacle,
+    margin: f64,
+    scratch: &mut Vec<ContactManifold>,
+    out: &mut Vec<Touch>,
+) {
+    out.clear();
+    let (p, r) = (at.as_vec3(), rot.as_quat());
     // parry works in f32, and against a box far larger than the shape (the 500 m ground) its answers drift
     // by millimetres, both the manifold and the distance: a sunk capsule end goes missing, or a point is
     // found 4 mm off. So a box meets the shape as the part of it near the shape: clipped, in the box's own

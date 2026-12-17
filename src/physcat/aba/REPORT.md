@@ -25,7 +25,8 @@ Stage 3 solves the 31-body cat's limits together, so its light chains converge (
 
 Both engines sit behind physcat's plant seam (`physcat::plant`): `physcat::run`, the gate, the optimiser,
 the game's physcat body and the scale bench step a `Plant`, avian's (`AvianCat`) or the ABA's (`AbaCat`),
-picked by `--physcat-engine avian|aba` or `PHYSCAT_ENGINE`. avian stays the default; nothing is retuned.
+picked by `--physcat-engine avian|aba` or `PHYSCAT_ENGINE`. Since the retune (stage 2, below) the ABA is the
+default and the engine of record, with the Hill caps.
 
 Every number below comes from an ignored test in `compare.rs`, unless it is tagged [E] (an estimate) or
 taken from the scale bench. Rerun them with:
@@ -209,7 +210,7 @@ Remaining stages, each checked against the gate:
 4. **Before lying down or falling on its side ships:** the loop-closure rows below. The better solve on
    the light chains is built (above).
 
-That makes 4–6 PRs in total [E]. Until stage 2 lands, avian stays the engine of record.
+That makes 4–6 PRs in total [E]. Stage 2 has landed (below): the ABA is the engine of record.
 
 ## Loop-closure rows: a plan, not built
 
@@ -245,6 +246,69 @@ stiffness and a damping).
   - Check: in quiet standing, the knee and ankle torques it carries against the reference's [E].
 - **Both** need the solve to converge on soft, coupled rows. The limits' block solve (above) is the
   pattern: a small dense solve of the rows that fight each other, inside the sweeps.
+
+## Stage 3: the retune (physcat-aba-retune)
+
+The ABA is the default engine, with the Hill caps (`physcat::hill`) as physcat's one muscle strength; the
+Gaussian force-length is gone. Avian's gains had been tuned against a plant that delivered 17–62% of the
+asked torque (physcat-avian-motor-check's direct torque table), so its stiff drive, high integral and soft
+height loop were artefacts of that shortfall, not of the cat.
+
+**What changed in the controller, structurally (not gains):**
+- The drive's speed integral has back-calculation anti-windup (Åström & Hägglund 2006, §3.5): the integral
+  tracks the force the stance delivered, so the 0.1 BW forward tow no longer throws the cat on release.
+- Speeds are the body's over its stance paws, not the world's (the cat's early response to a moving support
+  is somatosensory: Inglis & Macpherson 1995). The platform translations' asked forces now follow them.
+- The QP's effort weight has a floor (the Hill hip cap is 0 at full flexion, which made the weight infinite).
+- Support gating keeps the existing contact gating (variant a); airborne stance legs' QP torques read as
+  extensor pre-activation [E] (McKinley, Smith & Gregor 1983 measured that pre-activation).
+- The recovery trigger has a Hof (2005) margin of stability; the ledge is a gate over 3 overhangs × 3 seeds.
+- Righting's plan on the Hill caps is #85's (landing), which re-searched it there: it rights within the
+  reference's 0.3 s (the plan before it took 0.381 s on these caps).
+
+**Support gating, by variant** (ABA, the shipped gains of the time; raw lines in `variants.log` with the
+clips):
+
+| variant | fore track m | hind track m | slip mm | pelvis m | ledge (0/3/6 mm) |
+|---|---|---|---|---|---|
+| a: contact gating as it was (kept) | 0.0800 | 0.1505 | 1.8 | 0.238 | holds 9/9 |
+| b: load ramp, 40 ms | 0.0800 | 0.1591 | 5.3 | 0.238 | falls at 3 and 6 mm |
+| c: load ramp, 10 ms | 0.0800 | 0.1591 | 5.3 | 0.238 | falls at 3 and 6 mm |
+| d: support scaled by load | 0.0158 | — | 33.5 | 0.105 | holds |
+| e: support latched at touchdown | 0.0679 | — | 8.7 | 0.107 | holds |
+
+**P0, three runs of 25 min at most.** Run 1 reached V = 0 by scoring only what V held then; it held the
+stance on a ~1 s damper and missed the wrench and the motor gates, so V gained the caps, the wrench, the
+stance bands and the shares (0.551), and the dampers a bound (`MAX_DAMPING_S`, 0.1 s [E]). Run 2 (shipped)
+leaves only the translations' onset wrench. Run 3 cleared that but lost the ledge (8 of 9 fall) and the
+drop's debounce, with its lateral loop at 0.07 Hz, so it is not shipped.
+
+**Gates, both engines, on the shipped gains:**
+
+| gate | ABA | avian |
+|---|---|---|
+| G1 stands and recovers (p-stand) | pass: no fall, hips 0.237 m (band 0.22–0.25) | fails: falls 10.58 s, pelvis 0.070 m |
+| G1 no lift-off, XcoM inside | pass: 0 lift-offs | fails: 39 quiet lift-offs |
+| forward tow window (no fall, caps, wrench) | pass | fails: fell 10.58 s, a cap breach |
+| caps (item 3) | pass | fails: 2356 hinge-steps over, 38 QP cap hits |
+| wrench (item 8) | **measurement**: quiet passes, the translations' first windows miss (below) | fails from 1.0 s |
+| stance: fore track 0.08, hind 0.15, slip ≤ 3 mm | pass: 0.0800, 0.1522, 1.6 mm | fails: slip 36.4 mm |
+| shares 0.551 | pass: 0.5554 | fails: 0.291 |
+| quiet stance posture | pass | fails: scapula on its limit |
+| contact debounce | pass | fails: load sum 0.52 BW |
+| ledge 9/9 | pass | pass |
+| righting ≤ 0.3 s | pass (#85's plan) | (ABA only) |
+| p-push-strong (reported) | falls 10.39 s | holds |
+| p-stand-tow-lateral (reported) | falls 10.89 s, drift 183 mm | holds, drift 9.9 mm |
+
+On avian the right fore ab/ad sits on its −20° limit, the #62 inward fault: it is avian's alone, and avian
+is no longer the engine of record.
+
+**The wrench measurement, handed to physcat-gait-start** (window, leg; realised for asked, N; band 0.05 BW):
+10.0 s LH 3.23 for 6.60, RH 14.19 for 10.84, horizontal −3.56 for −0.44; 10.3 s LH 10.14 for 6.79, RH
+7.32 for 10.59, horizontal 2.43 for 0.12; 14.0 s LH 3.12 for 5.95, horizontal (−2.50, 5.06) for (−0.30,
+4.20); 14.3 s LH 11.65 for 8.74, horizontal (1.74, −4.25) for (0.12, −3.09). Each is the first 100 ms of a
+translation or its stop: the cat's inertia carried by friction before the lateral and roll loops answer.
 
 ## Limits
 
