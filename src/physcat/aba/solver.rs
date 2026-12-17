@@ -102,8 +102,8 @@ pub struct Settings {
     /// Share of a penetration pushed out per substep, and the depth left alone, m [E].
     pub erp: f64,
     pub slop: f64,
-    /// Contacts and limits enter the solve this close, m and rad [E]: speculative, so a fast paw cannot
-    /// pass through in a substep.
+    /// Contacts and limits enter the solve this close, m (contacts and slides) and rad (hinges) [E]:
+    /// speculative, so a fast paw cannot pass through in a substep.
     pub margin: f64,
     pub angle_margin: f64,
     /// Below this closing speed a contact does not bounce, m/s (avian's default restitution threshold
@@ -171,7 +171,8 @@ struct Contact {
     paw: Option<usize>,
 }
 
-/// One constraint row: a spatial force on a body (minus the obstacle's velocity along it), or a hinge.
+/// One constraint row: a spatial force on a body (minus the obstacle's velocity along it), a joint, or
+/// two parts acting together (a spring's ends).
 #[derive(Debug, Clone, Copy)]
 enum Row {
     Body {
@@ -183,6 +184,50 @@ enum Row {
         joint: usize,
         sign: f64,
     },
+    Pair([Part; 2]),
+}
+
+/// One part of a `Row::Pair`: a spatial force on a body, or a joint's share.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    Body(usize, Force),
+    Joint(usize, f64),
+}
+
+impl Part {
+    fn link(&self) -> usize {
+        match *self {
+            Part::Body(link, _) | Part::Joint(link, _) => link,
+        }
+    }
+}
+
+/// A spring that closes a loop in the tree: a muscle or a tendon, pulling only. Its tension is
+/// k·(s − rest) + c·ṡ for length s while that is positive, acting implicitly at the substep's end as a
+/// drive does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spring {
+    pub ends: Ends,
+    /// N/m, N·s/m and m.
+    pub k: f64,
+    pub c: f64,
+    pub rest: f64,
+}
+
+/// Where a spring pulls.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ends {
+    /// Between two bodies' points, each given where it is at rest (root space, as `Link::origin`): a
+    /// muscle in a straight line.
+    Bodies {
+        a: usize,
+        at_a: DVec3,
+        b: usize,
+        at_b: DVec3,
+    },
+    /// Over two joints, its length the sum of each joint's coordinate times its moment arm (m per rad):
+    /// a tendon on pulleys of constant radius.
+    Joints([(usize, f64); 2]),
 }
 
 /// What a row is: a contact's normal (rigid, or a pad at compression `delta`), one of its tangents, a
@@ -211,6 +256,22 @@ enum Kind {
         hi: f64,
         gamma: f64,
     },
+    /// A spring of `Aba::springs`, pulling only, with compliance `gamma` on its diagonal.
+    Spring {
+        spring: usize,
+        gamma: f64,
+    },
+}
+
+impl Kind {
+    /// A soft row's impulse box and compliance.
+    fn soft(&self) -> Option<(f64, f64, f64)> {
+        match *self {
+            Kind::Motor { lo, hi, gamma, .. } => Some((lo, hi, gamma)),
+            Kind::Spring { gamma, .. } => Some((0.0, f64::INFINITY, gamma)),
+            _ => None,
+        }
+    }
 }
 
 /// Solves `w[rows, rows]·x = rhs` (`w` row-major, `m` wide, symmetric positive semi-definite) by Cholesky.
@@ -266,6 +327,8 @@ pub struct Aba {
     pub q: Vec<f64>,
     pub qd: Vec<f64>,
     pub drives: Vec<Drive>,
+    /// Springs between links, closing loops in the tree (none by default).
+    pub springs: Vec<Spring>,
     pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
@@ -279,6 +342,8 @@ pub struct Aba {
     /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
     /// or the implicit law at the substep's end rate; 0 on an undriven hinge.
     pub drive_torque: Vec<f64>,
+    /// The last substep's tension in each spring, N (or N·m per m of arm: N).
+    pub spring_tension: Vec<f64>,
     /// Over the last substep: the constraint rows and their largest velocity error after the sweeps, m/s
     /// or rad/s (the measure of `iterations`).
     pub rows: usize,
@@ -289,8 +354,9 @@ pub struct Aba {
     warm: Vec<(ContactKey, [f64; 3])>,
     /// Last substep's limit impulses, by (hinge, the upper stop).
     warm_limits: Vec<((usize, bool), f64)>,
-    /// Last substep's capped-drive impulses, by hinge.
+    /// Last substep's capped-drive impulses, by hinge, and spring impulses, by spring.
     warm_motors: Vec<(usize, f64)>,
+    warm_springs: Vec<f64>,
     // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
@@ -359,6 +425,7 @@ impl Aba {
             q: angles.to_vec(),
             qd: vec![0.0; n],
             drives: vec![Drive::Free; n],
+            springs: Vec::new(),
             obstacles: Vec::new(),
             applied: vec![Force::ZERO; n],
             paw_forces: [DVec3::ZERO; 4],
@@ -366,6 +433,7 @@ impl Aba {
             max_pad: 0.0,
             capped: vec![false; n],
             drive_torque: vec![0.0; n],
+            spring_tension: Vec::new(),
             rows: 0,
             residual: 0.0,
             sweeps: 0,
@@ -373,6 +441,7 @@ impl Aba {
             warm: Vec::new(),
             warm_limits: Vec::new(),
             warm_motors: Vec::new(),
+            warm_springs: Vec::new(),
             at: vec![DVec3::ZERO; n],
             rot: vec![DQuat::IDENTITY; n],
             s: vec![Motion::ZERO; n],
@@ -405,9 +474,19 @@ impl Aba {
                     self.rot[i] = self.root_rot;
                 }
                 Some(p) => {
-                    self.at[i] = self.at[p] + self.rot[p] * (l.origin - self.tree.links[p].origin);
-                    self.rot[i] = self.rot[p] * DQuat::from_axis_angle(l.axis, self.q[i]);
-                    self.s[i] = Motion::turn(self.rot[p] * l.axis, self.at[i]);
+                    let from = l.origin - self.tree.links[p].origin;
+                    if l.slide {
+                        self.at[i] = self.at[p] + self.rot[p] * (from + l.axis * self.q[i]);
+                        self.rot[i] = self.rot[p];
+                        self.s[i] = Motion {
+                            w: DVec3::ZERO,
+                            v: self.rot[p] * l.axis,
+                        };
+                    } else {
+                        self.at[i] = self.at[p] + self.rot[p] * from;
+                        self.rot[i] = self.rot[p] * DQuat::from_axis_angle(l.axis, self.q[i]);
+                        self.s[i] = Motion::turn(self.rot[p] * l.axis, self.at[i]);
+                    }
                 }
             }
             let r = DMat3::from_quat(self.rot[i]);
@@ -519,20 +598,24 @@ impl Aba {
         // The links the rows read, with their ancestors, in tree order: all a response needs.
         let mut needed = vec![false; n];
         for row in rows {
-            let mut i = match *row {
-                Row::Body { body, .. } => body,
-                Row::Joint { joint, .. } => joint,
+            let links = match *row {
+                Row::Body { body, .. } => [body, body],
+                Row::Joint { joint, .. } => [joint, joint],
+                Row::Pair([a, b]) => [a.link(), b.link()],
             };
-            while !needed[i] {
-                needed[i] = true;
-                match self.tree.links[i].parent {
-                    Some(p) => i = p,
-                    None => break,
+            for mut i in links {
+                while !needed[i] {
+                    needed[i] = true;
+                    match self.tree.links[i].parent {
+                        Some(p) => i = p,
+                        None => break,
+                    }
                 }
             }
         }
         let order: Vec<usize> = (1..n).filter(|&i| needed[i]).collect();
         let (mut u, mut dv, mut dq) = (vec![0.0; n], vec![Motion::ZERO; n], vec![0.0; n]);
+        let (mut dv2, mut dq2) = (vec![Motion::ZERO; n], vec![0.0; n]);
         let mut respond =
             |link: usize, force: Force, torque: f64, dv: &mut Vec<Motion>, dq: &mut Vec<f64>| {
                 self.respond_along(link, force, torque, &order, &mut u, dv, dq);
@@ -573,7 +656,7 @@ impl Aba {
                 Row::Body { body, .. } => (c..m)
                     .filter(|&k| matches!(rows[k], Row::Body { body: b, .. } if b == body))
                     .collect(),
-                Row::Joint { .. } => vec![c],
+                Row::Joint { .. } | Row::Pair(_) => vec![c],
             };
             if let (Row::Body { body, .. }, true) = (rows[c], cols.len() > 6) {
                 for (k, unit) in units.iter().enumerate() {
@@ -602,6 +685,24 @@ impl Aba {
                         }
                         Row::Joint { joint, sign } => {
                             respond(joint, Force::ZERO, sign, &mut dv, &mut dq)
+                        }
+                        // The two parts' responses, summed (the response is linear).
+                        Row::Pair(parts) => {
+                            for (part, dv, dq) in
+                                [(parts[0], &mut dv, &mut dq), (parts[1], &mut dv2, &mut dq2)]
+                            {
+                                match part {
+                                    Part::Body(body, force) => respond(body, force, 0.0, dv, dq),
+                                    Part::Joint(joint, share) => {
+                                        respond(joint, Force::ZERO, share, dv, dq)
+                                    }
+                                }
+                            }
+                            dv[0] += dv2[0];
+                            for &i in &order {
+                                dv[i] += dv2[i];
+                                dq[i] += dq2[i];
+                            }
                         }
                     }
                     for (rr, row) in rows.iter().enumerate() {
@@ -649,10 +750,41 @@ impl Aba {
     }
 
     fn measure(row: &Row, bodies: &[Motion], joints: &[f64]) -> f64 {
+        let part = |part: &Part| match *part {
+            Part::Body(body, force) => force.dot(&bodies[body]),
+            Part::Joint(joint, share) => share * joints[joint],
+        };
         match row {
             Row::Body { body, force, .. } => force.dot(&bodies[*body]),
             Row::Joint { joint, sign } => sign * joints[*joint],
+            Row::Pair([a, b]) => part(a) + part(b),
         }
+    }
+
+    /// Each spring's row, its shortening rate, with its stretch at the substep's start: a muscle's ends pull
+    /// along the line between them, a tendon's turn its joints by their moment arms.
+    fn spring_rows(&self) -> Vec<(Row, f64)> {
+        self.springs
+            .iter()
+            .map(|spring| match spring.ends {
+                Ends::Bodies { a, at_a, b, at_b } => {
+                    let at = |i: usize, p: DVec3| {
+                        self.at[i] + self.rot[i] * (p - self.tree.links[i].origin)
+                    };
+                    let (pa, pb) = (at(a, at_a), at(b, at_b));
+                    let along = (pb - pa).normalize_or_zero();
+                    let row = Row::Pair([
+                        Part::Body(a, Force::at(pa, along)),
+                        Part::Body(b, Force::at(pb, -along)),
+                    ]);
+                    (row, pa.distance(pb) - spring.rest)
+                }
+                Ends::Joints([(i, arm_i), (j, arm_j)]) => {
+                    let row = Row::Pair([Part::Joint(i, -arm_i), Part::Joint(j, -arm_j)]);
+                    (row, arm_i * self.q[i] + arm_j * self.q[j] - spring.rest)
+                }
+            })
+            .collect()
     }
 
     /// A velocity change `dv` of the centres of mass of `bodies` (each by its own mass, as the harness's
@@ -951,9 +1083,14 @@ impl Aba {
                 let (th, w) = (self.q[i], self.qd[i]);
                 // θ̇ ≥ (lo − θ)/h, and −θ̇ ≥ (θ − hi)/h, with violations pushed back at the erp.
                 let ahead = th + h * w;
+                let margin = if l.slide {
+                    cfg.margin
+                } else {
+                    cfg.angle_margin
+                };
                 for (sign, gap, near) in [
-                    (1.0, th - l.lo, ahead < l.lo + cfg.angle_margin),
-                    (-1.0, l.hi - th, ahead > l.hi - cfg.angle_margin),
+                    (1.0, th - l.lo, ahead < l.lo + margin),
+                    (-1.0, l.hi - th, ahead > l.hi - margin),
                 ] {
                     if near {
                         rows.push(Row::Joint { joint: i, sign });
@@ -983,6 +1120,21 @@ impl Aba {
                 gamma: motor.gamma,
             });
         }
+        // Springs, implicit as the drives: with τ = λ/h the tension k·x + (c + h·k)·ṡ⁺ for stretch x, on the
+        // row's shortening rate v = −ṡ, is the row v⁺ + γ·λ = k·x/(c + h·k), γ = 1/(h·(c + h·k)), λ ≥ 0.
+        for (index, (row, stretch)) in self.spring_rows().into_iter().enumerate() {
+            let (k, c) = (self.springs[index].k, self.springs[index].c);
+            let damping = c + h * k;
+            if damping <= 0.0 {
+                continue;
+            }
+            rows.push(row);
+            target.push(k * stretch / damping);
+            kinds.push(Kind::Spring {
+                spring: index,
+                gamma: 1.0 / (h * damping),
+            });
+        }
         let m = rows.len();
         self.rows = m;
         self.residual = 0.0;
@@ -991,11 +1143,13 @@ impl Aba {
             self.warm.clear();
             self.warm_limits.clear();
             self.warm_motors.clear();
+            self.warm_springs.clear();
+            self.spring_tension = vec![0.0; self.springs.len()];
             return;
         }
         let mut w = self.delassus(&rows);
         for (r, kind) in kinds.iter().enumerate() {
-            if let Kind::Motor { gamma, .. } = kind {
+            if let Some((_, _, gamma)) = kind.soft() {
                 w[r * m + r] += gamma;
             }
         }
@@ -1004,7 +1158,7 @@ impl Aba {
             .map(|row| {
                 let off = match row {
                     Row::Body { offset, .. } => *offset,
-                    Row::Joint { .. } => 0.0,
+                    Row::Joint { .. } | Row::Pair(_) => 0.0,
                 };
                 Self::measure(row, &self.vel, &self.qd) - off
             })
@@ -1032,6 +1186,10 @@ impl Aba {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
                         lambda[r] = l.clamp(*lo, *hi);
                     }
+                    continue;
+                }
+                Kind::Spring { spring, .. } => {
+                    lambda[r] = self.warm_springs.get(*spring).copied().unwrap_or(0.0);
                     continue;
                 }
             };
@@ -1113,8 +1271,9 @@ impl Aba {
                         if inside { v.abs() } else { 0.0 }
                     }
                     Kind::PadNormal { .. } => 0.0,
-                    // Inside its box a motor meets its target; at a bound it may fall short.
-                    Kind::Motor { lo, hi, .. } => {
+                    // Inside its box a soft row meets its target; at a bound it may fall short.
+                    Kind::Motor { .. } | Kind::Spring { .. } => {
+                        let (lo, hi, _) = kinds[r].soft().expect("a soft row");
                         let short = target[r] - v;
                         if lambda[r] >= hi {
                             (-short).max(0.0)
@@ -1158,7 +1317,8 @@ impl Aba {
                         }
                         r += 3;
                     }
-                    Kind::Motor { lo, hi, .. } => {
+                    Kind::Motor { .. } | Kind::Spring { .. } => {
+                        let (lo, hi, _) = kinds[r].soft().expect("a soft row");
                         let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).clamp(lo, hi);
                         set(r, l, lambda, vel);
                         r += 1;
@@ -1272,6 +1432,14 @@ impl Aba {
             match row {
                 Row::Body { body, force, .. } => bodies.push((*body, *force * *l)),
                 Row::Joint { joint, sign } => joints.push((*joint, sign * l)),
+                Row::Pair(parts) => {
+                    for part in parts {
+                        match *part {
+                            Part::Body(body, force) => bodies.push((body, force * *l)),
+                            Part::Joint(joint, share) => joints.push((joint, share * l)),
+                        }
+                    }
+                }
             }
         }
         let r = self.respond(&bodies, &joints);
@@ -1282,7 +1450,13 @@ impl Aba {
         self.warm.clear();
         self.warm_limits.clear();
         self.warm_motors.clear();
+        self.warm_springs = vec![0.0; self.springs.len()];
+        self.spring_tension = vec![0.0; self.springs.len()];
         for (kind, l) in kinds.iter().zip(&lambda) {
+            if let Kind::Spring { spring, .. } = *kind {
+                self.warm_springs[spring] = *l;
+                self.spring_tension[spring] = *l / h;
+            }
             if let Kind::Limit { joint, upper } = *kind {
                 self.warm_limits.push(((joint, upper), *l));
             }
@@ -1417,10 +1591,16 @@ mod tests {
     use super::*;
 
     /// Inverse dynamics (Featherstone 2008 Table 5.1, floating base) on the ABA's accelerations gives back
-    /// the joint torques it was given, and no force on the free root.
+    /// the joint forces it was given, and no force on the free root: on the 18-body cat, and on the
+    /// 31-body cat with its scapulae slung (slides among its joints).
     #[test]
     fn aba_agrees_with_inverse_dynamics() {
-        let tree = Tree::cat();
+        for tree in [Tree::cat(), Tree::anatomy31_slung()] {
+            inverse_dynamics_agrees(tree);
+        }
+    }
+
+    fn inverse_dynamics_agrees(tree: Tree) {
         let n = tree.links.len();
         let angles: Vec<f64> = (0..n).map(|i| 0.1 * ((i * 7) % 5) as f64 - 0.2).collect();
         let mut aba = Aba::new(
@@ -1655,6 +1835,7 @@ mod tests {
             lo: 0.0,
             hi: 0.0,
             shapes: Vec::new(),
+            slide: false,
         };
         let tree = Tree {
             links: vec![
@@ -1789,5 +1970,101 @@ mod tests {
             over.len(),
             &over[..over.len().min(8)]
         );
+    }
+
+    /// A muscle on a slide and a tendon over two hinges, on a heavy root with no gravity, each set
+    /// stretching: each stops its joints where a spring of its stiffness would (stretch v·√(μ/k) for the
+    /// effective mass μ), pulls them back, pulls only (no tension once slack), and the whole keeps its
+    /// energy, kinetic and elastic, within what the implicit step damps.
+    #[test]
+    fn springs_pull_only_and_hold_their_energy() {
+        use super::super::model::Link;
+        let link = |name: &str, parent, origin: DVec3, axis: DVec3, slide: bool, mass: f64| Link {
+            name: name.into(),
+            parent,
+            origin,
+            mass,
+            com: origin + if slide { DVec3::ZERO } else { DVec3::Y * 0.1 },
+            inertia: DMat3::IDENTITY * if parent.is_some() { 1e-4 } else { 10.0 },
+            axis,
+            lo: 0.0,
+            hi: 0.0,
+            shapes: Vec::new(),
+            slide,
+        };
+        let tree = Tree {
+            links: vec![
+                link("trunk", None, DVec3::ZERO, DVec3::Z, false, 1000.0),
+                link("slider", Some(0), DVec3::X * 0.1, DVec3::X, true, 1.0),
+                link("upper", Some(0), DVec3::Z * 0.1, DVec3::Z, false, 0.1),
+                link("lower", Some(2), DVec3::Z * 0.2, DVec3::Z, false, 0.1),
+            ],
+        };
+        let settings = Settings {
+            gravity: 0.0,
+            ..Settings::default()
+        };
+        let mut aba = Aba::new(tree, settings, DVec3::ZERO, DQuat::IDENTITY, &[0.0; 4]);
+        let (k_muscle, k_tendon, arms) = (100.0, 2000.0, [0.01, 0.02]);
+        aba.springs = vec![
+            Spring {
+                ends: Ends::Bodies {
+                    a: 0,
+                    at_a: DVec3::ZERO,
+                    b: 1,
+                    at_b: DVec3::X * 0.1,
+                },
+                k: k_muscle,
+                c: 0.0,
+                rest: 0.1,
+            },
+            Spring {
+                ends: Ends::Joints([(2, arms[0]), (3, arms[1])]),
+                k: k_tendon,
+                c: 0.0,
+                rest: 0.0,
+            },
+        ];
+        aba.qd = vec![0.0, 0.1, 1.0, 1.0];
+        let stretch = |aba: &Aba| [aba.q[1], arms[0] * aba.q[2] + arms[1] * aba.q[3]];
+        let energy = |aba: &mut Aba| {
+            let x = stretch(aba);
+            aba.energy().0
+                + 0.5 * k_muscle * x[0].max(0.0).powi(2)
+                + 0.5 * k_tendon * x[1].max(0.0).powi(2)
+        };
+        let start = energy(&mut aba);
+        let (mut peak, mut slack_tension) = ([0.0f64; 2], 0.0f64);
+        for _ in 0..240 {
+            aba.step(1.0 / 240.0);
+            let x = stretch(&aba);
+            for s in 0..2 {
+                peak[s] = peak[s].max(x[s]);
+                assert!(aba.spring_tension[s] >= 0.0, "spring {s} pushes");
+                if x[s] < -1e-4 {
+                    slack_tension = slack_tension.max(aba.spring_tension[s]);
+                }
+            }
+            let e = energy(&mut aba);
+            assert!(
+                e <= start * 1.001 && e >= start * 0.9,
+                "energy {e} from {start}"
+            );
+        }
+        // The slide's effective mass is the slider's against the root's; the muscle stops it at
+        // v·√(μ/k).
+        let mu = 1000.0 / 1001.0;
+        let expected = 0.1 * (mu / k_muscle).sqrt();
+        assert!(
+            (peak[0] - expected).abs() < 0.03 * expected,
+            "muscle stretch {} vs {expected}",
+            peak[0]
+        );
+        assert!(
+            peak[1] > 0.0 && stretch(&aba)[1] < peak[1],
+            "the tendon never pulled back"
+        );
+        assert!(aba.qd[1] < 0.0, "the muscle never pulled back");
+        assert!(slack_tension == 0.0, "{slack_tension} N while slack");
     }
 }
