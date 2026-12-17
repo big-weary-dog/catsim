@@ -130,10 +130,10 @@ impl Fall {
             let d = com.y - ground - self.stand_com_y;
             let tc = time_to_contact(d, -com_v.y, aba.settings.gravity);
             // Wait until righting has finished its timed turn and both trunk halves are upright
-            // in roll, and time-to-contact reaches `handover_tc_s`.
+            // (matching `Trace::righted_at`), and time-to-contact reaches `handover_tc_s`.
             let righted = self.t >= self.righting_done_s
-                && roll(states[self.front].1).abs() <= RIGHTED_TILT_RAD
-                && roll(states[self.rear].1).abs() <= RIGHTED_TILT_RAD;
+                && tilt(states[self.front].1) <= RIGHTED_TILT_RAD
+                && tilt(states[self.rear].1) <= RIGHTED_TILT_RAD;
             let paw_down = aba
                 .paw_forces
                 .iter()
@@ -548,8 +548,32 @@ mod tests {
     #[test]
     #[ignore = "diagnostic probe"]
     fn probe_fall() {
-        println!("\n=== End-to-end Fall 0.5, 0.7, 1.0 m (tc=0.15, 0.12, 0.10, 0.08) ===");
-        let d = drop(0.5);
-        println!("0.5 m: stern={:.0}mm trunk={:.0}mm({}) stood={:?} fail={:?}", d.sternum * 1e3, d.trunk.0 * 1e3, d.trunk.1, d.stood, failures(&d));
+        print!("\n{HEADER}");
+        for h in [0.5, 0.7, 1.0] {
+            let d = drop(h);
+            print!("{}", row(&d));
+            let s_last = d.trace.samples.last().unwrap();
+            let td = d.touchdown;
+            println!(
+                "  h={h}: td={td:?} plate={:?} last(t={:.2} front_tilt={:.1}deg rear_tilt={:.1}deg com_y={:.3})",
+                d.plate.map(|x| (x * 100.0).round() / 100.0),
+                s_last.t,
+                s_last.front_tilt.to_degrees(),
+                s_last.rear_tilt.to_degrees(),
+                s_last.com.y,
+            );
+            if let Some(ho) = d.handed_over {
+                if let Some(sh) = d.trace.samples.iter().find(|s| s.t >= ho) {
+                    println!(
+                        "  at ho({ho:.3}): front_roll={:.1}deg rear_roll={:.1}deg front_tilt={:.1}deg rear_tilt={:.1}deg com_y={:.3}",
+                        sh.front.to_degrees(),
+                        sh.rear.to_degrees(),
+                        sh.front_tilt.to_degrees(),
+                        sh.rear_tilt.to_degrees(),
+                        sh.com.y,
+                    );
+                }
+            }
+        }
     }
 }

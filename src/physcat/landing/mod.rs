@@ -96,28 +96,28 @@ impl Default for Tuning {
         Self {
             reach: Pose {
                 scapula: -0.35,
-                shoulder: 0.85,
+                shoulder: 0.84,
                 elbow: -0.62,
                 hip: -0.1,
                 knee: 0.56,
                 ankle: -0.52,
             },
             crouch: Pose {
-                scapula: -0.25,
-                shoulder: 0.12,
-                elbow: 0.70,
-                hip: 0.38,
-                knee: -0.35,
-                ankle: 0.38,
+                scapula: -0.45,
+                shoulder: 0.45,
+                elbow: 0.15,
+                hip: 0.25,
+                knee: -0.25,
+                ankle: 0.25,
             },
             hold: 7.9,
             hold_damping_s: 0.15,
             reach_share: 0.5,
-            preactive_share: 0.85,
-            absorb: 2.65,
-            absorb_damping_s: 0.020,
-            sternum_low_m: 0.068,
-            pelvis_low_m: 0.141,
+            preactive_share: 0.60,
+            absorb: 3.2,
+            absorb_damping_s: 0.030,
+            sternum_low_m: 0.082,
+            pelvis_low_m: 0.132,
             recover_s: 0.3,
             recover_hz: 3.0,
             roll_hz: 11.0,
@@ -602,12 +602,15 @@ impl Landing {
                     let s = muscle::strength(group);
                     // Bound sagittal hinges by the Katz lengthening plateau (1.5× isometric;
                     // `aba.drives` enforces the exact instantaneous Hill cap per substep). Leave
-                    // abduction open because it rests on its passive stop during rolled landings.
-                    let (bound_plus, bound_minus) = if role == Role::Abduction {
-                        (1e3, 1e3)
-                    } else {
-                        qp::bounds(1.31 * s.plus.tau_max, 1.31 * s.minus.tau_max, 0.0)
-                    };
+                    // abduction (resting on its passive stop in rolled landings) and scapula
+                    // (single-hinge stand-in for the #93 sling) open so they do not throttle
+                    // the leg's vertical force.
+                    let (bound_plus, bound_minus) =
+                        if matches!(role, Role::Abduction | Role::Scapula) {
+                            (1e3, 1e3)
+                        } else {
+                            qp::bounds(1.5 * s.plus.tau_max, 1.5 * s.minus.tau_max, 0.0)
+                        };
                     qp::Hinge {
                         lever: lever.as_vec3(),
                         cap_plus: s.plus.tau_max.max(1e-3),
@@ -640,8 +643,8 @@ impl Landing {
         // epaxial / neck extensor strengths (felid epaxial and neck extensor PCSA data are paywalled,
         // Cuff et al. 2016 I) so the anterior thorax and head–neck do not fold under 0.7–1.0 m landing
         // loads; the remaining axial hinges (lumbar, thorax_1, tail) stay capped by `Group::Lumbar`.
-        const THORAX_HOLD_NM: f64 = 6.2;
-        const NECK_HOLD_NM: f64 = 4.2;
+        const THORAX_HOLD_NM: f64 = 6.0;
+        const NECK_HOLD_NM: f64 = 4.0;
         for i in 1..aba.n() {
             if self.groups[i].is_none() {
                 let name = aba.tree.links[i].name.as_str();
