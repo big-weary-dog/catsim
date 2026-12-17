@@ -33,7 +33,7 @@ use super::{
     FRICTION, GROUND_WIDTH_M, GROUND_X, JOINT_ITERATIONS, Layer, PHYSICS_HZ, SUBSTEPS,
     TRUNK_RADIUS_M, trunk_span,
 };
-use crate::telemetry::record::{GroundProbe, RayGround};
+use crate::telemetry::record::{Bones, GroundProbe, RayGround};
 
 /// Which engine steps the cat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -108,8 +108,16 @@ pub trait Plant {
     fn drive(&mut self, commands: &[Option<Command>]);
     /// A velocity change of each of `bodies`' centres of mass.
     fn push(&mut self, bodies: &[usize], dv: Vec3);
+    /// A pure torque impulse (N·m·s, world) applied across `bodies` over the next step, through the plant's
+    /// external-force path.
+    fn torque_impulse(&mut self, _bodies: &[usize], _impulse: Vec3) {}
     /// A steady force through `body`'s centre of mass, until set again, N.
     fn set_force(&mut self, body: usize, force: Vec3);
+    /// The skeleton's bone transforms in body world space when the plant has more links than `BODY`
+    /// (e.g. the 31-body cat). `None` means the caller derives bones from `states()` via `BODY`.
+    fn bones(&mut self) -> Option<Bones> {
+        None
+    }
     /// The velocity of the first box of the layout (the platform), until set again.
     fn set_platform_velocity(&mut self, v: Vec3);
     /// One physics step of `1 / PHYSICS_HZ`.
