@@ -2,15 +2,17 @@
 //! its two trunk halves into a flexible spine, neck, head and tail.
 //!
 //! The 18-body numbers are physcat's `BODY` (`src/physcat/body.rs`) at commit da4bba3, printed from the
-//! crate (catsim is a binary, so a bench can't import it): masses and radii of gyration from
-//! `telemetry::joints::MASSES` × 4.0 kg, ranges of motion from `joint_rom`, hinge strength from
-//! `muscle::strength`. Paw radii and the 2 cm drop are physcat's.
+//! crate when it was a binary only, and kept as printed so the bench's three cats stay one family and its
+//! numbers stay comparable across commits: masses and radii of gyration from `telemetry::joints::MASSES` ×
+//! 4.0 kg, ranges of motion from `joint_rom`, hinge strength from `muscle::strength`. Paw radii are
+//! physcat's; the 2 cm drop is (`catsim::bench::DROP_M`).
 //!
 //! The longer cats split the trunk rows of `MASSES` into equal pieces along the rest spine (rest bone
 //! positions from `cat::skeleton`): the rear trunk (pelvis → thoracolumbar, 0.240 of body mass), the front
 //! trunk (thoracolumbar → neck base, 0.308), the neck (0.049), the head (0.079) and the tail (0.020).
 
 use bevy::math::{Mat3, Quat, Vec3};
+use catsim::bench::DROP_M;
 
 /// Body mass, kg (`body.mass_kg`, HarrisSteudel2002, Poradowski2024).
 const MASS_KG: f32 = 4.0;
@@ -20,8 +22,6 @@ const STANCE_STIFFNESS: f32 = 7.904_193;
 const STANCE_DAMPING_S: f32 = 0.030_234_62;
 /// Radius of gyration about the long axis as a share of the transverse one (physcat body.rs, [E]).
 const LONG_AXIS_GYRATION_SHARE: f32 = 0.35;
-/// The paws start this far above the ground, m (physcat `DROP_M`).
-pub const DROP_M: f32 = 0.02;
 
 /// What a hinge is for: the axial ones move in the wave, the leg ones hold the stance.
 #[derive(Debug, Clone, Copy, PartialEq)]
