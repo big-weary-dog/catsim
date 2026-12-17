@@ -25,6 +25,8 @@
 pub enum Group {
     /// Lumbar pitch, + = dorsiflexion (extension).
     Lumbar,
+    /// Bilateral spine, neck and head roll and yaw (obliques, multifidus/rotatores, splenius): symmetric ±.
+    AxialRollYaw,
     /// Thorax–scapula pitch, + = protraction.
     Scapula,
     /// Scapula–carrier and pelvis–carrier ab/adduction, + = abduction.
@@ -80,6 +82,14 @@ pub const STRENGTH: &[Strength] = &[
         group: Group::Lumbar,
         plus: muscles(2.4, 0.015, 0.03),
         minus: muscles(2.2, 0.025, 0.03),
+    },
+    // Bilateral axial roll/yaw (obliques, multifidus/rotatores, splenius): Cuff et al. 2016 II S1 lists
+    // domestic-cat multifidus PCSA 0.273 cm² (deep rotators only, without obliques/splenius), so the
+    // whole-segment cap takes the symmetric mean of Lumbar's sagittal ext/flex pair [E].
+    Strength {
+        group: Group::AxialRollYaw,
+        plus: muscles(2.3, 0.020, 0.03),
+        minus: muscles(2.3, 0.020, 0.03),
     },
     Strength {
         group: Group::Scapula,
@@ -246,6 +256,7 @@ mod tests {
     fn every_group_has_a_strength() {
         for g in [
             Group::Lumbar,
+            Group::AxialRollYaw,
             Group::Scapula,
             Group::ForeAbduction,
             Group::HindAbduction,
@@ -257,6 +268,18 @@ mod tests {
         ] {
             let s = strength(g);
             assert!(s.plus.tau_max > 0.0 && s.minus.tau_max > 0.0);
+        }
+    }
+
+    #[test]
+    fn axial_roll_yaw_is_symmetric() {
+        for w in [-10.0_f32, -2.0, 0.0, 2.0, 10.0] {
+            let plus = lumped_cap(Group::AxialRollYaw, 1.0, w);
+            let minus = lumped_cap(Group::AxialRollYaw, -1.0, -w);
+            assert!(
+                (plus - minus).abs() < 1e-6,
+                "AxialRollYaw cap asymmetric at w={w}: plus={plus} minus={minus}"
+            );
         }
     }
 
