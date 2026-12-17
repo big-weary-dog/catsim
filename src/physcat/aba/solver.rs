@@ -277,8 +277,6 @@ pub struct Aba {
     /// Over the last substep: the sweeps run and the limit block solves kept.
     pub sweeps: usize,
     pub solves: usize,
-    /// Substeps so far whose contacts were searched again after the solve.
-    pub researched: usize,
     warm: Vec<(ContactKey, [f64; 3])>,
     /// Last substep's limit impulses, by (hinge, the upper stop).
     warm_limits: Vec<((usize, bool), f64)>,
@@ -351,7 +349,6 @@ impl Aba {
             residual: 0.0,
             sweeps: 0,
             solves: 0,
-            researched: 0,
             warm: Vec::new(),
             warm_limits: Vec::new(),
             warm_motors: Vec::new(),
@@ -792,107 +789,11 @@ impl Aba {
         self.free_motion(h, &tau, &armature);
         // The articulated inertias for the constraints: at the substep's configuration, as `free_motion` left them.
 
-        // 2. Constraints. The solve can throw a light link faster than its contact search reached (a limit
-        // whipping a femur into the ground at 3 m/s): then its shapes are searched again as far as the solved
-        // velocity takes them, and if that finds more, the substep's constraints are solved again from the
-        // free motion with them, warm-started from the first solve.
-        let free = self.vel.clone();
-        let (root_free, qd_free) = (self.root_vel, self.qd.clone());
-        let mut contacts = self.contacts(h, &free, None);
+        // 2. Constraints.
+        let contacts = self.contacts(h);
         self.constrain(h, &contacts, &motors);
-        if !contacts.is_empty() || self.rows > 0 {
-            self.velocities();
-            let solved = self.vel.clone();
-            let more = self.contacts(h, &solved, Some(&free));
-            let mut grew = false;
-            for (body, shape) in more.iter().map(|c| (c.key.0, c.key.1)) {
-                let had = contacts
-                    .iter()
-                    .filter(|c| (c.key.0, c.key.1) == (body, shape))
-                    .count();
-                let has = more
-                    .iter()
-                    .filter(|c| (c.key.0, c.key.1) == (body, shape))
-                    .count();
-                if has > had {
-                    contacts.retain(|c| (c.key.0, c.key.1) != (body, shape));
-                    contacts.extend(
-                        more.iter()
-                            .filter(|c| (c.key.0, c.key.1) == (body, shape))
-                            .copied(),
-                    );
-                    grew = true;
-                }
-            }
-            if grew {
-                (self.root_vel, self.qd) = (root_free, qd_free);
-                self.velocities();
-                self.constrain(h, &contacts, &motors);
-                self.researched += 1;
-            }
-        }
         // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
         let flight = contacts.is_empty() && !pushed;
-        if std::env::var_os("ABA_DEBUG").is_some() {
-            self.velocities();
-            let f = self
-                .tree
-                .links
-                .iter()
-                .position(|l| l.name == "femur_l")
-                .unwrap();
-            let gaps: Vec<String> = contacts
-                .iter()
-                .filter(|c| c.body == f)
-                .map(|c| format!("{:.2}", c.touch.gap * 1e3))
-                .collect();
-            if gaps.is_empty() && self.com(f).y < 0.08 {
-                for shape in &self.tree.links[f].shapes {
-                    let at = self.at[f] + self.rot[f] * shape.offset;
-                    for marg in [0.005, 0.01, 0.016, 0.03, 0.1] {
-                        touches(
-                            &shape.collider,
-                            at,
-                            self.rot[f],
-                            &self.obstacles[0],
-                            marg,
-                            &mut self.manifolds,
-                            &mut self.found,
-                        );
-                        eprintln!(
-                            "  margin {marg}: {:?} manifolds {}",
-                            self.found.iter().map(|t| t.gap).collect::<Vec<_>>(),
-                            self.manifolds.len()
-                        );
-                    }
-                    let aabb = shape
-                        .collider
-                        .aabb(at.as_vec3(), self.rot[f].as_quat(), 0.0);
-                    eprintln!(
-                        "  pose at {:?} rot {:?}",
-                        at.to_array(),
-                        self.rot[f].to_array()
-                    );
-                    eprintln!(
-                        "  aabb {:?} {:?} shape {:?}",
-                        aabb.min,
-                        aabb.max,
-                        shape.collider.shape_scaled().as_capsule().map(|c| (
-                            c.segment.a,
-                            c.segment.b,
-                            c.radius
-                        ))
-                    );
-                }
-            }
-            eprintln!(
-                "femur: free {:.2} solved {:.2} m/s gaps mm {:?} y {:.4}",
-                free[f].at(self.com(f)).length(),
-                self.vel[f].at(self.com(f)).length(),
-                gaps,
-                self.com(f).y
-            );
-        }
         self.integrate(h);
         if cfg.keep_momentum && flight {
             self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
@@ -1335,10 +1236,10 @@ impl Aba {
     }
 
     /// Every shape of every body against every obstacle, within the margin and as far again as the shape can
-    /// move in the substep (its centre's speed and its spin times its reach, at the velocities `vel`), so a
-    /// fast tail tip cannot sink before its contact exists. Contacts are found from the substep's starting
-    /// pose. With `beyond`, only the shapes that `vel` moves further than `beyond` does.
-    fn contacts(&mut self, h: f64, vel: &[Motion], beyond: Option<&[Motion]>) -> Vec<Contact> {
+    /// move in the substep (its centre's speed and its spin times its reach, at the free motion's velocities),
+    /// so a fast tail tip cannot sink before its contact exists. Contacts are found after the free motion,
+    /// from the substep's starting pose.
+    fn contacts(&mut self, h: f64) -> Vec<Contact> {
         let mut out = Vec::new();
         for (i, l) in self.tree.links.iter().enumerate() {
             for (si, shape) in l.shapes.iter().enumerate() {
@@ -1349,11 +1250,8 @@ impl Aba {
                     .size()
                     .length()
                     / 2.0;
-                let travel_at = |v: &Motion| v.at(at).length() + v.w.length() * f64::from(reach);
-                let travel = travel_at(&vel[i]);
-                if beyond.is_some_and(|b| travel <= travel_at(&b[i])) {
-                    continue;
-                }
+                let travel =
+                    self.vel[i].at(at).length() + self.vel[i].w.length() * f64::from(reach);
                 let margin = self.settings.margin + travel * h;
                 for (oi, o) in self.obstacles.iter().enumerate() {
                     touches(
