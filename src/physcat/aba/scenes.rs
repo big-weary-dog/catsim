@@ -5,14 +5,20 @@ use avian3d::prelude::{Collider, Friction, Restitution};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
-use super::harness::{self, Layout};
+use super::harness;
 use super::model::{Link, Shape, Tree};
 use super::solver::{Aba, Drive, Pad, Settings};
 use super::world::Obstacle;
 use crate::physcat::body::BODY;
-use crate::physcat::{self, FRICTION, Perturbation, Scene, gains};
+use crate::physcat::plant::{Engine, Layout, ground};
+use crate::physcat::{self, DROP_M, FRICTION, Perturbation, Run, Scene, gains, run_on};
 
 const HZ: f64 = 240.0;
+
+/// `scene` on the ABA with physcat's controller and gains, recorded.
+fn aba_run(scene: &Scene, layout: &Layout) -> Run {
+    run_on(Engine::Aba, scene, gains(), DROP_M, layout, true)
+}
 
 /// The cat's weight, N.
 fn weight(aba: &Aba) -> f64 {
@@ -43,7 +49,7 @@ struct Stood {
 }
 
 fn stand(tree: Tree, settings: Settings, seconds: f64) -> Stood {
-    let mut aba = harness::stance(tree, settings, vec![harness::ground()], Vec3::ZERO);
+    let mut aba = harness::stance(tree, settings, vec![ground()], Vec3::ZERO);
     let steps = (seconds * HZ) as usize;
     let (mut deepest, mut pad, mut on_paws, mut n) = (0.0f64, 0.0f64, 0.0, 0);
     let mut settled = None;
@@ -149,14 +155,15 @@ fn stands_on_a_ledge() {
     )
     .with_friction(Friction::new(FRICTION));
     let layout = Layout {
-        boxes: vec![harness::ground(), ledge],
+        boxes: vec![ground(), ledge],
         offset: Vec3::Y * top as f32,
         floor: top as f32,
     };
     let scene = standing_scene(5.0, Some((3.0, Vec3::NEG_Z * 0.15)));
-    let run = harness::run(&scene, gains(), Settings::default(), &layout);
+    let run = aba_run(&scene, &layout);
     assert_eq!(run.fell_at, None);
-    assert!(run.max_penetration < 0.0005, "sunk {}", run.max_penetration);
+    let sunk = run.max_penetration.expect("the ABA measures it");
+    assert!(sunk < 0.0005, "sunk {sunk}");
 }
 
 /// The ground under the cat as a platform turned 35° about y and tilted 6° about its x axis: the controller
@@ -174,11 +181,12 @@ fn stands_on_a_turned_tilted_box() {
         floor: 0.0,
     };
     let scene = standing_scene(4.0, None);
-    let run = harness::run(&scene, gains(), Settings::default(), &layout);
+    let run = aba_run(&scene, &layout);
     assert_eq!(run.fell_at, None);
-    assert!(run.max_penetration < 0.0005, "sunk {}", run.max_penetration);
-    // The last step's paw forces lean with the slope's normal, not the world's up.
-    let last = run.log.last().expect("steps");
+    let sunk = run.max_penetration.expect("the ABA measures it");
+    assert!(sunk < 0.0005, "sunk {sunk}");
+    // The paw forces lean with the slope's normal, not the world's up.
+    let last = run.trace.last().expect("steps");
     let total: Vec3 = last.grf.iter().sum();
     let along = f64::from(total.normalize().dot(normal.as_vec3()));
     assert!(
@@ -198,7 +206,7 @@ fn a_limp_cat_falls_across_an_edge() {
             tree,
             Settings::default(),
             vec![
-                harness::ground(),
+                ground(),
                 Obstacle::cuboid(
                     DVec3::new(0.0, 0.05, -0.6),
                     DVec3::new(1.0, 0.1, 1.0),
@@ -288,7 +296,7 @@ fn a_ball_bounces_by_its_restitution() {
 fn p_stand_still_stands() {
     let mut scene = physcat::scene("p-stand");
     scene.seconds = 4.0;
-    let run = harness::run(&scene, gains(), Settings::default(), &Layout::default());
+    let run = aba_run(&scene, &Layout::default());
     assert_eq!(run.fell_at, None);
     assert!(run.max_joint_gap < 1e-6);
 }
