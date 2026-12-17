@@ -2,13 +2,13 @@
 //! decisions). A reduced articulated cat (`body`) on muscle-like hinges (`muscle`), driven by load-fed
 //! oscillators, virtual forces and foot placement (`control`), in its own headless app on its own ground.
 //!
-//! `run(scene, gains, record)` builds the harness app (design §6): `MinimalPlugins`, transforms, assets,
-//! meshes and avian, stepped by hand one physics step (`PHYSICS_HZ`, `SUBSTEPS`) per update. There is no
-//! `Cat`, Tnua, pose solve, camera or renderer. Each step the controller reads the bodies and last step's
-//! paw contacts, sets every hinge motor (`muscle::motor_setting`), and the scene script perturbs; after
-//! avian's step the harness measures (fall, slip, work, head motion) and, with `record`, writes a
+//! `run(scene, gains, record)` runs the harness (design §6) on a `plant::Plant`: avian in its own headless
+//! app, or the reduced-coordinate solver (`aba`), picked by `--physcat-engine avian|aba` (`plant::Engine`).
+//! There is no `Cat`, Tnua, pose solve, camera or renderer. Each physics step (`PHYSICS_HZ`) the scene script
+//! perturbs, the controller reads the bodies and last step's paw contacts and sets every hinge law; after
+//! the plant's step the harness measures (fall, slip, work, head motion) and, with `record`, writes a
 //! `telemetry::Record` from the segments' bones (`Record::from_bones`), so `analysis::metrics` scores it.
-//! `Live` is the same app stepped by its caller, the game's physcat view (`physview`).
+//! `Live` is the same harness stepped by its caller, the game's physcat view (`physview`).
 //!
 //! `optimise` is `catsim --physcat-optimise <p0|p1>`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
 //! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
@@ -27,37 +27,37 @@ pub mod hill;
 mod motor_hold;
 pub mod muscle;
 pub mod optimise;
+pub mod plant;
 pub mod qp;
 pub mod rates;
 pub mod righting;
 pub mod spinal;
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use avian3d::dynamics::solver::constraint_graph::ConstraintGraph;
-use avian3d::dynamics::solver::schedule::{SubstepSchedule, SubstepSolverSystems};
 use avian3d::prelude::*;
-use bevy::app::PluginsState;
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
 
+use aba::harness::AbaCat;
 use body::{BODY, FRONT, REAR};
 use control::{Balance, Controller, Gains, Intent, SegmentState, Sensed};
 use muscle::Command;
+use plant::{AvianCat, Engine, Layout, Plant, Probe, Rig};
 
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::telemetry::joints::LEGS;
 use crate::telemetry::record::{
-    BodyRecord, Bones, LastPaws, RayGround, Record, RecordKind, SCHEMA_VERSION, Telemetry,
+    BodyRecord, Bones, LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry,
 };
 
 /// The physics rate, Hz (design §1: the one owner).
 pub const PHYSICS_HZ: f64 = 240.0;
 /// Substeps per physics step.
 pub const SUBSTEPS: u32 = 32;
-/// The substep, s: what the hinge compensation takes off.
+/// The substep, s: what the hinge compensation takes off (`plant::Rig::substep` at physcat's count).
+#[cfg(test)]
 pub fn substep() -> f32 {
     (1.0 / (PHYSICS_HZ * f64::from(SUBSTEPS))) as f32
 }
@@ -70,11 +70,8 @@ pub const DROP_M: f32 = 0.02;
 /// The ground: a flat cuboid, x from -20 to 480 m, 20 m wide (design §6).
 pub const GROUND_X: (f32, f32) = (-20.0, 480.0);
 pub const GROUND_WIDTH_M: f32 = 20.0;
-const GROUND_DEPTH_M: f32 = 1.0;
 /// Paw and ground friction (design §2).
 pub const FRICTION: f32 = 1.0;
-/// Soft ROM stops: compliance of the angle limits, rad/(N·m) [E].
-const LIMIT_COMPLIANCE: f32 = 1e-3;
 /// A paw counts as loaded (for slip) above this share of body weight [E].
 const LOADED: f32 = 0.02;
 /// Where the gains live; only the optimiser writes it.
@@ -321,8 +318,12 @@ pub struct Run {
     pub objective: f32,
     /// Largest hinge gap seen, m.
     pub max_joint_gap: f32,
-    /// Wall time per physics step, s.
+    /// The deepest any shape sank into the world, m, where the plant measures it.
+    pub max_penetration: Option<f32>,
+    /// Wall time per physics step, s: the whole step, and the plant's step alone.
     pub step_seconds: f64,
+    pub solver_seconds: f64,
+    pub engine: Engine,
     /// With `record`, the controller's side of every step.
     pub trace: Vec<Trace>,
     /// Which paws spawned on the ground.
@@ -366,117 +367,68 @@ pub struct Trace {
     pub gravity_limited: bool,
     /// Per segment: (Jᵀ F + g, the cap that way) for the QP's hinges, N·m.
     pub held: Vec<(f32, f32)>,
+    /// What the controller sensed of the segments, and the commands it gave.
+    pub segments: Vec<SegmentState>,
+    pub commands: Vec<Option<Command>>,
 }
 
-/// The harness's state, a resource of its app.
-#[derive(Resource)]
+/// The harness: the controller and the scene's script on a plant, one physics step per `advance`.
 struct Harness {
     scene: Scene,
     controller: Controller,
-    /// Segment entities, and the hinge joining each to its parent, by segment index.
-    bodies: Vec<Entity>,
-    joints: Vec<Option<Entity>>,
-    paws: [Entity; 4],
-    ground: Entity,
+    plant: Box<dyn Plant>,
+    /// The height the paws started over: below it by half a metre is off the world.
+    floor: f32,
     step: usize,
+    /// The plant's paw loads and forces over the last step (the controller's and the trace's).
     load: [f32; 4],
-    /// The ground's mean force on each paw over the last step's substeps, world, N.
     grf: [Vec3; 4],
-    /// This step's per-paw sums over its substeps: normal impulse (N·s) and the impulse on the paw.
-    impulses: [(f32, Vec3); 4],
     commands: Vec<Option<Command>>,
     record: Option<(Telemetry, LastPaws)>,
     trace: Option<Vec<Trace>>,
     fell_at: Option<f32>,
     cost: Cost,
     max_joint_gap: f32,
+    max_penetration: Option<f32>,
+    /// Wall time in the plant's steps, s.
+    solver_seconds: f64,
+    spawned_in_contact: [bool; 4],
 }
 
-/// Runs `scene` with `gains`; with `record`, keeps a record of every physics step.
+/// Runs `scene` with `gains` on this process's engine (`Engine::current`); with `record`, keeps a record
+/// of every physics step.
 pub fn run(scene: &Scene, gains: Gains, record: bool) -> Run {
     run_from(scene, gains, DROP_M, record)
 }
 
-/// The harness app for `scene`, with the cat spawned its lowest paw `drop_m` above the ground and nothing
-/// stepped yet; and which paws start on the ground.
-fn harness_app(scene: &Scene, gains: Gains, drop_m: f32, record: bool) -> (App, [bool; 4]) {
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
-    ))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / PHYSICS_HZ,
-    )))
-    .insert_resource(Time::<Fixed>::from_hz(PHYSICS_HZ))
-    .insert_resource(SubstepCount(SUBSTEPS))
-    .add_systems(FixedUpdate, (perturb, control).chain())
-    .add_systems(FixedPostUpdate, measure.after(PhysicsSystems::Last));
-    app.add_systems(
-        SubstepSchedule,
-        sum_contacts.after(SubstepSolverSystems::Relax),
-    );
-    while app.plugins_state() == PluginsState::Adding {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
-
-    let standing = spawn(app.world_mut(), scene.yaw, drop_m);
-    let (bodies, joints, paws, ground, in_contact) = standing.1;
-    let telemetry = record.then(|| {
-        (
-            Telemetry {
-                version: SCHEMA_VERSION,
-                scene: scene.name.into(),
-                course: "physcat".into(),
-                render_hz: PHYSICS_HZ as f32,
-                fixed_hz: PHYSICS_HZ as f32,
-                records: Vec::new(),
-            },
-            None,
-        )
-    });
-    app.insert_resource(Harness {
-        scene: scene.clone(),
-        controller: Controller::new(gains, standing.0).spawned(in_contact),
-        bodies,
-        joints,
-        paws,
-        ground,
-        step: 0,
-        load: [0.0; 4],
-        grf: [Vec3::ZERO; 4],
-        impulses: [(0.0, Vec3::ZERO); 4],
-        commands: Vec::new(),
-        record: telemetry,
-        trace: record.then(Vec::new),
-        fell_at: None,
-        cost: Cost::default(),
-        max_joint_gap: 0.0,
-    });
-    (app, in_contact)
-}
-
 /// `run`, the lowest paw spawned `drop_m` above the ground (0: in contact).
 pub fn run_from(scene: &Scene, gains: Gains, drop_m: f32, record: bool) -> Run {
-    let (mut app, in_contact) = harness_app(scene, gains, drop_m, record);
+    run_on(
+        Engine::current(),
+        scene,
+        gains,
+        drop_m,
+        &Layout::default(),
+        record,
+    )
+}
+
+/// `run_from` on `engine` and `layout`.
+pub fn run_on(
+    engine: Engine,
+    scene: &Scene,
+    gains: Gains,
+    drop_m: f32,
+    layout: &Layout,
+    record: bool,
+) -> Run {
+    let mut h = Harness::new(engine, scene, gains, drop_m, layout, record);
     let steps = (f64::from(scene.seconds) * PHYSICS_HZ).round() as usize;
     let start = Instant::now();
-    let mut updates = 0;
-    while app.world().resource::<Harness>().step < steps {
-        app.update();
-        updates += 1;
-        assert!(updates <= steps + 4, "the harness did not step");
+    while h.step < steps {
+        h.advance();
     }
     let step_seconds = start.elapsed().as_secs_f64() / steps as f64;
-    let h = app
-        .world_mut()
-        .remove_resource::<Harness>()
-        .expect("harness");
     let infeasible = !gains.feasible();
     Run {
         objective: h.cost.total(h.fell_at, scene.seconds)
@@ -485,14 +437,17 @@ pub fn run_from(scene: &Scene, gains: Gains, drop_m: f32, record: bool) -> Run {
         trace: h.trace.unwrap_or_default(),
         fell_at: h.fell_at,
         max_joint_gap: h.max_joint_gap,
+        max_penetration: h.max_penetration,
         step_seconds,
-        spawned_in_contact: in_contact,
+        solver_seconds: h.solver_seconds / steps as f64,
+        spawned_in_contact: h.spawned_in_contact,
+        engine,
     }
 }
 
-/// The harness stepped by its caller, one physics step per `step`, for the game's physcat view: `run`'s app
-/// on its own ground, standing at yaw 0, with the intent and pushes given from outside and no record.
-pub struct Live(App);
+/// The harness stepped by its caller, one physics step per `step`, for the game's physcat view: `run`'s
+/// harness on its own ground, standing at yaw 0, with the intent and pushes given from outside and no record.
+pub struct Live(Harness);
 
 impl Live {
     pub fn new(gains: Gains) -> Self {
@@ -503,90 +458,57 @@ impl Live {
             speed: Vec::new(),
             yaw: 0.0,
         };
-        Self(harness_app(&scene, gains, DROP_M, false).0)
+        Self(Harness::new(
+            Engine::current(),
+            &scene,
+            gains,
+            DROP_M,
+            &Layout::default(),
+            false,
+        ))
     }
 
     /// One physics step towards `intent`.
     pub fn step(&mut self, intent: Intent) {
-        let mut h = self.0.world_mut().resource_mut::<Harness>();
-        h.scene.speed = vec![(0.0, intent.speed)];
-        h.scene.yaw = intent.heading;
-        self.0.update();
+        self.0.scene.speed = vec![(0.0, intent.speed)];
+        self.0.scene.yaw = intent.heading;
+        self.0.advance();
     }
 
     /// A velocity change given to both trunk halves at once, as `Perturbation::Push`.
     pub fn push(&mut self, dv: Vec3) {
-        let world = self.0.world_mut();
-        let halves = [REAR, FRONT].map(|i| world.resource::<Harness>().bodies[i]);
-        for e in halves {
-            if let Some(mut v) = world.get_mut::<LinearVelocity>(e) {
-                v.0 += dv;
-            }
-        }
+        self.0.plant.push(&[REAR, FRONT], dv);
     }
 
     /// Every segment's state, by segment index.
     pub fn segments(&mut self) -> Vec<SegmentState> {
-        let world = self.0.world_mut();
-        let mut states = world.query::<BodyState>();
-        let h = world.resource::<Harness>();
-        h.bodies
-            .iter()
-            .map(|e| {
-                let (p, r, v, w) = states.get(world, *e).expect("segment body");
-                SegmentState {
-                    pos: p.0,
-                    rot: r.0,
-                    vel: v.0,
-                    ang: w.0,
-                }
-            })
-            .collect()
+        self.0.plant.states()
     }
 
     /// When a trunk half first tipped past `UPRIGHT_DEG`, s.
     pub fn fell_at(&self) -> Option<f32> {
-        self.0.world().resource::<Harness>().fell_at
+        self.0.fell_at
     }
 }
 
-/// Spawns the ground and the cat facing `yaw`, its lowest paw `drop_m` above the ground. Returns the
-/// standing height of the centre of mass over the paws, and the segment, hinge, paw-collider and ground
-/// entities, and which paws start on the ground.
-#[allow(clippy::type_complexity)]
-fn spawn(
-    world: &mut World,
-    yaw: f32,
-    drop_m: f32,
-) -> (
-    f32,
-    (
-        Vec<Entity>,
-        Vec<Option<Entity>>,
-        [Entity; 4],
-        Entity,
-        [bool; 4],
-    ),
-) {
+/// physcat's cat standing as the harness spawns it.
+pub struct Standing {
+    /// Each segment's origin and rotation.
+    pub pose: Vec<(Vec3, Quat)>,
+    /// Each hinge's angle, by segment.
+    pub angles: Vec<f32>,
+    /// Which paws start on the ground.
+    pub in_contact: [bool; 4],
+    /// The standing height of the centre of mass over the paws.
+    pub height: f32,
+}
+
+/// The cat in its standing posture facing `yaw`, its paws' lowest points on y = `floor`, then lifted so the
+/// lowest is `drop_m` above it, and moved by `offset`.
+pub fn standing(yaw: f32, drop_m: f32, floor: f32, offset: Vec3) -> Standing {
     let body = &*BODY;
-    let (length, centre) = (GROUND_X.1 - GROUND_X.0, (GROUND_X.0 + GROUND_X.1) / 2.0);
-    let ground = world
-        .spawn((
-            // Kinematic: a platform the scene can translate.
-            RigidBody::Kinematic,
-            Collider::cuboid(length, GROUND_DEPTH_M, GROUND_WIDTH_M),
-            Position(Vec3::new(centre, -GROUND_DEPTH_M / 2.0, 0.0)),
-            Friction::new(FRICTION),
-            CollisionLayers::new(Layer::Ground, Layer::Cat),
-        ))
-        .id();
-    // The cat in its standing posture, its paws' lowest points on the ground, then lifted.
     let turn = Quat::from_rotation_y(yaw);
-    let pose: Vec<(Vec3, Quat)> = body
-        .pose(&body.standing_angles())
-        .into_iter()
-        .map(|(at, rot)| (turn * at, turn * rot))
-        .collect();
+    let angles = body.standing_angles();
     let bottoms: Vec<f32> = body
         .standing_paws()
         .iter()
@@ -600,82 +522,47 @@ fn spawn(
         .collect();
     let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     let mean_lowest = bottoms.iter().sum::<f32>() / bottoms.len() as f32;
-    let lift = Vec3::Y * (drop_m - lowest);
+    let lift = Vec3::Y * (floor + drop_m - lowest) + offset;
     // A paw whose lowest point spawns within this of the ground starts on it, m.
     const ON_GROUND_M: f32 = 1e-4;
-    let in_contact = std::array::from_fn(|leg| bottoms[leg] - lowest + drop_m <= ON_GROUND_M);
-    let standing_height = body.com().y - mean_lowest;
+    Standing {
+        pose: body
+            .pose(&angles)
+            .into_iter()
+            .map(|(at, rot)| (turn * at + lift, turn * rot))
+            .collect(),
+        angles,
+        in_contact: std::array::from_fn(|leg| bottoms[leg] - lowest + drop_m <= ON_GROUND_M),
+        height: body.com().y - mean_lowest,
+    }
+}
 
-    let cat = CollisionLayers::new(Layer::Cat, Layer::Ground);
-    let mut bodies = Vec::new();
-    let mut paws = [Entity::PLACEHOLDER; 4];
-    let mut joints = vec![None; body.segments.len()];
-    for (seg, (at, rot)) in body.segments.iter().zip(&pose) {
-        let inertia = AngularInertia::from_mat3_unchecked(seg.inertia);
-        let e = world
-            .spawn((
-                RigidBody::Dynamic,
-                Position(*at + lift),
-                Rotation(*rot),
-                Mass(seg.mass),
-                inertia,
-                CenterOfMass(seg.com - seg.origin),
-                NoAutoMass,
-                NoAutoAngularInertia,
-                NoAutoCenterOfMass,
-                SleepingDisabled,
-                ConstantForce::default(),
-                Transform::from_translation(*at + lift).with_rotation(*rot),
-            ))
-            .id();
-        bodies.push(e);
-    }
-    for (i, seg) in body.segments.iter().enumerate() {
-        let e = bodies[i];
-        // Colliders: paw spheres, and the trunk halves (only met in a fall).
-        if let Some((c, r)) = seg.paw {
-            let paw = world
-                .spawn((
-                    Collider::sphere(r),
-                    ColliderDensity(0.0),
-                    Friction::new(FRICTION),
-                    cat,
-                    Transform::from_translation(c - seg.origin),
-                    ChildOf(e),
-                ))
-                .id();
-            paws[seg.leg.expect("a paw is on a leg")] = paw;
-        }
-        if i == REAR || i == FRONT {
-            let (a, b) = trunk_span(i);
-            world.spawn((
-                Collider::capsule_endpoints(TRUNK_RADIUS_M, a - seg.origin, b - seg.origin),
-                ColliderDensity(0.0),
-                cat,
-                Transform::IDENTITY,
-                ChildOf(e),
-            ));
-        }
-        if let (Some(h), Some(p)) = (seg.hinge, seg.parent) {
-            let joint = RevoluteJoint::new(bodies[p], e)
-                .with_local_anchor1(seg.origin - body.segments[p].origin)
-                .with_local_anchor2(Vec3::ZERO)
-                .with_hinge_axis(h.axis)
-                .with_angle_limits(h.lo, h.hi)
-                .with_limit_compliance(LIMIT_COMPLIANCE)
-                .with_position_iterations(JOINT_ITERATIONS)
-                .with_motor(AngularMotor::new(MotorModel::DEFAULT).with_max_torque(0.0));
-            joints[i] = Some(world.spawn(joint).id());
-        }
-    }
-    (standing_height, (bodies, joints, paws, ground, in_contact))
+/// physcat's cat on `engine`, standing on `layout` facing `yaw`, its lowest paw `drop_m` above the floor.
+pub fn spawn(engine: Engine, yaw: f32, drop_m: f32, layout: &Layout) -> (Box<dyn Plant>, Standing) {
+    let st = standing(yaw, drop_m, layout.floor, layout.offset);
+    let plant: Box<dyn Plant> = match engine {
+        Engine::Avian => Box::new(AvianCat::new(
+            &BODY,
+            &st.pose,
+            None,
+            &layout.boxes,
+            Rig::default(),
+        )),
+        Engine::Aba => Box::new(AbaCat::cat(
+            aba::solver::Settings::default(),
+            st.pose[REAR],
+            &st.angles,
+            layout.boxes.clone(),
+        )),
+    };
+    (plant, st)
 }
 
 /// Radius of the trunk halves' capsules, m [E]: inside the trunk's skin.
-const TRUNK_RADIUS_M: f32 = 0.035;
+pub const TRUNK_RADIUS_M: f32 = 0.035;
 
 /// The span of a trunk half's capsule, rest root space: pelvis to thoracolumbar, thoracolumbar to chest.
-fn trunk_span(seg: usize) -> (Vec3, Vec3) {
+pub fn trunk_span(seg: usize) -> (Vec3, Vec3) {
     let rest = rest_root_space();
     let at = |b: &str| rest[b].translation - Vec3::Y * TRUNK_RADIUS_M;
     if seg == REAR {
@@ -683,28 +570,6 @@ fn trunk_span(seg: usize) -> (Vec3, Vec3) {
     } else {
         (at("thoracolumbar"), at("chest"))
     }
-}
-
-type BodyState = (
-    &'static Position,
-    &'static Rotation,
-    &'static LinearVelocity,
-    &'static AngularVelocity,
-);
-
-fn sensed(h: &Harness, states: &Query<BodyState>) -> Vec<SegmentState> {
-    h.bodies
-        .iter()
-        .map(|e| {
-            let (p, r, v, w) = states.get(*e).expect("segment body");
-            SegmentState {
-                pos: p.0,
-                rot: r.0,
-                vel: v.0,
-                ang: w.0,
-            }
-        })
-        .collect()
 }
 
 /// The ground's velocity at `t`: each platform translation's trapezoid, peaking at `PLATFORM_PEAK_MPS`
@@ -726,102 +591,131 @@ pub fn platform_velocity(scene: &Scene, t: f32) -> Vec3 {
     v
 }
 
-/// Before physics: the scene's perturbations: pushes as velocity changes to both trunk halves, and the
-/// ground's velocity.
-fn perturb(
-    harness: Res<Harness>,
-    mut velocities: Query<&mut LinearVelocity>,
-    mut forces: Query<&mut ConstantForce>,
-) {
-    let t = harness.step as f32 / PHYSICS_HZ as f32;
-    let dt = 1.0 / PHYSICS_HZ as f32;
-    if let Ok(mut v) = velocities.get_mut(harness.ground) {
-        v.0 = platform_velocity(&harness.scene, t);
-    }
-    // Tows, shared between the trunk halves by mass, so the force acts at the trunk's centre of mass.
-    let body = &*BODY;
-    let tow: Vec3 = harness
-        .scene
-        .perturbations
-        .iter()
-        .filter_map(|(at, p)| match p {
-            Perturbation::Tow(f) if (0.0..p.seconds()).contains(&(t - at)) => Some(*f),
-            _ => None,
-        })
-        .sum::<Vec3>()
-        * body.total_mass
-        * 9.81;
-    let trunk = body.segments[REAR].mass + body.segments[FRONT].mass;
-    for half in [REAR, FRONT] {
-        if let Ok(mut f) = forces.get_mut(harness.bodies[half]) {
-            f.0 = tow * body.segments[half].mass / trunk;
+impl Harness {
+    fn new(
+        engine: Engine,
+        scene: &Scene,
+        gains: Gains,
+        drop_m: f32,
+        layout: &Layout,
+        record: bool,
+    ) -> Self {
+        let (plant, st) = spawn(engine, scene.yaw, drop_m, layout);
+        let telemetry = record.then(|| {
+            (
+                Telemetry {
+                    version: SCHEMA_VERSION,
+                    scene: match engine {
+                        Engine::Avian => scene.name.into(),
+                        Engine::Aba => format!("{}-aba", scene.name),
+                    },
+                    course: "physcat".into(),
+                    render_hz: PHYSICS_HZ as f32,
+                    fixed_hz: PHYSICS_HZ as f32,
+                    records: Vec::new(),
+                },
+                None,
+            )
+        });
+        Self {
+            scene: scene.clone(),
+            controller: Controller::new(gains, st.height).spawned(st.in_contact),
+            plant,
+            floor: layout.floor,
+            step: 0,
+            load: [0.0; 4],
+            grf: [Vec3::ZERO; 4],
+            commands: Vec::new(),
+            record: telemetry,
+            trace: record.then(Vec::new),
+            fell_at: None,
+            cost: Cost::default(),
+            max_joint_gap: 0.0,
+            max_penetration: None,
+            solver_seconds: 0.0,
+            spawned_in_contact: st.in_contact,
         }
     }
-    for (at, p) in &harness.scene.perturbations {
-        let Perturbation::Push(dv) = p else {
-            continue;
-        };
-        if t <= *at && *at < t + dt {
-            for half in [REAR, FRONT] {
-                if let Ok(mut v) = velocities.get_mut(harness.bodies[half]) {
-                    v.0 += *dv;
-                }
+
+    /// One physics step: the scene's perturbations, the controller, the plant's step, and the measures.
+    fn advance(&mut self) {
+        self.perturb();
+        self.control();
+        let tick = Instant::now();
+        self.plant.step();
+        self.solver_seconds += tick.elapsed().as_secs_f64();
+        self.measure();
+    }
+
+    /// The scene's perturbations: the platform's velocity, tows, and pushes as velocity changes to both trunk
+    /// halves.
+    fn perturb(&mut self) {
+        let t = self.step as f32 / PHYSICS_HZ as f32;
+        let dt = 1.0 / PHYSICS_HZ as f32;
+        self.plant
+            .set_platform_velocity(platform_velocity(&self.scene, t));
+        // Tows, shared between the trunk halves by mass, so the force acts at the trunk's centre of mass.
+        let body = &*BODY;
+        let tow: Vec3 = self
+            .scene
+            .perturbations
+            .iter()
+            .filter_map(|(at, p)| match p {
+                Perturbation::Tow(f) if (0.0..p.seconds()).contains(&(t - at)) => Some(*f),
+                _ => None,
+            })
+            .sum::<Vec3>()
+            * body.total_mass
+            * 9.81;
+        let trunk = body.segments[REAR].mass + body.segments[FRONT].mass;
+        for half in [REAR, FRONT] {
+            self.plant
+                .set_force(half, tow * body.segments[half].mass / trunk);
+        }
+        for (at, p) in &self.scene.perturbations {
+            let Perturbation::Push(dv) = p else {
+                continue;
+            };
+            if t <= *at && *at < t + dt {
+                self.plant.push(&[REAR, FRONT], *dv);
             }
         }
     }
-}
 
-/// Before physics: the controller, and every hinge motor set from its command.
-fn control(
-    mut harness: ResMut<Harness>,
-    states: Query<BodyState>,
-    mut joints: Query<&mut RevoluteJoint>,
-) {
-    let h = &mut *harness;
-    let t = h.step as f32 / PHYSICS_HZ as f32;
-    let segments = sensed(h, &states);
-    let intent = h.scene.intent(t);
-    h.commands = h.controller.step(
-        &Sensed {
-            segments: segments.clone(),
-            load: h.load,
-        },
-        intent,
-    );
-    let body = &*BODY;
-    let mut hinges = vec![(0.0, 0.0); body.segments.len()];
-    for (i, cmd) in h.commands.iter().enumerate() {
-        let (Some(cmd), Some(hinge), Some(parent)) =
-            (cmd, body.segments[i].hinge, body.segments[i].parent)
-        else {
-            continue;
+    /// The controller, and the plant's hinge laws set from its commands.
+    fn control(&mut self) {
+        let t = self.step as f32 / PHYSICS_HZ as f32;
+        let segments = self.plant.states();
+        let intent = self.scene.intent(t);
+        self.commands = self.controller.step(
+            &Sensed {
+                segments: segments.clone(),
+                load: self.load,
+            },
+            intent,
+        );
+        self.plant.drive(&self.commands);
+        let Some(trace) = self.trace.as_mut() else {
+            return;
         };
-        let Some(Ok(mut joint)) = h.joints[i].map(|e| joints.get_mut(e)) else {
-            continue;
-        };
-        let (theta, rate) = control::hinge_angle(body, &segments, i);
-        let axis = segments[parent].rot * hinge.axis;
-        let w_sum = inverse_inertia(parent, &segments, axis) + inverse_inertia(i, &segments, axis);
-        let (frequency, damping_ratio) = muscle::motor_setting(cmd.k, cmd.c, w_sum, substep());
-        let tau = muscle::torque(*cmd, theta, rate);
-        let cap = muscle::cap(hinge.group, tau, theta, rate);
-        hinges[i] = (tau, cap);
-        joint.motor = AngularMotor::new(MotorModel::SpringDamper {
-            frequency,
-            damping_ratio,
-        })
-        // The solver's implicit spring adds k·h of damping on the hinge's own rate (`motor_setting`); the
-        // target moved on by θ̇_ref·h puts it on θ̇ − θ̇_ref, like the rest of the damper.
-        .with_target_position(cmd.theta_eq + cmd.theta_dot_ref * substep())
-        .with_target_velocity(cmd.theta_dot_ref)
-        .with_max_torque(cap.max(1e-6));
-    }
-    if let Some(trace) = h.trace.as_mut() {
+        let body = &*BODY;
+        let mut hinges = vec![(0.0, 0.0); body.segments.len()];
+        for (i, cmd) in self.commands.iter().enumerate() {
+            let (Some(cmd), Some(hinge), Some(_)) =
+                (cmd, body.segments[i].hinge, body.segments[i].parent)
+            else {
+                continue;
+            };
+            let (theta, rate) = control::hinge_angle(body, &segments, i);
+            let tau = muscle::torque(*cmd, theta, rate);
+            hinges[i] = (tau, muscle::cap(hinge.group, tau, theta, rate));
+        }
+        let c = &self.controller;
         trace.push(Trace {
             t,
-            load: h.load,
-            phase: h.controller.phase,
-            balance: h.controller.balance,
+            load: self.load,
+            phase: c.phase,
+            balance: c.balance,
             up: [REAR, FRONT].map(|i| segments[i].rot * Vec3::Y),
             com: control::centre_of_mass(body, &segments).0,
             paws: std::array::from_fn(|leg| {
@@ -845,151 +739,115 @@ fn control(
                 .map(|i| control::hinge_angle(body, &segments, i).0)
                 .collect(),
             hinges,
-            stiffness: h.commands.iter().map(|c| c.map_or(0.0, |c| c.k)).collect(),
-            grf: h.grf,
-            qp: h.controller.forces,
-            contact: h.controller.contact,
-            drive_integral: h.controller.drive_integral,
-            gravity_limited: h.controller.gravity_limited,
-            held: h.controller.held.clone(),
+            stiffness: self
+                .commands
+                .iter()
+                .map(|c| c.map_or(0.0, |c| c.k))
+                .collect(),
+            grf: self.grf,
+            qp: c.forces,
+            contact: c.contact,
+            drive_integral: c.drive_integral,
+            gravity_limited: c.gravity_limited,
+            held: c.held.clone(),
+            commands: self.commands.clone(),
+            segments,
         });
     }
-}
 
-/// After each substep's relax pass: each paw's contact impulse that substep, added to the step's sums.
-/// A contact's accumulated impulse after the relax pass is what the substep applied; avian's own per-step
-/// total adds it after the solve pass too (reading twice the weight on a resting body).
-fn sum_contacts(
-    mut harness: ResMut<Harness>,
-    graph: Res<ConstraintGraph>,
-    contacts: Res<ContactGraph>,
-) {
-    let h = &mut *harness;
-    for leg in 0..4 {
-        let Some(edge) = contacts.get_edge(h.paws[leg], h.ground) else {
-            continue;
-        };
-        let sign = if edge.collider2 == h.paws[leg] {
-            1.0
-        } else {
-            -1.0
-        };
-        for c in graph
-            .colors
+    /// After the step: paw loads for the next step, the run's measures, and the record.
+    fn measure(&mut self) {
+        let body = &*BODY;
+        let dt = 1.0 / PHYSICS_HZ as f32;
+        let weight = body.total_mass * 9.81;
+        let s = self.plant.states();
+        (self.load, self.grf) = self.plant.paws();
+        self.step += 1;
+        let t = self.step as f32 / PHYSICS_HZ as f32;
+
+        // Fall: a trunk half tipped past `UPRIGHT_DEG`, or off the world.
+        let tipped = [REAR, FRONT]
             .iter()
-            .flat_map(|color| &color.contact_constraints)
-            .filter(|c| c.contact_id == edge.id)
-        {
-            let [t1, t2] = c.tangent_directions();
-            for p in &c.points {
-                let tangent = p
-                    .tangent_part
-                    .as_ref()
-                    .map_or(Vec3::ZERO, |t| t1 * t.impulse.x + t2 * t.impulse.y);
-                h.impulses[leg].0 += p.normal_part.impulse;
-                h.impulses[leg].1 += (c.normal * p.normal_part.impulse + tangent) * sign;
+            .any(|i| (s[*i].rot * Vec3::Y).y < UPRIGHT_DEG.to_radians().cos());
+        let off = s[REAR].pos.z.abs() > GROUND_WIDTH_M / 2.0
+            || !(GROUND_X.0..GROUND_X.1).contains(&s[REAR].pos.x)
+            || s[REAR].pos.y < self.floor - 0.5;
+        if (tipped || off) && self.fell_at.is_none() {
+            self.fell_at = Some(t);
+        }
+
+        // The objective's terms.
+        let intent = self.scene.intent(t);
+        let (_, com_vel) = control::centre_of_mass(body, &s);
+        let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
+        let cost = &mut self.cost;
+        cost.speed_sq += (com_vel.with_y(0.0) - heading * intent.speed).length_squared();
+        let f = s[REAR].rot * Vec3::NEG_Z;
+        let yaw = (-f.x).atan2(-f.z);
+        cost.heading_sq += (yaw - intent.heading).powi(2);
+        cost.head_rate_sq += s[FRONT].ang.length_squared();
+        for leg in 0..4 {
+            if self.load[leg] > LOADED {
+                let i = *body.legs[leg].last().expect("leg");
+                let (c, r) = control::paw_centre(body, &s, leg);
+                // The contact point's speed: the body's velocity there.
+                let com = s[i].pos + s[i].rot * (body.segments[i].com - body.segments[i].origin);
+                let contact = c - Vec3::Y * r;
+                let v =
+                    s[i].vel + s[i].ang.cross(contact - com) - platform_velocity(&self.scene, t);
+                cost.slip_m += v.with_y(0.0).length() * dt;
             }
         }
-    }
-}
-
-/// n·I⁻¹·n for segment `i` in its current pose.
-pub fn inverse_inertia(i: usize, s: &[SegmentState], n: Vec3) -> f32 {
-    let r = Mat3::from_quat(s[i].rot);
-    let world = r * BODY.segments[i].inertia * r.transpose();
-    n.dot(world.inverse() * n)
-}
-
-/// After physics: paw loads for the next step, the run's measures, and the record.
-fn measure(mut harness: ResMut<Harness>, states: Query<BodyState>, spatial: SpatialQuery) {
-    let h = &mut *harness;
-    let body = &*BODY;
-    let dt = 1.0 / PHYSICS_HZ as f32;
-    let weight = body.total_mass * 9.81;
-    let s = sensed(h, &states);
-    // The step's mean contact force: its substeps' impulses over the step.
-    for leg in 0..4 {
-        let (normal, on_paw) = std::mem::take(&mut h.impulses[leg]);
-        h.load[leg] = normal / dt / weight;
-        h.grf[leg] = on_paw / dt;
-    }
-    h.step += 1;
-    let t = h.step as f32 / PHYSICS_HZ as f32;
-
-    // Fall: a trunk half tipped past `UPRIGHT_DEG`, or off the ground.
-    let tipped = [REAR, FRONT]
-        .iter()
-        .any(|i| (s[*i].rot * Vec3::Y).y < UPRIGHT_DEG.to_radians().cos());
-    let off = s[REAR].pos.z.abs() > GROUND_WIDTH_M / 2.0
-        || !(GROUND_X.0..GROUND_X.1).contains(&s[REAR].pos.x);
-    if (tipped || off) && h.fell_at.is_none() {
-        h.fell_at = Some(t);
-    }
-
-    // The objective's terms.
-    let intent = h.scene.intent(t);
-    let (_, com_vel) = control::centre_of_mass(body, &s);
-    let heading = Vec3::new(-intent.heading.sin(), 0.0, -intent.heading.cos());
-    h.cost.speed_sq += (com_vel.with_y(0.0) - heading * intent.speed).length_squared();
-    let f = s[REAR].rot * Vec3::NEG_Z;
-    let yaw = (-f.x).atan2(-f.z);
-    h.cost.heading_sq += (yaw - intent.heading).powi(2);
-    h.cost.head_rate_sq += s[FRONT].ang.length_squared();
-    for leg in 0..4 {
-        if h.load[leg] > LOADED {
-            let i = *body.legs[leg].last().expect("leg");
-            let (c, r) = control::paw_centre(body, &s, leg);
-            // The contact point's speed: the body's velocity there.
-            let com = s[i].pos + s[i].rot * (body.segments[i].com - body.segments[i].origin);
-            let contact = c - Vec3::Y * r;
-            let v = s[i].vel + s[i].ang.cross(contact - com) - platform_velocity(&h.scene, t);
-            h.cost.slip_m += v.with_y(0.0).length() * dt;
+        let mut power = 0.0;
+        for (i, cmd) in self.commands.iter().enumerate() {
+            let (Some(cmd), Some(hinge)) = (cmd, body.segments[i].hinge) else {
+                continue;
+            };
+            let (theta, rate) = control::hinge_angle(body, &s, i);
+            let tau = muscle::torque(*cmd, theta, rate);
+            let tau =
+                tau.clamp(-1.0, 1.0) * muscle::cap(hinge.group, tau, theta, rate).min(tau.abs());
+            power += (tau * rate).max(0.0);
         }
-    }
-    let mut power = 0.0;
-    for (i, cmd) in h.commands.iter().enumerate() {
-        let (Some(cmd), Some(hinge)) = (cmd, body.segments[i].hinge) else {
-            continue;
-        };
-        let (theta, rate) = control::hinge_angle(body, &s, i);
-        let tau = muscle::torque(*cmd, theta, rate);
-        let tau = tau.clamp(-1.0, 1.0) * muscle::cap(hinge.group, tau, theta, rate).min(tau.abs());
-        power += (tau * rate).max(0.0);
-    }
-    h.cost.work_per_weight += power * dt / weight;
-    h.cost.steps += 1;
+        cost.work_per_weight += power * dt / weight;
+        cost.steps += 1;
 
-    // Hinge gaps.
-    for (i, seg) in body.segments.iter().enumerate() {
-        if let Some(p) = seg.parent {
-            let from_parent = s[p].pos + s[p].rot * (seg.origin - body.segments[p].origin);
-            h.max_joint_gap = h.max_joint_gap.max(from_parent.distance(s[i].pos));
+        // Hinge gaps, and how deep the plant lets a shape sink.
+        for (i, seg) in body.segments.iter().enumerate() {
+            if let Some(p) = seg.parent {
+                let from_parent = s[p].pos + s[p].rot * (seg.origin - body.segments[p].origin);
+                self.max_joint_gap = self.max_joint_gap.max(from_parent.distance(s[i].pos));
+            }
         }
-    }
+        if let Some(pen) = self.plant.max_penetration() {
+            self.max_penetration = Some(self.max_penetration.map_or(pen, |m| m.max(pen)));
+        }
 
-    if let Some((telemetry, last)) = h.record.as_mut() {
-        let ground = RayGround {
-            spatial: &spatial,
-            filter: SpatialQueryFilter::from_mask(Layer::Ground),
+        let Some((telemetry, last)) = self.record.as_mut() else {
+            return;
         };
         let (bones, root) = bones(&s);
-        let mut record = Record::from_bones(
-            RecordKind::Fixed,
-            t,
-            &bones,
-            root,
-            Some(BodyRecord {
-                position: s[REAR].pos,
-                rotation: s[REAR].rot,
-                velocity: s[REAR].vel,
-            }),
-            &ground,
-            last,
-        );
+        let mut record = None;
+        self.plant.ground(&mut |ground| {
+            record = Some(Record::from_bones(
+                RecordKind::Fixed,
+                t,
+                &bones,
+                root,
+                Some(BodyRecord {
+                    position: s[REAR].pos,
+                    rotation: s[REAR].rot,
+                    velocity: s[REAR].vel,
+                }),
+                &Probe(ground),
+                last,
+            ));
+        });
+        let mut record = record.expect("the plant probes the ground");
         record.state = "Physcat".into();
         for (leg, (name, ..)) in LEGS.iter().enumerate() {
             if let Some(paw) = record.paws.get_mut(*name) {
-                paw.in_contact = Some(h.load[leg] > LOADED);
+                paw.in_contact = Some(self.load[leg] > LOADED);
             }
         }
         telemetry.records.push(record);
@@ -998,7 +856,7 @@ fn measure(mut harness: ResMut<Harness>, states: Query<BodyState>, spatial: Spat
 
 /// The skeleton's bones on the segments (each at its rest offset in its segment's frame, the toe tips at
 /// their paw sphere's lowest point), and the root: the ground point under the rear half, with its yaw.
-fn bones(s: &[SegmentState]) -> (Bones, Transform) {
+pub fn bones(s: &[SegmentState]) -> (Bones, Transform) {
     let body = &*BODY;
     let rest = rest_root_space();
     let f = s[REAR].rot * Vec3::NEG_Z;

@@ -18,7 +18,8 @@ Agents never run this: they stay headless (`--scene`, see AGENTS.md).
 `docs/design/physcat-prototype.md`): its body stands where the animated cat stood, on its own flat ground, and
 the cat mesh follows its segments. P again brings the animated cat back. O shoves it from the camera's right
 (0.5 m/s, `p-push-strong`'s push). Move input becomes its commanded speed and heading, which it ignores until
-it can walk. The log reports its physics time per frame every 5 s.
+it can walk. The log reports its physics time per frame every 5 s. Add `--physcat-engine aba` to step it on the
+reduced-coordinate solver (`src/physcat/aba/`) in place of avian.
 
 ## Why it is fast
 

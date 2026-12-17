@@ -133,11 +133,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).expect("out");
         let dirs = write(&telemetry, &out).expect("clips");
-        let page = draw::png_size(&out.join("p-stand-clips.png")).expect("page");
+        // The run's scene name: `p-stand`, with `-aba` on the ABA.
+        let name = telemetry.scene.clone();
+        let page = draw::png_size(&out.join(format!("{name}-clips.png"))).expect("page");
         assert!(page.0 > FRAME_W && page.1 > 0, "{page:?}");
         assert_eq!(dirs.len(), 1, "{dirs:?}");
         let (dir, delay) = &dirs[0];
-        assert!(dir.ends_with("p-stand-all"), "{dir:?}");
+        assert!(dir.ends_with(format!("{name}-all")), "{dir:?}");
         assert_eq!(*delay, 5);
         let frames = std::fs::read_dir(dir).expect("frames").count();
         assert_eq!(frames, FPS as usize, "one second of frames");

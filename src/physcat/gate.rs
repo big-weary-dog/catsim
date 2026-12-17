@@ -1,15 +1,13 @@
 //! G1, stand and recover (design §8), the hinge motor's physics, and measurements (not gates).
 
 use std::sync::OnceLock;
-use std::time::Duration;
 
 use avian3d::prelude::*;
-use bevy::app::PluginsState;
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
+use super::plant::avian_app;
 use super::rates::{QUIET_RAD_S, hinge_rates_are_quiet, shoulder_chain};
 use super::{
     DRIFT_DEG, LIMIT_MARGIN_DEG, LOAD_SUM_BW, Perturbation, Run, SPLIT_BAND, TRACK_PIN_M, Trace,
@@ -22,11 +20,11 @@ use crate::reference::CatReference;
 use crate::telemetry::record::{Record, RecordKind};
 
 /// Harness-only measures (design §8).
-const MAX_JOINT_GAP_M: f32 = 0.001;
-const HEIGHT_BACK_M: f32 = 0.01;
-const HEIGHT_BACK_S: f32 = 2.0;
+pub(crate) const MAX_JOINT_GAP_M: f32 = 0.001;
+pub(crate) const HEIGHT_BACK_M: f32 = 0.01;
+pub(crate) const HEIGHT_BACK_S: f32 = 2.0;
 /// The standing window: the 10 s before the first push.
-const STANDING_S: f32 = 10.0;
+pub(crate) const STANDING_S: f32 = 10.0;
 /// Quiet standing, after the drop's settling (coupling amendment §5.1).
 const QUIET_S: (f32, f32) = (1.0, 10.0);
 /// §5.1: no hinge over its cap for more than this share of quiet standing; mean fore ab/ad |τ|/τmax at most
@@ -113,7 +111,7 @@ fn fixed(run: &Run) -> Vec<&Record> {
         .collect()
 }
 
-fn pelvis_y(r: &Record) -> f32 {
+pub(crate) fn pelvis_y(r: &Record) -> f32 {
     r.bones["pelvis"].at.y
 }
 
@@ -776,7 +774,7 @@ fn walk_measure() {
 /// Two bodies on one hinge in zero gravity: the left shoulder (fore carrier and humerus), its motor set
 /// as the harness sets it, under a torque pair until step `release`. Returns the hinge angle at each sample.
 #[allow(clippy::too_many_arguments)]
-fn shoulder_pair(
+pub(crate) fn shoulder_pair(
     k: f32,
     c: f32,
     target: f32,
@@ -790,25 +788,9 @@ fn shoulder_pair(
     let parent = BODY.index("fore_carrier_l");
     let child = BODY.index("humerus_l");
     let hinge = BODY.segments[child].hinge.unwrap();
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
-    ))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / hz,
-    )))
-    .insert_resource(Time::<Fixed>::from_hz(hz))
-    .insert_resource(SubstepCount(substeps))
-    .insert_resource(Gravity(Vec3::ZERO));
-    while app.plugins_state() == PluginsState::Adding {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    let mut app = avian_app(hz, substeps, |app| {
+        app.insert_resource(Gravity(Vec3::ZERO));
+    });
     let h = (1.0 / (hz * f64::from(substeps))) as f32;
     let axis = hinge.axis;
     let spawn = |world: &mut World, i: usize, t: f32| {
@@ -964,7 +946,7 @@ fn motor_stiffness_is_physical() {
 }
 
 /// A motor setting: frequency and damping ratio from k, c, w_sum and the substep.
-type Setting = fn(f32, f32, f32, f32) -> (f32, f32);
+pub(crate) type Setting = fn(f32, f32, f32, f32) -> (f32, f32);
 
 /// The damping time constant c/k, in substeps, at which the uncompensated check runs. Leaving k·h in adds
 /// h/τ, so it must be under 10 substeps to show against the 10% band; `motor_setting` allows down to 1.
@@ -985,8 +967,8 @@ fn released_damping(k: f32, c: f32, setting: Setting) -> f64 {
 
 /// Fits θ[n+1] = a·θ[n] + b·θ[n−1] (exact for a sampled linear second-order system) and maps its poles
 /// to continuous time: returns ω and the damping rate c/I (= −(s₁ + s₂)).
-fn fit(theta: &[f32], rate: f64) -> (f64, f64) {
-    let theta: Vec<f64> = theta.iter().map(|t| f64::from(*t)).collect();
+pub(crate) fn fit<T: Copy + Into<f64>>(theta: &[T], rate: f64) -> (f64, f64) {
+    let theta: Vec<f64> = theta.iter().map(|t| (*t).into()).collect();
     let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0);
     for w in theta[2..].windows(3) {
         let (x, y, z) = (w[1], w[0], w[2]);
@@ -1063,25 +1045,7 @@ fn paw_bench(
     let leg = BODY.segments[lower].leg.unwrap();
     let hinge = BODY.segments[lower].hinge.unwrap();
     let (paw, r) = BODY.segments[lower].paw.unwrap();
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
-    ))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / hz,
-    )))
-    .insert_resource(Time::<Fixed>::from_hz(hz))
-    .insert_resource(SubstepCount(substeps));
-    tune(&mut app);
-    while app.plugins_state() == PluginsState::Adding {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    let mut app = avian_app(hz, substeps, tune);
     let lift = Vec3::Y * (r - paw.y);
     let weight = BODY.total_mass * 9.81;
     let load = BODY.standing_loads()[leg] * weight
