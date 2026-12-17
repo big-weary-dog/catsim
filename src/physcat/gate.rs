@@ -945,10 +945,23 @@ fn start_strides() {
                     let swing = || {
                         trace[i..].iter().take_while(|w| !w.events.iter().any(|e| matches!(e.event, super::gait::Event::Touchdown { leg: l, .. } if l == leg)))
                     };
+                    // The sagittal one: ξ along the heading to the nearer end of the stance paws' span.
+                    let sagittal = |w: &Trace| {
+                        let along = (0..4)
+                            .filter(|l| w.stance[*l] && w.contact[*l])
+                            .map(|l| w.paws[l].xz().dot(heading.xz()));
+                        let (lo, hi) = along
+                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| {
+                                (a.min(y), b.max(y))
+                            });
+                        let x = w.xcom.dot(heading.xz());
+                        (hi - x).min(x - lo)
+                    };
                     let least = swing().map(margin).fold(f32::INFINITY, f32::min);
                     let least_hof = swing().map(hof).fold(f32::INFINITY, f32::min);
+                    let least_sag = swing().map(sagittal).fold(f32::INFINITY, f32::min);
                     eprintln!(
-                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, Hof margin {:+.3} least {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
+                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, Hof margin {:+.3} least {:+.3} m, sagittal {:+.3} least {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
                         t.t,
                         crate::telemetry::joints::LEGS[leg].0,
                         wait_s,
@@ -956,6 +969,8 @@ fn start_strides() {
                         least,
                         hof(t),
                         least_hof,
+                        sagittal(t),
+                        least_sag,
                         t.filtered[leg],
                         pitch_deg(t, heading),
                         speed(t, heading),
