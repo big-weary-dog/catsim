@@ -254,6 +254,8 @@ pub fn drop_with(height: f64, plan: Plan, tuning: Tuning, handover_tc_s: f64) ->
         torque_over_cap: vec![0.0; n],
         torque: vec![0.0; n],
         rate: vec![0.0; n],
+        overrun: 0.0,
+        settle_qd: 0.0,
         touchdown: None,
         paws_first: false,
         names,
@@ -479,7 +481,6 @@ mod tests {
 
     /// End-to-end fall gates on Hill caps: 0.5, 0.7 and 1.0 m.
     #[test]
-    #[ignore = "measured: under-rotation to -19.2 deg into the weak roll side of the Lumbar roll/yaw bug; reinstated by physcat-getup's symmetric axial group"]
     fn fall_gates() {
         let mut failed = Vec::new();
         for height in GATED_M {
@@ -492,11 +493,11 @@ mod tests {
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
-    /// Measurements and side/end clips at 0.5, 0.7, 1.0 and 1.5 m.
+    /// Measurements, side/end clips and contact sheet at 0.5, 0.7, 1.0 and 1.5 m.
     ///
     ///     FALL_OUT=$PWD/out HEAVY_NOBROWSER=1 heavy cargo test --release physcat::righting::fall::tests::fall_report -- --ignored --nocapture
     #[test]
-    #[ignore = "a measurement: writes the report and side/end clips"]
+    #[ignore = "a measurement: writes the report, side/end clips and contact sheet"]
     fn fall_report() {
         let out = std::env::var_os("FALL_OUT").map(PathBuf::from);
         if let Some(dir) = &out {
@@ -504,13 +505,14 @@ mod tests {
         }
         let tree = Tree::anatomy31();
         let mut text = String::from(HEADER);
+        let mut gated_drops: Vec<(u32, Drop)> = Vec::new();
         for height in GATED_M.into_iter().chain(MEASURED_M) {
             let d = drop(height);
             let r = row(&d);
             print!("{r}");
             text += &r;
+            let cm = (height * 100.0).round() as u32;
             if let Some(dir) = &out {
-                let cm = (height * 100.0).round() as u32;
                 for (v, name) in [(View::Side, "side"), (View::End, "end")] {
                     draw::gif(
                         &tree,
@@ -524,9 +526,51 @@ mod tests {
                     .expect("gif");
                 }
             }
+            if GATED_M.iter().any(|h| (h - height).abs() < 1e-9) {
+                gated_drops.push((cm, d));
+            }
         }
         println!("\n{text}");
         if let Some(dir) = &out {
+            let at_t = |trace: &Trace, t: f64| -> usize {
+                trace
+                    .samples
+                    .iter()
+                    .position(|s| s.t >= t)
+                    .unwrap_or(trace.samples.len().saturating_sub(1))
+            };
+            let labels: Vec<String> = gated_drops
+                .iter()
+                .flat_map(|(cm, _)| [format!("{cm} cm side"), format!("{cm} cm end")])
+                .collect();
+            let mut rows = Vec::new();
+            for (idx, (_, d)) in gated_drops.iter().enumerate() {
+                let ho = d.handed_over.unwrap_or(0.25);
+                let td = d.trace.touchdown.unwrap_or(ho + 0.1);
+                let stand_t = td + d.stood.unwrap_or(0.8).max(0.5);
+                let cols = vec![
+                    (0, "drop"),
+                    (at_t(&d.trace, 0.11), "twist"),
+                    (at_t(&d.trace, ho), "handoff"),
+                    (at_t(&d.trace, td), "contact"),
+                    (at_t(&d.trace, td + 0.08), "absorb"),
+                    (at_t(&d.trace, stand_t), "stand"),
+                ];
+                rows.push(draw::SheetRow {
+                    trace: &d.trace,
+                    view: View::Side,
+                    label: &labels[idx * 2],
+                    cols: cols.clone(),
+                });
+                rows.push(draw::SheetRow {
+                    trace: &d.trace,
+                    view: View::End,
+                    label: &labels[idx * 2 + 1],
+                    cols,
+                });
+            }
+            draw::contact_sheet(&tree, &rows, &dir.join("contact-sheet.png"))
+                .expect("contact sheet");
             std::fs::write(dir.join("fall.md"), &text).expect("write");
         }
     }
