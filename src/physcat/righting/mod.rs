@@ -204,9 +204,7 @@ impl Righting {
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                if l.parent.is_none() {
-                    return None;
-                }
+                l.parent?;
                 let channel = channel_of(&l.name);
                 let group = group_of(&l.name);
                 if let Some(ch) = channel {

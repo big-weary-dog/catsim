@@ -25,6 +25,102 @@ fn turned(roll: f64) -> f64 {
     180.0 - wrapped.abs().to_degrees()
 }
 
+/// A limb's reach: the distance from its top hinge (`top`) to the tip of its last link (`last`, its tip
+/// taken as twice its centre of mass from its hinge [E]), left and right averaged, m.
+fn reach(s: &Sample, tree: &Tree, top: &str, last: &str) -> f64 {
+    let at = |name: &str| {
+        tree.links
+            .iter()
+            .position(|l| l.name == name)
+            .expect("a link")
+    };
+    ["_l", "_r"]
+        .iter()
+        .map(|side| {
+            let (t, l) = (at(&format!("{top}{side}")), at(&format!("{last}{side}")));
+            let link = &tree.links[l];
+            let (o, r) = s.pose[l];
+            let tip = o + r * (2.0 * (link.com - link.origin));
+            (tip - s.pose[t].0).length()
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// The righting sequence against Marey 1894's: which part moves first, how far the front half has turned
+/// when the rear half starts, and the limbs' tuck while each half turns.
+fn sequence(md: &mut String, flight: &Trace, tree: &Tree, marey: &serde_json::Value) {
+    // Starts turning: 20° from on its back [E].
+    let start = |half: &dyn Fn(&Sample) -> f64| {
+        flight
+            .samples
+            .iter()
+            .find(|s| turned(half(s)) >= 20.0)
+            .map(|s| s.t)
+    };
+    let (head, front, rear) = (start(&|s| s.head), start(&|s| s.front), start(&|s| s.rear));
+    let front_at_rear = rear.and_then(|r| {
+        flight
+            .samples
+            .iter()
+            .find(|s| s.t >= r)
+            .map(|s| turned(s.front))
+    });
+    let first = flight.samples.first().expect("a sample");
+    let (fore0, hind0) = (
+        reach(first, tree, "humerus", "forearm"),
+        reach(first, tree, "femur", "tarsus"),
+    );
+    // Each limb pair's mean reach, as a share of its reach at release, over `from..to`.
+    let tuck = |from: Option<f64>, to: Option<f64>| -> (f64, f64) {
+        let (Some(a), Some(b)) = (from, to) else {
+            return (f64::NAN, f64::NAN);
+        };
+        let w: Vec<&Sample> = flight
+            .samples
+            .iter()
+            .filter(|s| s.t >= a && s.t <= b)
+            .collect();
+        let n = w.len().max(1) as f64;
+        (
+            w.iter()
+                .map(|s| reach(s, tree, "humerus", "forearm"))
+                .sum::<f64>()
+                / n
+                / fore0,
+            w.iter()
+                .map(|s| reach(s, tree, "femur", "tarsus"))
+                .sum::<f64>()
+                / n
+                / hind0,
+        )
+    };
+    let front_done = flight.turned_at(|s| s.front);
+    let rear_done = flight.turned_at(|s| s.rear);
+    let (ff, fh) = tuck(front, front_done);
+    let (rf, rh) = tuck(rear, rear_done);
+    let ms = |t: Option<f64>| t.map_or("never".into(), |t| format!("{:.0} ms", t * 1e3));
+    let _ = writeln!(
+        md,
+        "\n## Sequence against Marey 1894\n\nStarts turning: 20° from on its back. Limb reach: shoulder to forearm tip, hip to hind paw, as a share of its reach at release (below 1: tucked).\n\n| measure | ABA | Marey 1894 (conf {}) |\n|---|---|---|\n\
+         | head / front half / rear half start turning | {} / {} / {} | \"{}\" |\n\
+         | front half turned when the rear half starts | {:.0}° | {}° |\n\
+         | fore / hind reach while the front half turns | {:.2} / {:.2} | forelegs tucked, hind legs extended |\n\
+         | fore / hind reach while the rear half turns | {:.2} / {:.2} | the reverse |\n",
+        marey["conf"].as_str().unwrap_or("?"),
+        ms(head),
+        ms(front),
+        ms(rear),
+        marey["initial_state"].as_str().unwrap_or(""),
+        front_at_rear.unwrap_or(f64::NAN),
+        marey["forepart_turn_before_rear_deg"],
+        ff,
+        fh,
+        rf,
+        rh,
+    );
+}
+
 /// A reference range, `[lo, hi]`, as "lo–hi".
 fn span(range: &serde_json::Value) -> String {
     format!("{}–{}", range[0], range[1])
@@ -149,6 +245,7 @@ fn report() {
         l_max(&free),
         ms(free.righted_at()),
     );
+    sequence(&mut md, &flight, &tree, &reference.righting["marey1894"]);
 
     // 2. Rates and torques against the muscles.
     let mut groups: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
