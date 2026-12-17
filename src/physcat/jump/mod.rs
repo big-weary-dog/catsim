@@ -310,7 +310,7 @@ impl Plan {
         v
     }
 
-    /// A plan from `to_vec`'s vector over `self`, each value held within its joint's range of motion and
+    /// A plan from `as_vec`'s vector over `self`, each value held within its joint's range of motion and
     /// sane timings.
     pub fn with_vec(self, v: &[f64]) -> Self {
         let deg = |x: f64| x.clamp(25.0, 170.0);

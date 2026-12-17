@@ -154,7 +154,7 @@ fn seed() -> u64 {
     std::env::var("JUMP_SEED").map_or(7, |s| s.parse().expect("a seed"))
 }
 
-/// The search's start: `JUMP_START`'s vector (`Plan::to_vec`, comma-separated), or the default plan.
+/// The search's start: `JUMP_START`'s vector (`Plan::as_vec`, comma-separated), or the default plan.
 fn start_plan() -> Plan {
     std::env::var("JUMP_START").map_or(Plan::default(), |s| {
         let v: Vec<f64> = s
