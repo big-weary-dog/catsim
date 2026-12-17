@@ -442,6 +442,54 @@ impl FvBox {
     }
 }
 
+/// A row's place in the block solve: solved for, held at no impulse, or held at a motor's bound `b` that
+/// moves by `s` per unit of its rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BlockRow {
+    Solve,
+    Zero,
+    Bound(f64, f64),
+}
+
+/// Solves `a·x = rhs` (`a` row-major, `n` wide) by Gaussian elimination with partial pivoting. A column
+/// whose pivot falls under 1e-9 of the matrix's largest entry depends on the others and is left out: its `x`
+/// is 0.
+fn lu_solve(mut a: Vec<f64>, n: usize, mut rhs: Vec<f64>) -> Vec<f64> {
+    let scale = a.iter().fold(0.0f64, |s, v| s.max(v.abs()));
+    let mut pivot_of = vec![None; n];
+    let mut used = vec![false; n];
+    for col in 0..n {
+        let Some(p) = (0..n)
+            .filter(|&r| !used[r])
+            .max_by(|&x, &y| a[x * n + col].abs().total_cmp(&a[y * n + col].abs()))
+        else {
+            break;
+        };
+        if a[p * n + col].abs() <= 1e-9 * scale {
+            continue;
+        }
+        used[p] = true;
+        pivot_of[col] = Some(p);
+        for r in (0..n).filter(|&r| !used[r]) {
+            let f = a[r * n + col] / a[p * n + col];
+            if f != 0.0 {
+                for c in col..n {
+                    a[r * n + c] -= f * a[p * n + c];
+                }
+                rhs[r] -= f * rhs[p];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for col in (0..n).rev() {
+        if let Some(p) = pivot_of[col] {
+            let sum: f64 = (col + 1..n).map(|c| a[p * n + c] * x[c]).sum();
+            x[col] = (rhs[p] - sum) / a[p * n + col];
+        }
+    }
+    x
+}
+
 /// Solves `w[rows, rows]·x = rhs` (`w` row-major, `m` wide, symmetric positive semi-definite) by Cholesky.
 /// A row whose pivot falls under 1e-6 of its diagonal depends on the rows before it (two contacts holding
 /// the same motion) and is left out: its `x` is 0.
@@ -1738,23 +1786,30 @@ impl Aba {
                     }
                 }
             };
-            // A row's place in the block: solved (`None`), or held at an impulse: a limit that neither
-            // pushes nor is short at 0, a motor whose own update would pass a bound at that bound (its
-            // caps at the rate now).
-            let held = |r: usize, lambda: &[f64], vel: &[f64]| -> Option<f64> {
+            // A row's place in the block: solved, or held: a limit that neither pushes nor is short at 0, a
+            // motor whose own update would pass a bound at that bound. A motor's bound moves with its own
+            // rate (force–velocity), steeply near rest on a light link, so it is held at the bound
+            // linearised in its rate: `Bound(b, s)`, b + s·Δrate.
+            let held = |r: usize, lambda: &[f64], vel: &[f64]| -> BlockRow {
                 match kinds[r] {
                     Kind::Motor { caps, gamma, .. } => {
-                        let (lo, hi) = caps.bounds(&*model, vel[r] - gamma * lambda[r], &rates);
+                        let rate = vel[r] - gamma * lambda[r];
+                        let (lo, hi) = caps.bounds(&*model, rate, &rates);
                         let free = lambda[r] + (target[r] - vel[r]) / w[r * m + r];
-                        if free >= hi {
-                            Some(hi)
-                        } else if free <= lo {
-                            Some(lo)
+                        let up = free >= hi;
+                        if !up && free > lo {
+                            return BlockRow::Solve;
+                        }
+                        let eps = 1e-6 * rate.abs().max(1.0);
+                        let (lo2, hi2) = caps.bounds(&*model, rate + eps, &rates);
+                        if up {
+                            BlockRow::Bound(hi, (hi2 - hi) / eps)
                         } else {
-                            None
+                            BlockRow::Bound(lo, (lo2 - lo) / eps)
                         }
                     }
-                    _ => (!(lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged)).then_some(0.0),
+                    _ if lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged => BlockRow::Solve,
+                    _ => BlockRow::Zero,
                 }
             };
             let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
@@ -1762,32 +1817,60 @@ impl Aba {
                     return false;
                 }
                 let before = error(lambda, vel);
-                let mut state: Vec<Option<f64>> =
-                    limits.iter().map(|&r| held(r, lambda, vel)).collect();
+                let mut state: Vec<BlockRow> = limits.iter().map(|&r| held(r, lambda, vel)).collect();
                 let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
                 for _ in 0..cfg.active_set_passes {
                     let mut next = cur.clone();
                     for (k, &r) in limits.iter().enumerate() {
-                        if let Some(l) = state[k] {
-                            next[r] = l;
+                        if state[k] == BlockRow::Zero {
+                            next[r] = 0.0;
                         }
                     }
                     let mut nvel = cvel.clone();
                     moved(&cur, &next, &mut nvel);
-                    let set: Vec<usize> = (0..limits.len())
-                        .filter(|&k| state[k].is_none())
-                        .map(|k| limits[k])
-                        .collect();
-                    let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
-                    let step = cholesky_solve(&w, m, &set, rhs);
+                    let ks: Vec<usize> =
+                        (0..limits.len()).filter(|&k| state[k] != BlockRow::Zero).collect();
+                    let set: Vec<usize> = ks.iter().map(|&k| limits[k]).collect();
+                    let step = if ks.iter().all(|&k| state[k] == BlockRow::Solve) {
+                        let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
+                        cholesky_solve(&w, m, &set, rhs)
+                    } else {
+                        // A held motor's row: λ + Δλ = b + s·(Σ W·Δλ − γ·Δλ), its rate's change.
+                        let n = set.len();
+                        let mut a = vec![0.0; n * n];
+                        let mut rhs = vec![0.0; n];
+                        for (i, (&k, &r)) in ks.iter().zip(&set).enumerate() {
+                            match state[k] {
+                                BlockRow::Bound(b, slope) => {
+                                    let Kind::Motor { gamma, .. } = kinds[r] else {
+                                        unreachable!()
+                                    };
+                                    for (j, &c) in set.iter().enumerate() {
+                                        a[i * n + j] = -slope * w[r * m + c];
+                                    }
+                                    a[i * n + i] += 1.0 + slope * gamma;
+                                    rhs[i] = b - next[r];
+                                }
+                                _ => {
+                                    for (j, &c) in set.iter().enumerate() {
+                                        a[i * n + j] = w[r * m + c];
+                                    }
+                                    rhs[i] = target[r] - nvel[r];
+                                }
+                            }
+                        }
+                        lu_solve(a, n, rhs)
+                    };
                     let base = next.clone();
                     for (k, &r) in set.iter().enumerate() {
                         next[r] += step[k];
                     }
                     moved(&base, &next, &mut nvel);
-                    let now: Vec<Option<f64>> =
-                        limits.iter().map(|&r| held(r, &next, &nvel)).collect();
-                    let settled = now.iter().zip(&state).all(|(a, b)| a.is_some() == b.is_some());
+                    let now: Vec<BlockRow> = limits.iter().map(|&r| held(r, &next, &nvel)).collect();
+                    let settled = now
+                        .iter()
+                        .zip(&state)
+                        .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
                     (cur, cvel, state) = (next, nvel, now);
                     if settled {
                         break;
@@ -1820,7 +1903,31 @@ impl Aba {
                 sweep(&mut lambda, &mut vel);
                 swept += 1;
                 self.sweeps += 1;
-                if tr { println!("LOOP sw {swept} err {:.6}", error(&lambda, &vel)); }
+                if tr {
+                    let mut per = [0.0f64; 4];
+                    for r in 0..m {
+                        let vv = vel[r]; let l = &lambda;
+                        let (k, e) = match kinds[r] {
+                            Kind::Normal { .. } => (0, if l[r] > 0.0 { (vv - target[r]).abs() } else { (target[r] - vv).max(0.0) }),
+                            Kind::Limit { .. } => (2, if l[r] > 0.0 { (vv - target[r]).abs() } else { (target[r] - vv).max(0.0) }),
+                            Kind::Tangent { contact, part } => { let n = r - part; let (a, b) = (l[n + 1], l[n + 2]);
+                                (1, if (a * a + b * b).sqrt() < contacts[contact].friction * l[n] * (1.0 - 1e-6) { vv.abs() } else { 0.0 }) }
+                            Kind::Motor { caps, gamma, .. } => { let (lo, hi) = caps.bounds(&*model, vv - gamma * l[r], &rates);
+                                let free = l[r] + (target[r] - vv) / w[r * m + r]; (3, (free.clamp(lo, hi) - l[r]).abs() * w[r * m + r]) }
+                            _ => (0, 0.0) };
+                        per[k] = per[k].max(e);
+                    }
+                    let nm = (0..m).filter(|&r| matches!(kinds[r], Kind::Motor{..})).count();
+                    let nl = (0..m).filter(|&r| matches!(kinds[r], Kind::Limit{..})).count();
+                    if swept == 15 { for r in 0..m { if let Kind::Motor { caps, gamma, joint } = kinds[r] {
+                        let rate = vel[r] - gamma * lambda[r];
+                        let (lo, hi) = caps.bounds(&*model, rate, &rates);
+                        let (lo2, hi2) = caps.bounds(&*model, rate + 1e-4, &rates);
+                        let free = lambda[r] + (target[r] - vel[r]) / w[r * m + r];
+                        println!("  MOT j{joint} l {:.6} lo {lo:.6} hi {hi:.6} free {free:.6} rate {rate:.4} dlo/drate {:.4e} dhi/drate {:.4e} rigid {:.1} err {:.5}", lambda[r], (lo2-lo)/1e-4, (hi2-hi)/1e-4, w[r*m+r]-gamma, (free.clamp(lo, hi) - lambda[r]).abs() * w[r * m + r]);
+                    }}}
+                    println!("LOOP sw {swept} err {:.6} N/T/L/M {per:.5?} m {m} motors {nm} limits {nl}", error(&lambda, &vel));
+                }
                 if error(&lambda, &vel) < cfg.converged {
                     break;
                 }
