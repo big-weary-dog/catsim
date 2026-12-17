@@ -772,9 +772,11 @@ impl Getup {
                     // Cephalocaudal sequence (Pellis et al. 1991, 1997): forequarters past lateral,
                     // now untwist spine so hindquarters follow to sternal.
                     self.phase = Phase::RollToSternal { dir, untwist: true };
-                } else if self.phase_t > 0.45
-                    && pelvis_roll.abs() < 145.0_f64.to_radians()
-                    && thorax_roll.abs() < 145.0_f64.to_radians()
+                } else if self.phase_t > 0.12
+                    && pelvis_roll.abs() > 75.0_f64.to_radians()
+                    && thorax_roll.abs() > 75.0_f64.to_radians()
+                    && pelvis_roll.abs() < 155.0_f64.to_radians()
+                    && thorax_roll.abs() < 155.0_f64.to_radians()
                     && choose_roll_dir(pelvis_roll) != dir
                     && choose_roll_dir(thorax_roll) != dir
                 {
@@ -803,7 +805,17 @@ impl Getup {
                 if pelvis_roll.abs() > 80.0_f64.to_radians()
                     || thorax_roll.abs() > 80.0_f64.to_radians()
                 {
-                    let dir = choose_roll_dir(thorax_roll);
+                    // Predict roll 0.35 s ahead using trunk roll rate so a fast dynamic tumble
+                    // rolls *with* its angular momentum across ±180° instead of fighting it [E].
+                    let thorax_rate = states[self.thorax].3.dot(states[self.thorax].1 * DVec3::Z);
+                    let pred_roll =
+                        (thorax_roll + 0.35 * thorax_rate).rem_euclid(std::f64::consts::TAU);
+                    let pred_roll = if pred_roll > std::f64::consts::PI {
+                        pred_roll - std::f64::consts::TAU
+                    } else {
+                        pred_roll
+                    };
+                    let dir = choose_roll_dir(pred_roll);
                     self.set_phase(Phase::RollToSternal {
                         dir,
                         untwist: false,
@@ -826,8 +838,7 @@ impl Getup {
                         && pelvis_ang < 1.0;
                     if !self.gather_tucked {
                         if flat_and_still
-                            && ((down.paws_loaded == 0 && self.limbs_near_tuck(aba, 0.35))
-                                || self.phase_t > 0.40)
+                            && (self.limbs_near_tuck(aba, 0.35) || self.phase_t > 0.40)
                         {
                             self.gather_tucked = true;
                         }
@@ -1068,13 +1079,13 @@ impl Getup {
             RollKey::lerp(plan.k2, plan.k3, u)
         };
         // Once k3 has completed (`phase_t > t3`) and the pelvis is near sternal (< 40°),
-        // progressively untwist the spine roll/yaw to neutral over 0.30 s so k3 never holds the
+        // progressively untwist the spine roll/yaw to neutral over 0.15 s so k3 never holds the
         // thorax tilted at ~35° when the cat rolled from a live dynamic fall.
         if untwist
             && self.phase_t > plan.t3
             && body_roll(states[self.pelvis].1).abs() < 40.0_f64.to_radians()
         {
-            let u = smoothstep((self.phase_t - plan.t3) / 0.30);
+            let u = smoothstep((self.phase_t - plan.t3) / 0.15);
             let twist_scale = 1.0 - u;
             key.spine_roll *= twist_scale;
             key.spine_yaw *= twist_scale;
