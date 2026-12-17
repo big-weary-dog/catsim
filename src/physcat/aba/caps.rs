@@ -2,16 +2,17 @@
 //! (`Settings::caps`). The drive is boxed by it and the cap decided at the substep's end rate
 //! (`solver::Aba::substep`).
 //!
-//! - `MuscleCaps`, the default: `muscle::cap`, each group's lumped strength with a Gaussian force–length
-//!   peaked at the rest angle.
-//! - `HillCaps`: the Hill muscle–tendon units (`physcat::hill`) for the hip, knee, ankle, shoulder and
-//!   elbow hinges. The muscles pulling the way asked are at the agonists' activation, the others at
-//!   `hill::mtu::A_MIN`, each at its quasi-static equilibrium at the hinge's angle and rate; the cap is
-//!   their net torque that way (none if it pulls the other way). The scapula, ab/adduction and axial hinges
-//!   have no Hill units and fall back to `muscle::cap`.
+//! - `HillCaps`, the default: `muscle::cap`, physcat's one source of strength, which the controller and
+//!   its effort QP read too. For the hip, knee, ankle, shoulder and elbow hinges it is the Hill
+//!   muscle–tendon units (`physcat::hill`, `hill_cap`): the muscles pulling the way asked at the agonists'
+//!   activation, the others at `hill::mtu::A_MIN`, each at its quasi-static equilibrium at the hinge's angle
+//!   and rate; the cap is their net torque that way (none if it pulls the other way). The scapula,
+//!   ab/adduction and axial hinges have no Hill units and take `muscle::lumped_cap`.
+//! - `MuscleCaps`: every hinge on `muscle::lumped_cap`, each group's lumped strength with no force–length
+//!   term: a comparison, not what physcat runs.
 
 use std::fmt::Debug;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use super::model::Tree;
 use crate::physcat::body::BODY;
@@ -41,13 +42,13 @@ pub trait CapModel: Debug + Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Caps {
     /// `MuscleCaps`.
-    #[default]
     Muscle,
     /// `HillCaps`.
+    #[default]
     Hill,
 }
 
-/// The environment variable that picks the cap model for the physcat plant (`muscle` or `hill`; `muscle`
+/// The environment variable that picks the cap model for the physcat plant (`muscle` or `hill`; `hill`
 /// when absent).
 pub const CAPS_ENV: &str = "PHYSCAT_CAPS";
 
@@ -65,7 +66,7 @@ impl Caps {
         static CURRENT: std::sync::OnceLock<Caps> = std::sync::OnceLock::new();
         *CURRENT.get_or_init(|| match std::env::var(CAPS_ENV) {
             Ok(name) => Self::parse(&name).unwrap_or_else(|e| panic!("{e}")),
-            Err(_) => Caps::Muscle,
+            Err(_) => Caps::default(),
         })
     }
 
@@ -78,7 +79,7 @@ impl Caps {
     }
 }
 
-/// `muscle::cap`, scaled by the activation.
+/// `muscle::lumped_cap`, scaled by the activation.
 #[derive(Debug, Clone, Copy)]
 pub struct MuscleCaps;
 
@@ -87,13 +88,12 @@ impl CapModel for MuscleCaps {
         &self,
         _link: usize,
         group: Group,
-        theta: f64,
+        _theta: f64,
         theta_dot: f64,
         activation: f64,
     ) -> [f64; 2] {
-        [-1.0, 1.0].map(|pull| {
-            activation * f64::from(muscle::cap(group, pull, theta as f32, theta_dot as f32))
-        })
+        [-1.0, 1.0]
+            .map(|pull| activation * f64::from(muscle::lumped_cap(group, pull, theta_dot as f32)))
     }
 }
 
@@ -122,76 +122,105 @@ const TABLE_RATE_NODES: usize = 36;
 #[derive(Debug)]
 struct Table(Vec<OnceLock<[f64; 2]>>);
 
-/// The Hill units' caps where a hinge has them, `muscle::cap` elsewhere.
+/// Each Hill-backed group's hinge and its full-activation table, built once: the fore groups from the
+/// left fore leg, the hind from the left hind (the legs mirror, so their right twins read the same).
+static GROUPS: LazyLock<Vec<(Group, HillHinge, Table)>> = LazyLock::new(|| {
+    let mut out = Vec::new();
+    for leg in [0, 2] {
+        for &seg in &BODY.legs[leg] {
+            let Some(hinge) = hill_hinge(seg) else {
+                continue;
+            };
+            let group = BODY.segments[seg].hinge.expect("a limb hinge").group;
+            let rates = 2 * TABLE_RATE_NODES + 1;
+            let table = Table((0..TABLE_ANGLES * rates).map(|_| OnceLock::new()).collect());
+            out.push((group, hinge, table));
+        }
+    }
+    out
+});
+
+/// The Hill joint of a group with Hill units.
+fn joint_of(group: Group) -> Option<Joint> {
+    match group {
+        Group::Hip => Some(Joint::Hip),
+        Group::Knee => Some(Joint::Knee),
+        Group::Ankle => Some(Joint::Ankle),
+        Group::Shoulder => Some(Joint::Shoulder),
+        Group::Elbow => Some(Joint::Elbow),
+        _ => None,
+    }
+}
+
+/// `BODY` segment `seg`'s hinge as the Hill units see it, if its group has them.
+fn hill_hinge(seg: usize) -> Option<HillHinge> {
+    let segment = &BODY.segments[seg];
+    let joint = joint_of(segment.hinge?.group)?;
+    let inc = BODY.included(seg)?;
+    // The leg's rest angles, in Hill's convention.
+    let mut rest = [std::f64::consts::FRAC_PI_2; 5];
+    for &other in &BODY.legs[segment.leg?] {
+        let (Some(h), Some(inc)) = (BODY.segments[other].hinge, BODY.included(other)) else {
+            continue;
+        };
+        let j = joint_of(h.group).expect("a limb joint");
+        let offset = if j == Joint::Elbow {
+            HILL_ELBOW_OFFSET_DEG
+        } else {
+            0.0
+        };
+        rest[j.index()] = (f64::from(inc.rest_deg) + offset).to_radians();
+    }
+    Some(HillHinge {
+        joint,
+        rest,
+        slope: f64::from(inc.deg_per_rad).to_radians(),
+    })
+}
+
+/// `group`'s Hill caps at full activation, down then up (N·m, ≥ 0), at `theta` from rest and rate
+/// `theta_dot`; `None` for a group with no Hill units. `muscle::cap` reads this.
+pub fn hill_cap(group: Group, theta: f64, theta_dot: f64) -> Option<[f64; 2]> {
+    let (_, hinge, table) = GROUPS.iter().find(|(g, ..)| *g == group)?;
+    Some(hinge.hinge_caps(theta, theta_dot, 1.0, Some(table)))
+}
+
+/// The Hill units' caps where a hinge has them, `muscle::lumped_cap` elsewhere: `muscle::cap`, at the
+/// agonists' activation.
 #[derive(Debug)]
 pub struct HillCaps {
-    /// By link: the hinge's Hill joint, if it has one, and its table.
-    hinges: Vec<Option<(HillHinge, Table)>>,
+    /// By link: its group's place in `GROUPS`, if it has Hill units.
+    hinges: Vec<Option<usize>>,
 }
 
 impl HillCaps {
     /// The caps for `tree`'s links, matched to `BODY`'s segments by name.
     pub fn new(tree: &Tree) -> Self {
-        let joint_of = |group: Group| match group {
-            Group::Hip => Some(Joint::Hip),
-            Group::Knee => Some(Joint::Knee),
-            Group::Ankle => Some(Joint::Ankle),
-            Group::Shoulder => Some(Joint::Shoulder),
-            Group::Elbow => Some(Joint::Elbow),
-            _ => None,
-        };
-        // Each leg's rest angles, in Hill's convention.
-        let rest_of = |leg: usize| {
-            let mut q = [std::f64::consts::FRAC_PI_2; 5];
-            for &seg in &BODY.legs[leg] {
-                let (Some(hinge), Some(inc)) = (BODY.segments[seg].hinge, BODY.included(seg))
-                else {
-                    continue;
-                };
-                let joint = joint_of(hinge.group).expect("a limb joint");
-                let offset = if joint == Joint::Elbow {
-                    HILL_ELBOW_OFFSET_DEG
-                } else {
-                    0.0
-                };
-                q[joint.index()] = (f64::from(inc.rest_deg) + offset).to_radians();
-            }
-            q
-        };
         let hinges = tree
             .links
             .iter()
             .map(|link| {
                 let seg = BODY.segments.iter().position(|s| s.name == link.name)?;
-                let segment = &BODY.segments[seg];
-                let joint = joint_of(segment.hinge?.group)?;
-                let inc = BODY.included(seg)?;
-                let rates = 2 * TABLE_RATE_NODES + 1;
-                let table = Table((0..TABLE_ANGLES * rates).map(|_| OnceLock::new()).collect());
-                Some((
-                    HillHinge {
-                        joint,
-                        rest: rest_of(segment.leg?),
-                        slope: f64::from(inc.deg_per_rad).to_radians(),
-                    },
-                    table,
-                ))
+                let group = BODY.segments[seg].hinge?.group;
+                GROUPS.iter().position(|(g, ..)| *g == group)
             })
             .collect();
         Self { hinges }
     }
+}
 
-    /// Hill's net torque at `hinge`'s joint pulling `way` (+1 opening, −1 closing), with the muscles that
+impl HillHinge {
+    /// Hill's net torque at this hinge's joint pulling `way` (+1 opening, −1 closing), with the muscles that
     /// pull that way at `activation` and the rest at `A_MIN`, at Hill angle `q` and rate `qdot` there.
-    fn pull(hinge: &HillHinge, way: f64, q: f64, qdot: f64, activation: f64) -> f64 {
+    fn pull(&self, way: f64, q: f64, qdot: f64, activation: f64) -> f64 {
         let model = hill::model();
-        let j = hinge.joint.index();
-        let (mut angles, mut rates) = (hinge.rest, [0.0; 5]);
+        let j = self.joint.index();
+        let (mut angles, mut rates) = (self.rest, [0.0; 5]);
         angles[j] = q;
         rates[j] = qdot;
         let mut tau = 0.0;
         for m in model.muscles.iter().take(MUSCLES) {
-            let arm = m.arm(hinge.joint, &angles);
+            let arm = m.arm(self.joint, &angles);
             if arm == 0.0 {
                 continue;
             }
@@ -212,12 +241,34 @@ impl HillCaps {
         }
         (tau * way).max(0.0)
     }
-}
 
-impl HillHinge {
     /// The caps closing and opening at Hill angle `q`, rate `qdot`, at `activation`.
     fn caps(&self, q: f64, qdot: f64, activation: f64) -> [f64; 2] {
-        [-1.0, 1.0].map(|way| HillCaps::pull(self, way, q, qdot, activation))
+        [-1.0, 1.0].map(|way| self.pull(way, q, qdot, activation))
+    }
+
+    /// The hinge's caps down then up at `theta` from rest and rate `theta_dot`, at `activation`: from
+    /// `table` at full activation when given, else computed outright.
+    fn hinge_caps(
+        &self,
+        theta: f64,
+        theta_dot: f64,
+        activation: f64,
+        table: Option<&Table>,
+    ) -> [f64; 2] {
+        let j = self.joint.index();
+        let (q, qdot) = (self.rest[j] + self.slope * theta, self.slope * theta_dot);
+        let [closing, opening] = match table {
+            Some(table) if activation == 1.0 => self.table_caps(table, q, qdot),
+            _ => self.caps(q, qdot, activation),
+        };
+        // The hinge pulled + turns the joint by `slope`: opening where it is positive.
+        let scale = self.slope.abs();
+        if self.slope > 0.0 {
+            [closing * scale, opening * scale]
+        } else {
+            [opening * scale, closing * scale]
+        }
     }
 
     /// `caps` at full activation, from `table`.
@@ -262,23 +313,11 @@ impl CapModel for HillCaps {
         theta_dot: f64,
         activation: f64,
     ) -> [f64; 2] {
-        let Some((hinge, table)) = self.hinges.get(link).and_then(Option::as_ref) else {
+        let Some(k) = self.hinges.get(link).copied().flatten() else {
             return MuscleCaps.caps(link, group, theta, theta_dot, activation);
         };
-        let j = hinge.joint.index();
-        let (q, qdot) = (hinge.rest[j] + hinge.slope * theta, hinge.slope * theta_dot);
-        let [closing, opening] = if activation == 1.0 {
-            hinge.table_caps(table, q, qdot)
-        } else {
-            hinge.caps(q, qdot, activation)
-        };
-        // The hinge pulled + turns the joint by `slope`: opening where it is positive.
-        let scale = hinge.slope.abs();
-        if hinge.slope > 0.0 {
-            [closing * scale, opening * scale]
-        } else {
-            [opening * scale, closing * scale]
-        }
+        let (_, hinge, table) = &GROUPS[k];
+        hinge.hinge_caps(theta, theta_dot, activation, Some(table))
     }
 }
 
@@ -287,10 +326,11 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// physcat-landing's case: `muscle::cap`'s force–length peaks at the rest angle, so the elbow
-    /// extensors fall to a few tenths of a N·m with the elbow closed to 47° (included); the Hill units
-    /// have them strongest flexed. Every limb hinge has Hill caps both ways; the others fall back to
-    /// `muscle::cap`.
+    /// physcat-landing's case: the old `muscle::cap` had a force–length peaked at the rest angle, so the
+    /// elbow extensors fell to a few tenths of a N·m with the elbow closed to 47° (included); the Hill
+    /// units have them strongest flexed, and `muscle::cap` is now theirs. Every limb hinge has Hill caps
+    /// both ways, matching its own leg's (left and right alike) and `muscle::cap`; the others take
+    /// `muscle::lumped_cap`.
     #[test]
     fn hill_elbow_extensors_hold_flexed() {
         let tree = Tree::cat();
@@ -304,25 +344,45 @@ mod tests {
         let flexed = f64::from((47.0 - inc.rest_deg) / inc.deg_per_rad);
         // + flexes the elbow, so the extensors pull it down.
         let [hill_ext, _] = hill.caps(elbow, Group::Elbow, flexed, 0.0, 1.0);
-        let [lumped_ext, _] = MuscleCaps.caps(elbow, Group::Elbow, flexed, 0.0, 1.0);
-        assert!(
-            hill_ext > 2.0 && lumped_ext < 0.5,
-            "Hill {hill_ext}, lumped {lumped_ext} N·m"
-        );
+        assert!(hill_ext > 2.0, "Hill {hill_ext} N·m");
         for (i, link) in tree.links.iter().enumerate() {
-            let Some(seg) = BODY.segments.iter().find(|s| s.name == link.name) else {
+            let Some(seg) = BODY.segments.iter().position(|s| s.name == link.name) else {
                 continue;
             };
-            let Some(h) = seg.hinge else { continue };
-            let [down, up] = hill.caps(i, h.group, 0.0, 0.0, 1.0);
-            assert!(down > 0.0 && up > 0.0, "{}: {down} {up}", link.name);
-            if hill.hinges[i].is_none() {
-                assert_eq!(
-                    [down, up],
-                    MuscleCaps.caps(i, h.group, 0.0, 0.0, 1.0),
-                    "{}",
-                    link.name
-                );
+            let Some(h) = BODY.segments[seg].hinge else {
+                continue;
+            };
+            for theta in [-0.3, 0.0, 0.2] {
+                let [down, up] = hill.caps(i, h.group, theta, 0.0, 1.0);
+                assert!(down > 0.0 && up > 0.0, "{}: {down} {up}", link.name);
+                let one =
+                    [-1.0, 1.0].map(|way| f64::from(muscle::cap(h.group, way, theta as f32, 0.0)));
+                for k in 0..2 {
+                    assert!(
+                        (one[k] - [down, up][k]).abs() < 1e-4,
+                        "{}: muscle::cap {one:?}, Hill {:?}",
+                        link.name,
+                        [down, up]
+                    );
+                }
+                if let Some(own) = hill_hinge(seg) {
+                    let exact = own.hinge_caps(theta, 0.0, 1.0, None);
+                    let read = hill.caps(i, h.group, theta, 0.0, 0.999_999_9);
+                    for k in 0..2 {
+                        assert!(
+                            (exact[k] - read[k]).abs() < 1e-4 * exact[k].max(1.0),
+                            "{}: its own leg {exact:?}, its group's {read:?}",
+                            link.name
+                        );
+                    }
+                } else {
+                    assert_eq!(
+                        [down, up],
+                        MuscleCaps.caps(i, h.group, theta, 0.0, 1.0),
+                        "{}",
+                        link.name
+                    );
+                }
             }
         }
         // Each fore leg's shoulder and elbow, each hind leg's hip, knee and ankle.
@@ -337,9 +397,10 @@ mod tests {
         let hill = HillCaps::new(&tree);
         let mut worst = (0.0f64, String::new());
         for (i, link) in tree.links.iter().enumerate() {
-            let Some((hinge, table)) = &hill.hinges[i] else {
+            let Some(k) = hill.hinges[i] else {
                 continue;
             };
+            let (_, hinge, table) = &GROUPS[k];
             let j = hinge.joint.index();
             for k in 0..40 {
                 let theta = link.lo + (link.hi - link.lo) * (k as f64 + 0.37) / 40.0;
@@ -399,8 +460,8 @@ mod tests {
                 let curves = [
                     ("Hill, - way", 0, true),
                     ("Hill, + way", 1, true),
-                    ("muscle::cap, - way", 0, false),
-                    ("muscle::cap, + way", 1, false),
+                    ("lumped, - way", 0, false),
+                    ("lumped, + way", 1, false),
                 ];
                 for (k, (label, way, is_hill)) in curves.into_iter().enumerate() {
                     let points = range(120, lo, hi)
@@ -459,8 +520,8 @@ mod tests {
                 let s = muscle::strength(hinge.group);
                 for (way, muscles) in [(1usize, &s.plus), (0, &s.minus)] {
                     let sign = if way == 1 { 1.0 } else { -1.0 };
-                    let limit = match &hill.hinges[i] {
-                        Some((hinge, _)) if *name == "hill" => hill_limit(hinge),
+                    let limit = match hill.hinges[i] {
+                        Some(k) if *name == "hill" => hill_limit(&GROUPS[k].1),
                         _ => f64::from(muscles.omega_max()),
                     };
                     let at = |w: f64| model.caps(i, hinge.group, 0.0, sign * w, 1.0);
