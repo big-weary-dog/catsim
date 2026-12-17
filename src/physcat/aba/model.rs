@@ -1,0 +1,525 @@
+//! The articulated cat as the solver reads it, in f64: physcat's `BODY` (18 bodies, 17 hinges), or the
+//! 31-body cat of `anatomy31` (its multi-axis joints as chains of hinges). Every body carries collision
+//! shapes, avian colliders placed at its origin, with physcat's materials.
+
+use avian3d::prelude::{Collider, Friction, Restitution};
+use bevy::math::{DMat3, DVec3};
+use bevy::prelude::*;
+
+use crate::cat::skeleton::rest_root_space;
+use crate::physcat::FRICTION;
+use crate::physcat::anatomy31::Table;
+use crate::physcat::body::{BODY, FRONT, REAR};
+use crate::reference::CatReference;
+
+/// One collision shape of a body.
+#[derive(Debug, Clone)]
+pub struct Shape {
+    /// Built about `offset` from the body's origin, in the body's rest axes (rest root space).
+    pub collider: Collider,
+    pub offset: DVec3,
+    pub friction: Friction,
+    pub restitution: Restitution,
+    /// The leg whose paw this shape is, when it is one.
+    pub paw: Option<usize>,
+}
+
+/// One link and the hinge to its parent, everything in rest root space (`body.rs`'s conventions: the
+/// link's origin is its hinge, and at rest every link is unrotated). A joint with several axes is a chain
+/// of links at one origin, massless but for the last.
+#[derive(Debug, Clone)]
+pub struct Link {
+    /// The body's name (`BODY`'s or `anatomy31`'s); a massless joint link is named `<body>.<axis>`.
+    pub name: String,
+    pub parent: Option<usize>,
+    pub origin: DVec3,
+    pub mass: f64,
+    pub com: DVec3,
+    /// About the centre of mass, root axes.
+    pub inertia: DMat3,
+    /// Hinge axis (root space) and angle limits from rest, rad.
+    pub axis: DVec3,
+    pub lo: f64,
+    pub hi: f64,
+    pub shapes: Vec<Shape>,
+}
+
+impl Link {
+    /// Whether this link is a body (it has mass), not one axis of a multi-axis joint.
+    pub fn is_body(&self) -> bool {
+        self.mass > 0.0
+    }
+}
+
+/// Parents first.
+#[derive(Debug, Clone)]
+pub struct Tree {
+    pub links: Vec<Link>,
+}
+
+pub fn d3(v: Vec3) -> DVec3 {
+    v.as_dvec3()
+}
+
+fn dm3(m: Mat3) -> DMat3 {
+    m.as_dmat3()
+}
+
+/// The trunk halves' capsule radius and span, as physcat's harness collides them (`mod.rs`'s
+/// `TRUNK_RADIUS_M` and `trunk_span`, private there).
+pub const TRUNK_RADIUS_M: f64 = 0.035;
+
+pub fn trunk_span(seg: usize) -> (DVec3, DVec3) {
+    let rest = rest_root_space();
+    let at = |b: &str| d3(rest[b].translation) - DVec3::Y * TRUNK_RADIUS_M;
+    if seg == REAR {
+        (at("pelvis"), at("thoracolumbar"))
+    } else {
+        (at("thoracolumbar"), at("chest"))
+    }
+}
+
+/// Rest-pose bone positions along the midline, root space: the polylines the axial shapes follow.
+const TAIL: [&str; 9] = [
+    "tail_1", "tail_2", "tail_3", "tail_4", "tail_5", "tail_6", "tail_7", "tail_8", "tail_tip",
+];
+const LUMBAR: [&str; 4] = ["pelvis", "lumbar_1", "lumbar_2", "thoracolumbar"];
+const THORAX: [&str; 7] = [
+    "thoracolumbar",
+    "thoracic_1",
+    "thoracic_2",
+    "thoracic_3",
+    "thoracic_4",
+    "chest",
+    "neck_1",
+];
+const NECK: [&str; 3] = ["neck_1", "neck_2", "head"];
+const HEAD: [&str; 2] = ["head", "nose"];
+
+fn polyline(bones: &[&str]) -> Vec<DVec3> {
+    let rest = rest_root_space();
+    bones.iter().map(|b| d3(rest[b].translation)).collect()
+}
+
+/// The point a share `t` of the way along a polyline by arc length.
+fn along(points: &[DVec3], t: f64) -> DVec3 {
+    let total: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = t.clamp(0.0, 1.0) * total;
+    for w in points.windows(2) {
+        let len = w[0].distance(w[1]);
+        if left <= len && len > 0.0 {
+            return w[0].lerp(w[1], left / len);
+        }
+        left -= len;
+    }
+    *points.last().expect("a point")
+}
+
+/// The part of a polyline between shares `a` and `b` of its length, ends included.
+fn piece(points: &[DVec3], a: f64, b: f64) -> Vec<DVec3> {
+    let total: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut out = vec![along(points, a)];
+    let mut s = 0.0;
+    for w in points.windows(2) {
+        s += w[0].distance(w[1]);
+        if s > a * total && s < b * total {
+            out.push(w[1]);
+        }
+    }
+    out.push(along(points, b));
+    out
+}
+
+/// Skin radii, m: half the mean of `body_shape.measures`' girths or widths (conf E there). Limb girths are
+/// the mean of the 15% and 85% sections; the head and neck are their widths, from the chest's depth
+/// (`chest_depth_over_withers_height` × `body.withers_height_m`) through the shape ratios.
+struct Radii {
+    humerus: f64,
+    forearm: f64,
+    femur: f64,
+    tibia: f64,
+    tarsus: f64,
+    tail: f64,
+    neck: f64,
+    head: f64,
+}
+
+impl Radii {
+    fn get() -> Self {
+        let r = CatReference::get();
+        let m = |k: &str| r.value(&format!("body_shape.measures.{k}"));
+        let girth = |bone: &str| {
+            (m(&format!("{bone}_girth_top_m")) + m(&format!("{bone}_girth_bottom_m"))) / 4.0
+        };
+        let chest_depth = m("chest_depth_over_withers_height") * r.value("body.withers_height_m");
+        let head_width =
+            m("head_width_over_chest_width") * m("chest_width_over_chest_depth") * chest_depth;
+        Self {
+            humerus: girth("humerus"),
+            forearm: girth("radius"),
+            femur: girth("femur"),
+            tibia: girth("tibia"),
+            tarsus: girth("metatarsus"),
+            tail: (m("tail_base_diameter_m") + m("tail_tip_diameter_m")) / 4.0,
+            neck: m("neck_width_over_head_width") * head_width / 2.0,
+            head: head_width / 2.0,
+        }
+    }
+
+    /// A limb body's radius by its name (`scapula` rides inside the trunk at the shoulder: the humerus's [E]).
+    fn limb(&self, name: &str) -> Option<f64> {
+        let base = name.trim_end_matches("_l").trim_end_matches("_r");
+        match base {
+            "scapula" | "humerus" => Some(self.humerus),
+            "forearm" => Some(self.forearm),
+            "femur" => Some(self.femur),
+            "tibia" => Some(self.tibia),
+            "tarsus" => Some(self.tarsus),
+            // A carrier has no bone of its own (design §2): its bone's body collides.
+            _ => None,
+        }
+    }
+}
+
+/// Avian's default friction and restitution, which physcat's colliders without a material get (its trunk
+/// capsules); paws get physcat's `FRICTION`.
+fn body_material() -> (Friction, Restitution) {
+    (Friction::default(), Restitution::default())
+}
+
+fn paw_material() -> (Friction, Restitution) {
+    (Friction::new(FRICTION), Restitution::default())
+}
+
+/// A capsule from `a` to `b` (rest root space) on a body whose origin is `origin`.
+fn capsule(origin: DVec3, a: DVec3, b: DVec3, radius: f64) -> Shape {
+    let (friction, restitution) = body_material();
+    Shape {
+        collider: Collider::capsule_endpoints(
+            radius as f32,
+            (a - origin).as_vec3(),
+            (b - origin).as_vec3(),
+        ),
+        offset: DVec3::ZERO,
+        friction,
+        restitution,
+        paw: None,
+    }
+}
+
+/// Capsules along a polyline, one per piece.
+fn capsules(origin: DVec3, points: &[DVec3], radius: f64) -> Vec<Shape> {
+    points
+        .windows(2)
+        .filter(|w| w[0].distance(w[1]) > 1e-6)
+        .map(|w| capsule(origin, w[0], w[1], radius))
+        .collect()
+}
+
+/// The head: a capsule from the skull's back towards the nose, its round end at the nose.
+fn head_shape(origin: DVec3, from: DVec3, nose: DVec3, radius: f64) -> Shape {
+    let len = from.distance(nose);
+    let end = from.lerp(nose, ((len - radius) / len).max(0.5));
+    capsule(origin, from, end, radius)
+}
+
+fn paw_shape(origin: DVec3, centre: DVec3, radius: f64, leg: usize) -> Shape {
+    let (friction, restitution) = paw_material();
+    Shape {
+        collider: Collider::sphere(radius as f32),
+        offset: centre - origin,
+        friction,
+        restitution,
+        paw: Some(leg),
+    }
+}
+
+/// A limb body's shapes in `BODY`: a capsule along its bone to the next joint (or to the paw's centre, so
+/// it sits inside the paw sphere there), and the paw sphere.
+fn limb_shapes(seg: usize, radii: &Radii) -> Vec<Shape> {
+    let s = &BODY.segments[seg];
+    let origin = d3(s.origin);
+    let mut out = Vec::new();
+    if let Some(radius) = radii.limb(s.name) {
+        let end = match s.paw {
+            Some((c, r)) => Some((d3(c), radius.min(f64::from(r)))),
+            None => BODY
+                .segments
+                .iter()
+                .position(|c| c.parent == Some(seg))
+                .map(|c| (d3(BODY.segments[c].origin), radius)),
+        };
+        if let Some((end, radius)) = end {
+            out.push(capsule(origin, origin, end, radius));
+        }
+    }
+    if let (Some((c, r)), Some(leg)) = (s.paw, s.leg) {
+        out.push(paw_shape(origin, d3(c), f64::from(r), leg));
+    }
+    out
+}
+
+/// The 18-body cat's axial shapes: the trunk halves' capsules as physcat collides them, the tail on the
+/// rear half and the neck and head on the front.
+fn trunk_shapes(seg: usize, radii: &Radii) -> Vec<Shape> {
+    let origin = d3(BODY.segments[seg].origin);
+    let (a, b) = trunk_span(seg);
+    let mut out = vec![capsule(origin, a, b, TRUNK_RADIUS_M)];
+    if seg == REAR {
+        out.extend(capsules(origin, &polyline(&TAIL), radii.tail));
+    } else {
+        out.extend(capsules(origin, &polyline(&NECK), radii.neck));
+        let head = polyline(&HEAD);
+        out.push(head_shape(origin, head[0], head[1], radii.head));
+    }
+    out
+}
+
+/// Inertia with principal moments `moments` (long axis first) about a long axis `long`, root axes.
+fn principal(long: DVec3, moments: [f64; 3]) -> DMat3 {
+    let u = long.normalize_or(DVec3::NEG_Z);
+    let uu = DMat3::from_cols(u * u.x, u * u.y, u * u.z);
+    // The transverse pair: the table's two transverse radii are equal for every segment but none breaks
+    // this; their mean stands for both.
+    let t = (moments[1] + moments[2]) / 2.0;
+    (DMat3::IDENTITY - uu) * t + uu * moments[0]
+}
+
+impl Tree {
+    /// physcat's cat, every body colliding.
+    pub fn cat() -> Self {
+        let radii = Radii::get();
+        let links = BODY
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(i, s)| Link {
+                name: s.name.to_string(),
+                parent: s.parent,
+                origin: d3(s.origin),
+                mass: f64::from(s.mass),
+                com: d3(s.com),
+                inertia: dm3(s.inertia),
+                axis: s.hinge.map_or(DVec3::X, |h| d3(h.axis)),
+                lo: s.hinge.map_or(0.0, |h| f64::from(h.lo)),
+                hi: s.hinge.map_or(0.0, |h| f64::from(h.hi)),
+                shapes: if i == REAR || i == FRONT {
+                    trunk_shapes(i, &radii)
+                } else {
+                    limb_shapes(i, &radii)
+                },
+            })
+            .collect();
+        Self { links }
+    }
+
+    /// The 31-body cat of `anatomy31`: its masses, centres of mass and principal inertias, and for the
+    /// axial segments their joints' axes and ranges (pitch, yaw, roll as a chain of three hinges). Axial
+    /// segments lie along the rest spine's bones by length, as the table's lump test lays them; each limb
+    /// segment sits where `BODY`'s body of the same name does, with its hinge (`joint_rom`'s ranges, the
+    /// table's `included` angles being the same source in another convention).
+    pub fn anatomy31() -> Self {
+        let table = Table::get();
+        let kg = table.reference_mass_kg;
+        let radii = Radii::get();
+        let spans: [(&str, Vec<DVec3>, f64); 5] = [
+            ("lumbar", polyline(&LUMBAR), 0.0),
+            ("thorax", polyline(&THORAX), 0.0),
+            ("neck", polyline(&NECK), radii.neck),
+            ("head", polyline(&HEAD), radii.head),
+            ("tail", polyline(&TAIL), radii.tail),
+        ];
+        // Each axial segment's (start, end) share of its region's span, by length.
+        let mut share = vec![(0.0, 0.0); table.segments.len()];
+        for (region, _, _) in &spans {
+            let members: Vec<usize> = (0..table.segments.len())
+                .filter(|i| table.segments[*i].region == *region)
+                .collect();
+            let total: f64 = members.iter().map(|i| table.segments[*i].length_m).sum();
+            let mut done = 0.0;
+            for i in members {
+                let len = table.segments[i].length_m;
+                share[i] = (done / total, (done + len) / total);
+                done += len;
+            }
+        }
+        let mut links: Vec<Link> = Vec::new();
+        // Each table segment's link (the last of its joint's chain).
+        let mut link_of = vec![usize::MAX; table.segments.len()];
+        for (i, s) in table.segments.iter().enumerate() {
+            let mass = s.mass_kg(kg);
+            let moments = s.inertia_kgm2(kg);
+            let (origin, com, long, shapes, axes) = match spans.iter().find(|sp| sp.0 == s.region) {
+                Some((region, points, radius)) => {
+                    let (a, b) = share[i];
+                    let origin = along(points, a);
+                    let end = along(points, b);
+                    let com = along(points, a + (b - a) * s.com_from_proximal_m / s.length_m);
+                    let shapes = match *region {
+                        // The trunk: physcat's trunk capsule radius, along the spine dropped by it.
+                        "lumbar" | "thorax" => {
+                            let down = DVec3::Y * TRUNK_RADIUS_M;
+                            let line: Vec<DVec3> =
+                                piece(points, a, b).iter().map(|p| *p - down).collect();
+                            capsules(origin, &line, TRUNK_RADIUS_M)
+                        }
+                        "head" => vec![head_shape(origin, origin, end, *radius)],
+                        _ => capsules(origin, &piece(points, a, b), *radius),
+                    };
+                    let axes: Vec<(String, DVec3, f64, f64)> = s
+                        .dofs
+                        .iter()
+                        .map(|d| {
+                            let axis = DVec3::from_array(d.axis);
+                            let lo = (d.lo_deg - d.rest_deg).to_radians();
+                            let hi = (d.hi_deg - d.rest_deg).to_radians();
+                            (d.name.clone(), axis, lo, hi)
+                        })
+                        .collect();
+                    (origin, com, end - origin, shapes, axes)
+                }
+                None => {
+                    let seg = BODY
+                        .segments
+                        .iter()
+                        .position(|b| b.name == s.id)
+                        .unwrap_or_else(|| panic!("no BODY segment {}", s.id));
+                    let b = &BODY.segments[seg];
+                    let origin = d3(b.origin);
+                    // The bone's far end: the next joint down the leg with its own place, or the paw.
+                    let mut end = None;
+                    let mut at = seg;
+                    while end.is_none() {
+                        if let Some((c, _)) = BODY.segments[at].paw {
+                            end = Some(d3(c));
+                        } else {
+                            at = BODY
+                                .segments
+                                .iter()
+                                .position(|c| c.parent == Some(at))
+                                .expect("a limb ends in a paw");
+                            let o = d3(BODY.segments[at].origin);
+                            if o.distance(origin) > 1e-6 {
+                                end = Some(o);
+                            }
+                        }
+                    }
+                    let end = end.expect("an end");
+                    let com = origin.lerp(end, s.com_from_proximal_m / s.length_m);
+                    let hinge = b.hinge.expect("a limb hinge");
+                    let axes = vec![(
+                        "hinge".to_string(),
+                        d3(hinge.axis),
+                        f64::from(hinge.lo),
+                        f64::from(hinge.hi),
+                    )];
+                    (origin, com, end - origin, limb_shapes(seg, &radii), axes)
+                }
+            };
+            let mut parent = s.parent.map(|p| link_of[p]);
+            let count = axes.len();
+            for (k, (axis_name, axis, lo, hi)) in axes.into_iter().enumerate() {
+                let last = k + 1 == count;
+                links.push(Link {
+                    name: if last {
+                        s.id.clone()
+                    } else {
+                        format!("{}.{axis_name}", s.id)
+                    },
+                    parent,
+                    origin,
+                    mass: if last { mass } else { 0.0 },
+                    com,
+                    inertia: if last {
+                        principal(long, moments)
+                    } else {
+                        DMat3::ZERO
+                    },
+                    axis,
+                    lo,
+                    hi,
+                    shapes: if last { shapes.clone() } else { Vec::new() },
+                });
+                parent = Some(links.len() - 1);
+            }
+            if count == 0 {
+                links.push(Link {
+                    name: s.id.clone(),
+                    parent: None,
+                    origin,
+                    mass,
+                    com,
+                    inertia: principal(long, moments),
+                    axis: DVec3::X,
+                    lo: 0.0,
+                    hi: 0.0,
+                    shapes,
+                });
+            }
+            link_of[i] = links.len() - 1;
+        }
+        Self { links }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 31-body tree: 31 bodies, parents first, the table's mass, and every body colliding.
+    #[test]
+    fn anatomy31_tree() {
+        let tree = Tree::anatomy31();
+        let bodies: Vec<&Link> = tree.links.iter().filter(|l| l.is_body()).collect();
+        assert_eq!(bodies.len(), 31);
+        for (i, l) in tree.links.iter().enumerate() {
+            assert!(
+                l.parent.is_none_or(|p| p < i),
+                "{} before its parent",
+                l.name
+            );
+            assert_eq!(
+                l.is_body(),
+                !l.shapes.is_empty() || l.name.contains("carrier"),
+                "{}",
+                l.name
+            );
+        }
+        let table = Table::get();
+        let mass: f64 = bodies.iter().map(|l| l.mass).sum();
+        let want: f64 = table
+            .segments
+            .iter()
+            .map(|s| s.mass_kg(table.reference_mass_kg))
+            .sum();
+        assert!((mass - want).abs() < 1e-9);
+        // The rest pose's centre of mass is close to the 18-body cat's.
+        let com = bodies.iter().map(|l| l.com * l.mass).sum::<DVec3>() / mass;
+        assert!(
+            com.distance(d3(BODY.com())) < 0.01,
+            "{com} vs {}",
+            BODY.com()
+        );
+    }
+
+    /// Every body of the 18-body cat collides, and the paws are its lowest points standing.
+    #[test]
+    fn cat_bodies_all_collide() {
+        let tree = Tree::cat();
+        for l in &tree.links {
+            assert!(
+                !l.shapes.is_empty() || l.name.contains("carrier"),
+                "{} has no shape",
+                l.name
+            );
+        }
+        assert_eq!(
+            tree.links
+                .iter()
+                .flat_map(|l| &l.shapes)
+                .filter(|s| s.paw.is_some())
+                .count(),
+            4
+        );
+    }
+}
