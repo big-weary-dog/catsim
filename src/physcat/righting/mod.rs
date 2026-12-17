@@ -39,6 +39,7 @@ mod tune;
 use bevy::math::{DQuat, DVec3};
 
 use super::FRICTION;
+use super::aba::caps::{CapModel, Caps};
 use super::aba::model::Tree;
 use super::aba::solver::{Aba, Drive, Pad, Settings};
 use super::aba::world::Obstacle;
@@ -316,6 +317,8 @@ pub struct Run {
     /// Whether it lands yielding (the plan's `landing`), or held.
     pub yielding: bool,
     pub step_s: f64,
+    /// Which cap model the solver uses (defaults to `Caps::current()`).
+    pub caps: Caps,
 }
 
 impl Run {
@@ -328,6 +331,7 @@ impl Run {
             keep_momentum: true,
             yielding: true,
             step_s: ENGINE_STEP_S,
+            caps: Caps::current(),
         }
     }
 
@@ -386,6 +390,11 @@ pub fn release(height: f64, settings: Settings, with_ground: bool) -> Aba {
         .collect();
     let root = tree.links[0].origin;
     let mut aba = Aba::new(tree, settings, root, DQuat::IDENTITY, &q);
+    if settings.caps == Caps::Hill {
+        use std::sync::{Arc, OnceLock};
+        static HILL: OnceLock<Arc<dyn CapModel>> = OnceLock::new();
+        aba.caps = Arc::clone(HILL.get_or_init(|| Caps::Hill.model(&aba.tree)));
+    }
     let stand = com(&mut aba).y;
     aba.root_rot = DQuat::from_rotation_z(std::f64::consts::PI);
     let now = com(&mut aba);
@@ -473,6 +482,7 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
         substeps: 1,
         keep_momentum: run.keep_momentum,
         pad: run.pad.then(Pad::cat),
+        caps: run.caps,
         ..Settings::default()
     };
     let (step_s, seconds) = (run.step_s, run.seconds);
@@ -537,7 +547,7 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
                 Landing::Held
             },
         );
-        let (q0, qd0) = (aba.q.clone(), aba.qd.clone());
+        let q0 = aba.q.clone();
         aba.step(step_s);
         // A state the solver could not hold (the capped drive on a light joint) ends the run, marked by a
         // last sample with no finite centre of mass.
@@ -551,17 +561,28 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
             break;
         }
         // The torque each drive gave (the solver's, one substep a step), against its muscles' cap that way
-        // at the step's starting angle and rate.
+        // at the step's starting angle and end rate.
         for i in 1..n {
             if let Drive::Law { group, .. } = aba.drives[i] {
                 let tau = aba.drive_torque[i];
                 let cap_now = group.map_or(f64::INFINITY, |g| {
-                    f64::from(muscle::cap(g, tau as f32, q0[i] as f32, qd0[i] as f32))
+                    let slack = aba.residual + 1e-9;
+                    [aba.qd[i] - slack, aba.qd[i], aba.qd[i] + slack]
+                        .map(|w| {
+                            let [down, up] = aba.caps.caps(i, g, q0[i], w, 1.0);
+                            if tau >= 0.0 { up } else { down }
+                        })
+                        .into_iter()
+                        .fold(0.0, f64::max)
                 });
                 trace.torque[i] = trace.torque[i].max(tau.abs());
                 if cap_now.is_finite() {
-                    trace.torque_over_cap[i] =
-                        trace.torque_over_cap[i].max(tau.abs() / cap_now.max(1e-9));
+                    let ratio = if tau.abs() <= 1e-9 {
+                        0.0
+                    } else {
+                        tau.abs() / cap_now.max(1e-9)
+                    };
+                    trace.torque_over_cap[i] = trace.torque_over_cap[i].max(ratio);
                 }
             }
             trace.rate[i] = trace.rate[i].max(aba.qd[i].abs());
@@ -695,28 +716,29 @@ mod tests {
 
     /// The gates, at the engine's step: released on its back from rest, the cat rights by shape change
     /// alone within `righting.righting_complete_s`'s range, its angular momentum stays nil, and no drive
-    /// pulls past its muscles' cap.
+    /// pulls past its muscles' cap (on Hill caps).
     #[test]
     fn rights_within_the_reference_time_on_its_muscles() {
+        let range = &crate::reference::CatReference::get().righting["righting_complete_s"]["range"];
+        let latest = range[1].as_f64().expect("a range");
         let trace = drop(
             &Plan::tuned(),
             Run {
                 step_s: ENGINE_STEP_S,
+                caps: Caps::Hill,
                 ..Run::flight(0.4)
             },
         );
-        assert!(!trace.blew_up);
-        let range = &crate::reference::CatReference::get().righting["righting_complete_s"]["range"];
-        let latest = range[1].as_f64().expect("a range");
-        let at = trace.righted_at().expect("righted");
-        assert!(at <= latest, "righted at {at} s, after {latest} s");
+        assert!(!trace.blew_up, "Hill: blew up");
+        let at = trace.righted_at().expect("Hill: did not right");
+        assert!(at <= latest, "Hill: righted at {at} s, after {latest} s");
         let l = trace.samples.iter().map(|s| s.momentum).fold(0.0, f64::max);
-        assert!(l < 1e-9, "angular momentum reached {l:e} N·m·s");
+        assert!(l < 1e-9, "Hill: angular momentum reached {l:e} N·m·s");
         for (i, over) in trace.torque_over_cap.iter().enumerate() {
             // The cap is f32 arithmetic in `muscle::cap`.
             assert!(
                 *over <= 1.0 + 1e-4,
-                "{}: torque {over} × its cap",
+                "Hill {}: torque {over} × its cap",
                 trace.names[i]
             );
         }
