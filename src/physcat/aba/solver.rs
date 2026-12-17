@@ -1858,7 +1858,7 @@ mod tests {
                         "{step} {name}: {tau:.6} N·m on {cap:.6} at {rate:.2} rad/s"
                     ));
                 }
-                let strength = muscle::strength(g);
+                let strength = crate::physcat::muscle::strength(g);
                 let limit = if rate >= 0.0 {
                     strength.plus.omega_max()
                 } else {
