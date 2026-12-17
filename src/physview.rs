@@ -1,9 +1,11 @@
 //! The physics cat in the game: P (or `--physcat` on the command line) swaps the animated cat for the
-//! physcat body (`physcat::Live`), standing where the animated cat stood and facing its way. The body steps
-//! on the reduced-coordinate solver (`physcat::aba`) at `PHYSICS_HZ` in `FixedUpdate`, against the level's
-//! own static colliders (`layout`); `--physcat-engine avian` puts it back on avian, on its
-//! own flat ground. A second skinned cat mesh follows its segments. O shoves it sideways (from the
-//! camera's right).
+//! 31-body physcat body (`physcat::Live::on31`, `Tree::anatomy31`), standing where the animated cat stood
+//! and facing its way. The body steps on the reduced-coordinate solver (`physcat::aba`) at `PHYSICS_HZ` in
+//! `FixedUpdate`, against the level's own static colliders (`layout`); `--physcat-engine avian` puts it back
+//! on avian, on its own flat ground. A second skinned cat mesh follows its segments. O shoves it sideways
+//! (from the camera's right); I tips it onto its left side and U tips it onto its back (pure torque impulses
+//! through the plant's external-force path). When `physcat::getup`'s down detector fires, get-up takes over
+//! until it hands back to stance.
 //!
 //! Only the level's static colliders touch the cat: nothing dynamic or kinematic pushes it, and it does not
 //! yet push dynamic bodies (the hidden animated cat's among them). The body takes the level as it is
@@ -13,9 +15,10 @@
 //! player's move input goes to the body as a commanded speed and heading instead (the standing controller
 //! holds still until walking lands). The physics wall time per frame is logged every `REPORT_S`.
 //!
-//! Capture scenes `physcat-stand`, `physcat-shove`, `physcat-ledge` and `physcat-slope` switch it on at
-//! their start, and the next scene switches it off. `physcat-slope` puts a tilted slab on the floor for
-//! its length (the courses have no slopes).
+//! Capture scenes `physcat-stand`, `physcat-shove`, `physcat-shove-getup`, `physcat-tip-left`,
+//! `physcat-tip-back`, `physcat-ledge` and `physcat-slope` switch it on at their start, and the next scene
+//! switches it off. `physcat-slope` puts a tilted slab on the floor for its length (the courses have no
+//! slopes).
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -30,7 +33,7 @@ use crate::cat::{Cat, CatBones, mesh};
 use crate::input::{CatInput, InputSystems, ViewYaw, stick_world};
 use crate::physcat::aba::world::Obstacle;
 use crate::physcat::body::{BODY, FORE_PAW_RADIUS_M, REAR};
-use crate::physcat::clips::NextLevel;
+use crate::physcat::clips::{GetupHandle, NextLevel};
 use crate::physcat::control::{Intent, SegmentState, paw_centre};
 use crate::physcat::plant::{BoxGround, ENGINE_ENV, ENGINE_FLAG, Engine, Layout};
 use crate::physcat::{DROP_M, Live, PHYSICS_HZ, WALK_MPS, gains, standing};
@@ -38,8 +41,14 @@ use crate::telemetry::record::GroundProbe;
 
 const TOGGLE_KEY: KeyCode = KeyCode::KeyP;
 const SHOVE_KEY: KeyCode = KeyCode::KeyO;
+const TIP_SIDE_KEY: KeyCode = KeyCode::KeyI;
+const TIP_BACK_KEY: KeyCode = KeyCode::KeyU;
 /// The shove: a velocity change to both trunk halves, m/s, as `p-push-strong`'s pushes.
 const SHOVE_MPS: f32 = 0.5;
+/// Torque impulses (N·m·s, about the trunk's +Z axis -> left side down) to tip the cat onto its left side
+/// or onto its back.
+const TIP_SIDE_NMS: f32 = 0.50;
+const TIP_BACK_NMS: f32 = 0.62;
 /// How often the physics time is logged, s of game time.
 const REPORT_S: f32 = 5.0;
 /// When `physcat-shove` shoves, s into the scene: the body has stood a second.
@@ -92,6 +101,10 @@ impl Plugin for PhysViewPlugin {
         // close from behind and to its right on the open floor at the home start.
         .add_capture_scene(close(CaptureScene::new("physcat-stand", clip(3.0))))
         .add_capture_scene(close(CaptureScene::new("physcat-shove", clip(4.0))))
+        // Shove, fall, and get-up back to standing, plus left-side and back tips via torque impulses.
+        .add_capture_scene(close(CaptureScene::new("physcat-shove-getup", clip(6.0))))
+        .add_capture_scene(close(CaptureScene::new("physcat-tip-left", clip(6.0))))
+        .add_capture_scene(close(CaptureScene::new("physcat-tip-back", clip(6.0))))
         // Standing on `ledge-1`'s edge, its fore paws just over it, framed from the side.
         .add_capture_scene(
             CaptureScene::new("physcat-ledge", clip(3.0))
@@ -162,7 +175,9 @@ struct PhysView {
     intent: Intent,
     /// A shove waiting for the next step, game world, m/s.
     shove: Vec3,
-    /// Seconds into the running capture scene, for its shove.
+    /// A roll torque impulse waiting for the next step, about the cat's trunk +Z axis, N·m·s.
+    tip_roll: f32,
+    /// Seconds into the running capture scene, for its shove or tip.
     scene: Option<(String, f32)>,
     /// Bone rest transforms in the root's space.
     rest: HashMap<&'static str, Transform>,
@@ -189,6 +204,7 @@ struct LiveCat(Option<Body>);
 struct Body {
     live: Live,
     cull: Option<Cull>,
+    getup: Option<GetupHandle>,
 }
 
 /// The level culled to the colliders near the cat. Each obstacle keeps its slot in the solver's list while
@@ -281,6 +297,12 @@ fn read_keys(
     if keys.just_pressed(SHOVE_KEY) && view.root.is_some() {
         view.shove += shove(*view_yaw);
     }
+    if keys.just_pressed(TIP_SIDE_KEY) && view.root.is_some() {
+        view.tip_roll += TIP_SIDE_NMS;
+    }
+    if keys.just_pressed(TIP_BACK_KEY) && view.root.is_some() {
+        view.tip_roll += TIP_BACK_NMS;
+    }
 }
 
 /// The shove from the camera's right, game world.
@@ -348,7 +370,7 @@ fn scene_switch(
             && let Some(body) = live.0.as_mut()
         {
             view.timing.report(body.live.fell_at());
-            log_pose(&mut body.live, view.placement);
+            log_pose(&mut body.live, view.placement, body.getup.as_ref());
         }
     }
     let dt = time.delta_secs();
@@ -357,8 +379,13 @@ fn scene_switch(
     };
     let before = *t;
     *t += dt;
-    if name == "physcat-shove" && before < SCENE_SHOVE_S && SCENE_SHOVE_S <= *t {
-        view.shove += shove(*view_yaw);
+    if before < SCENE_SHOVE_S && SCENE_SHOVE_S <= *t {
+        match name.as_str() {
+            "physcat-shove" | "physcat-shove-getup" => view.shove += shove(*view_yaw),
+            "physcat-tip-left" => view.tip_roll += TIP_SIDE_NMS,
+            "physcat-tip-back" => view.tip_roll += TIP_BACK_NMS,
+            _ => {}
+        }
     }
 }
 
@@ -416,6 +443,7 @@ fn switch(
             Body {
                 live: Live::new(gains()),
                 cull: None,
+                getup: None,
             },
             "avian, its own ground".to_string(),
         ),
@@ -426,14 +454,15 @@ fn switch(
             let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
             layout.boxes = cull.obstacles();
             let near = layout.boxes.len();
-            let (live, next) = Live::on(gains(), &layout);
+            let (live, next, getup) = Live::on31(gains(), &layout);
             cull.next = next;
             (
                 Body {
                     live,
                     cull: Some(cull),
+                    getup: Some(getup),
                 },
-                format!("aba, {near} of {n} level colliders near"),
+                format!("aba 31-body, {near} of {n} level colliders near"),
             )
         }
     };
@@ -490,7 +519,7 @@ fn layout(placement: Transform, level: &Query<LevelItem, Without<Cat>>) -> Layou
 
 /// Steps the body with fixed time.
 fn step(time: Res<Time<Fixed>>, mut view: ResMut<PhysView>, mut live: NonSendMut<LiveCat>) {
-    let Some(Body { live, cull }) = live.0.as_mut() else {
+    let Some(Body { live, cull, .. }) = live.0.as_mut() else {
         return;
     };
     let view = &mut *view;
@@ -501,6 +530,11 @@ fn step(time: Res<Time<Fixed>>, mut view: ResMut<PhysView>, mut live: NonSendMut
     if view.shove != Vec3::ZERO {
         live.push(view.placement.rotation.inverse() * view.shove);
         view.shove = Vec3::ZERO;
+    }
+    if view.tip_roll != 0.0 {
+        let axis = live.segments()[REAR].rot * Vec3::Z;
+        live.torque_impulse(axis * view.tip_roll);
+        view.tip_roll = 0.0;
     }
     for _ in 0..steps {
         if let Some(cull) = cull.as_mut() {
@@ -558,6 +592,19 @@ fn pose_mesh(
     let Ok(cat_bones) = roots.get(root) else {
         return;
     };
+    if let Some(world) = live.bones() {
+        for def in BONES.iter() {
+            let at = world.world[def.name];
+            let parent = def.parent.map_or(Transform::IDENTITY, |p| world.world[p]);
+            let inv = parent.rotation.inverse();
+            let local = Transform::from_translation(inv * (at.translation - parent.translation))
+                .with_rotation(inv * at.rotation);
+            if let Some(Ok(mut t)) = cat_bones.get(def.name).map(|e| bones.get_mut(e)) {
+                *t = local;
+            }
+        }
+        return;
+    }
     for (name, local) in bone_locals(&live.segments(), &view.rest) {
         if let Some(Ok(mut t)) = cat_bones.get(name).map(|e| bones.get_mut(e)) {
             *t = local;
@@ -565,8 +612,9 @@ fn pose_mesh(
     }
 }
 
-/// Logs where the body ended: its rear half's origin and heading, and each paw's lowest point, game world.
-fn log_pose(live: &mut Live, placement: Transform) {
+/// Logs where the body ended: its rear half's origin and heading, each paw's lowest point (game world),
+/// and get-up's named measurement when active on the 31-body cat.
+fn log_pose(live: &mut Live, placement: Transform, getup: Option<&GetupHandle>) {
     let s = live.segments();
     let rear = placement.transform_point(s[REAR].pos);
     let f = placement.rotation * s[REAR].rot * Vec3::NEG_Z;
@@ -576,8 +624,25 @@ fn log_pose(live: &mut Live, placement: Transform) {
             format!("{:.4}", placement.transform_point(c).y - r)
         })
         .collect();
+    let getup_str = getup.map_or_else(String::new, |h| {
+        let r = h.get();
+        let down = r.down.map_or_else(String::new, |d| {
+            format!(
+                " roll={:.1}° up_y=({:.2},{:.2}) com={:.3}m paws={}",
+                d.roll_rad.to_degrees(),
+                d.pelvis_up_y,
+                d.thorax_up_y,
+                d.com_above_paws_m,
+                d.paws_loaded,
+            )
+        });
+        format!(
+            "; getup engaged={} handoff={} phase={:?} standing={}{down}",
+            r.engaged_count, r.handed_off_count, r.phase, r.standing,
+        )
+    });
     info!(
-        "physcat: ended with its rear at ({:.4}, {:.4}, {:.4}), heading {:.2}°, paws' lowest y [{}] m",
+        "physcat: ended with its rear at ({:.4}, {:.4}, {:.4}), heading {:.2}°, paws' lowest y [{}] m{getup_str}",
         rear.x,
         rear.y,
         rear.z,
