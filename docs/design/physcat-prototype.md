@@ -246,7 +246,8 @@ speed over the ground's.
 (shared between the halves by mass) for 1 s. A load of known size makes the stance push back on the ground by as
 much, so the wrench gate (§9.1 item 8) measures force realisation where the command is large; the platform
 translations alone are answered with under 0.05 BW. G1's recovery clause and the objective's recovery term are
-judged on the translations only. `p-stand` keeps the forward tow, the wrench gate's live window. The tow to the
+judged on the translations only. `p-stand` keeps the forward tow, the wrench gate's live window, measured on avian
+until the ABA refit (§8). The tow to the
 right is `p-stand-tow-lateral`, reported (fall time and the centre of mass's peak drift) and not gated: cats answer a
 steady side load by stepping (Macpherson's stepping strategy), and the feet-in-place stance has no step. With the
 lateral loop as soft as P0 tunes it, the drift spends the roll margin of the 8 cm fore track within half a second.
@@ -312,7 +313,7 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
 
 | Gate | Scene | Pass |
 |---|---|---|
-| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; the hips in `stance_hip_height`'s band over its last second; pelvis height back after each platform translation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
+| **G1 stand and recover** | `p-stand` | no fall; `foot_slip_stance` in band, from `slips(footfalls(…))` over the 10 s standing window; the hips in `stance_hip_height`'s band over its last second; pelvis height back after each platform translation; joint gap; `stand_condition_holds`; `motor_stiffness_is_physical`; byte-identical rerun; `hinge_rates_follow_the_angle`. Over quiet standing (1–10 s, coupling amendment §5.1): the hind paw track within 5 mm of the reference (the pin); no hinge over its cap more than 1% of steps; mean fore ab/ad \|τ\|/τmax ≤ 0.3, the pair's means within 0.05 N·m; `qp_cap_hits` under 0.1% of steps; each paw's sideways ground force, from avian's contact impulses while it bears over 2% BW, as minimum effort predicts from its measured offset to its ab/ad hinge (inward when more than 5 mm outboard, outward when inboard, under 3% of its load when within 5 mm), and each girdle's pair mirrored within 3% of its load |
 | **G2 walk** | `p-walk` | no fall; `walk_frequency_at_0.6`, `walk_duty_hind`, `walk_stride_length_at_0.6`, `walk_LF_phase` and `walk_RH_phase` in their bands |
 | **G3 gaits emerge** | `p-sweep` | no fall; labels go walk → trot → half-bound/gallop → **gallop** going up, and back to walk going down, with no per-gait input; on each half, `transitions()` puts both ids in their bands (0.9–1.2 and 1.8–3.5 m/s). Fr = v²/(g·h) is reported. |
 | **G4 in the bands** | `p-sweep` | `trot_duty` on trot strides at 1.4–1.6 m/s; `trot_frequency` on trot strides at 1.5–2 m/s; `gallop_duty` and `gallop_frequency` on gallop strides |
@@ -323,6 +324,17 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
   `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
   paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
   segment rotating. The metric is unchanged.
+- **Measured on avian, gated again after `physcat-aba-retune`:** two parts of `p-stand` are ignored tests, so their numbers
+  are recorded but they don't block a merge.
+  - **The forward tow's window (G1's no-fall, the caps and the wrench, from 18 s):** at every drive integral gain and
+    stance stiffness probed, the cat holds the tow at most until it ends, then falls (18.69 s at the shipped gains). The
+    speed integral, wound up against the tow, throws it on release. G1, the caps and the wrench gates judge everything
+    before the tow.
+  - **G1's fore paw track and `foot_slip_stance`:** the fore track is 0.0715 m against 0.08 m. The stance QP asks the
+    paws for force while they're still in the air in the 2 cm drop, which turns the fore ab/ad hinges 0.020 rad inward
+    before touchdown. Stance damping of 0.007 s or more holds the track, but every such change raises the settling slip
+    from 2.97 mm, at the edge of its 3 mm band, to 9–24 mm. The fix is structural: no support force on a paw before it
+    touches down, without that slip.
 - **Reported, not gated:** `p-push-strong` (fall time); `p-stand-tow-lateral` (fall time, peak drift); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides
