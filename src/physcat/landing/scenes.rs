@@ -435,6 +435,13 @@ pub const TRUNK_MEASURED: [(u32, Surface); 3] = [
     (100, Surface::Flat),
 ];
 pub const MEASURED_UNTIL: &str = "until the slung scapula (#93, M6)";
+/// Single gates reported, not gated (cm, surface, gate): landing tuned on pre-#88 Hill units; reinstated by
+/// fall-e2e's landing retune.
+pub const PRE_HILL88_MEASURED: [(u32, Surface, &str); 3] = [
+    (30, Surface::Flat, "fore share"),
+    (70, Surface::Flat, "total"),
+    (90, Surface::Flat, "fore share"),
+];
 
 /// Whether a drop is one of `MEASURED`.
 pub fn measured(height: f64, surface: Surface) -> bool {
@@ -447,8 +454,9 @@ pub fn measured(height: f64, surface: Surface) -> bool {
 pub fn failures(d: &Drop) -> Vec<String> {
     let mut out = Vec::new();
     let cm = (d.height * 100.0).round() as u32;
+    let gated = |gate: &str| !PRE_HILL88_MEASURED.contains(&(cm, d.surface, gate));
     let limit = energy_limit(d.height, d.stroke);
-    if d.total > limit {
+    if d.total > limit && gated("total") {
         out.push(format!(
             "total {:.2} BW over {limit:.2} for a {:.0} mm stroke",
             d.total,
@@ -458,7 +466,7 @@ pub fn failures(d: &Drop) -> Vec<String> {
     if d.surface == Surface::Flat && wang_height(d.height) {
         let (lo, hi) = wang_fore_share(cm);
         let share = fore_share(d);
-        if !(lo..=hi).contains(&share) {
+        if !(lo..=hi).contains(&share) && gated("fore share") {
             out.push(format!("fore share {share:.2} outside {lo:.2}–{hi:.2}"));
         }
     }

@@ -27,11 +27,17 @@
 //!    each other along the light chains, are solved together with the contacts held: subspace minimisation
 //!    with a primal-dual active-set update (`Settings::active_set_passes`), kept only if it lowers the error.
 //! 3. **Integration**: q̇ then q; the root's pose along its twist's screw (the exponential map on SE(3)).
-//!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
-//!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no
-//!    moment there, so it is exactly conserved.
+//!    The base's state across substeps is the cat's momentum about its centre of mass, angular and linear
+//!    (`Held`), not its root's twist: the root's position and orientation are cyclic coordinates (the
+//!    Lagrangian does not depend on them), so their momenta change only by the external impulses, which
+//!    each substep sums exactly into them (gravity, the contacts' rows and the applied forces; limits and
+//!    drives are internal). The root's twist is rebuilt from them and the hinges' rates through the whole
+//!    cat's inertia at the new configuration (reduction by the base's symmetry, the mechanical connection:
+//!    Marsden & Ratiu 1999, *Introduction to Mechanics and Symmetry*, §2.9 and Routh's method). So the
+//!    momentum about the centre of mass is conserved in flight to rounding, whatever the shape does.
 
-use avian3d::prelude::{ContactManifold, SimpleCollider};
+use avian3d::parry::shape::SharedShape;
+use avian3d::prelude::{ColliderAabb, ContactManifold, SimpleCollider};
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
 use std::sync::Arc;
@@ -39,7 +45,7 @@ use std::sync::Arc;
 use super::caps::{CapModel, Caps};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
-use super::world::{Obstacle, Touch, touches};
+use super::world::{Obstacle, Touch, overlap, shape_bounds, touches_near};
 use crate::physcat::muscle::Group;
 
 /// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
@@ -116,8 +122,6 @@ pub struct Settings {
     /// Fixed-point passes of the velocity-product terms at the substep's mean velocity; 1 takes them at
     /// its start (semi-implicit Euler).
     pub midpoint_passes: usize,
-    /// Whether flight keeps the cat's momentum about its centre of mass exactly.
-    pub keep_momentum: bool,
     /// The paws' pad, or rigid paws.
     pub pad: Option<Pad>,
     /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
@@ -142,7 +146,6 @@ impl Default for Settings {
             angle_margin: 0.05,
             bounce_threshold: 0.1,
             midpoint_passes: 2,
-            keep_momentum: true,
             pad: None,
             caps: Caps::current(),
         }
@@ -276,6 +279,11 @@ pub trait Actuators: Send + Sync {
     fn relinearise(&mut self, _v_end: &[f64], _rows: &mut [MuscleRow], _h: f64) -> bool {
         false
     }
+    /// The controller's PD law at hinge `link`, (k, c, θ_eq) or none: whether these actuators drive that
+    /// hinge from it (then its plant leaves the hinge's own drive free, so its torque counts once).
+    fn take_law(&mut self, _link: usize, _law: Option<(f64, f64, f64)>) -> bool {
+        false
+    }
     /// A copy, for cloning the solver.
     fn clone_box(&self) -> Box<dyn Actuators>;
 }
@@ -358,20 +366,29 @@ struct FvBox {
 }
 
 impl FvBox {
-    /// The impulse bounds at end rate `rate`.
-    fn bounds(&self, caps: &dyn CapModel, rate: f64) -> (f64, f64) {
-        let [down, up] = caps.caps(self.link, self.group, self.angle, rate, 1.0);
+    /// The impulse bounds at end rate `rate`, the plant's other hinges at `rates`.
+    fn bounds(&self, caps: &dyn CapModel, rate: f64, rates: &[f64]) -> (f64, f64) {
+        let [down, up] = caps.caps_moving(self.link, self.group, self.angle, rate, 1.0, rates);
         (-self.h * down, self.h * up)
     }
 
     /// The impulse `free` (the row's unclamped one) clamped to the bound at the rate the clamped impulse
     /// gives: the rate is `rate` at impulse `lambda` and moves `rigid` per unit impulse. The bound is the
     /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method.
-    fn clamp(&self, caps: &dyn CapModel, free: f64, lambda: f64, rate: f64, rigid: f64) -> f64 {
+    #[allow(clippy::too_many_arguments)]
+    fn clamp(
+        &self,
+        caps: &dyn CapModel,
+        free: f64,
+        lambda: f64,
+        rate: f64,
+        rigid: f64,
+        rates: &[f64],
+    ) -> f64 {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
-            let [down, up] = caps.caps(self.link, self.group, self.angle, at, 1.0);
+            let [down, up] = caps.caps_moving(self.link, self.group, self.angle, at, 1.0, rates);
             if pulls_up {
                 l - self.h * up
             } else {
@@ -456,6 +473,15 @@ fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec
 /// The ground's push on each paw over the last substep, world, N.
 pub type PawForces = [DVec3; 4];
 
+/// An obstacle's bounds and the pose and shape they were built for.
+#[derive(Clone)]
+struct Bounds {
+    at: DVec3,
+    rot: DQuat,
+    shape: SharedShape,
+    aabb: ColliderAabb,
+}
+
 /// The solver and the cat's state: the root's pose and spatial velocity, and each hinge's angle and rate.
 #[derive(Clone)]
 pub struct Aba {
@@ -471,6 +497,8 @@ pub struct Aba {
     pub springs: Vec<Spring>,
     /// What each muscle-driven hinge can pull each way: `Settings::caps`' model for this tree.
     pub caps: Arc<dyn CapModel>,
+    /// The hinges' rates at the substep's start, which a cap crossing two hinges reads the other's from.
+    cap_rates: Vec<f64>,
     pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
@@ -479,6 +507,10 @@ pub struct Aba {
     pub paw_forces: PawForces,
     pub max_penetration: f64,
     pub max_pad: f64,
+    /// The base's state: the momentum the last substep left, and the rates it was rebuilt into.
+    held: Option<Held>,
+    /// The last constraint solve's impulse from outside the cat (its contacts'), about the origin.
+    contact_impulse: Force,
     /// Whether the last substep's torque on each hinge was held at its muscles' cap (`true`) or its law.
     pub capped: Vec<bool>,
     /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
@@ -521,6 +553,8 @@ pub struct Aba {
     acc: Vec<Motion>,
     manifolds: Vec<ContactManifold>,
     found: Vec<Touch>,
+    /// Each obstacle's bounds, kept while it stays put (the broad phase).
+    bounds: Vec<Bounds>,
 }
 
 /// A muscle-driven hinge's drive as a soft joint row: the target rate, the compliance, and the impulse
@@ -531,6 +565,17 @@ struct Motor {
     rate: f64,
     gamma: f64,
     caps: FvBox,
+}
+
+/// The cat's momentum about its centre of mass, angular and linear, carried from one substep to the next,
+/// with the root twist and hinge rates it was rebuilt into: if those are changed from outside (a push, a
+/// set rate) the momentum is taken from them again.
+#[derive(Debug, Clone)]
+struct Held {
+    ang: DVec3,
+    lin: DVec3,
+    root_vel: Motion,
+    qd: Vec<f64>,
 }
 
 /// The ABA's down pass result: the root's motion and each hinge's.
@@ -566,6 +611,7 @@ impl Aba {
         let n = tree.links.len();
         Self {
             caps: settings.caps.model(&tree),
+            cap_rates: Vec::new(),
             tree,
             settings,
             root_at,
@@ -580,6 +626,8 @@ impl Aba {
             paw_forces: [DVec3::ZERO; 4],
             max_penetration: 0.0,
             max_pad: 0.0,
+            held: None,
+            contact_impulse: Force::ZERO,
             capped: vec![false; n],
             drive_torque: vec![0.0; n],
             spring_tension: Vec::new(),
@@ -608,6 +656,7 @@ impl Aba {
             acc: vec![Motion::ZERO; n],
             manifolds: Vec::new(),
             found: Vec::new(),
+            bounds: Vec::new(),
         }
     }
 
@@ -1092,8 +1141,13 @@ impl Aba {
         let cfg = self.settings;
         self.kinematics();
         self.velocities();
-        let (mass, _, ang0, lin0) = self.momentum();
-        let pushed = self.applied.iter().any(|f| *f != Force::ZERO);
+        let (mass, c0, ang_now, lin_now) = self.momentum();
+        let (ang0, lin0) = match &self.held {
+            Some(held) if held.root_vel == self.root_vel && held.qd == self.qd => {
+                (held.ang, held.lin)
+            }
+            _ => (ang_now, lin_now),
+        };
 
         // Each drive's law acts implicitly, spring and damper at the substep's end. A muscle-driven hinge
         // whose implicit torque at the end rate, k·(θ_eq − θ) − (c + h·k)·θ̇⁺, passes its muscles' cap that
@@ -1103,9 +1157,10 @@ impl Aba {
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
         // can pass a cap the explicit law is under, or pull against a cap of 0.
         let (root_start, qd_start) = (self.root_vel, self.qd.clone());
+        self.cap_rates.clone_from(&qd_start);
         let mut boxed = vec![false; n];
         let mut muscles = Vec::new();
-        let contacts = loop {
+        loop {
             // 1. Free motion.
             let motors = self.free_motion_boxed(h, &qd_start, &mut boxed, root_start);
             // The muscle rows, from the predicted rates.
@@ -1127,11 +1182,11 @@ impl Aba {
             let contacts = self.contacts(h);
             self.constrain(h, &contacts, &motors, &muscles);
             if !self.box_over_cap(h, &mut boxed) {
-                break contacts;
+                break;
             }
             (self.root_vel, self.qd) = (root_start, qd_start.clone());
             self.velocities();
-        };
+        }
         for i in 1..n {
             match self.drives[i] {
                 _ if boxed[i] => {}
@@ -1142,8 +1197,14 @@ impl Aba {
             }
             self.capped[i] &= boxed[i];
         }
-        // Flight: nothing outside the cat acts but gravity, whose moment about the centre of mass is nil.
-        let flight = contacts.is_empty() && !pushed;
+        // The impulse from outside: the contacts', the applied forces' and gravity's (no moment about the
+        // centre of mass), all at the substep's starting configuration, where they acted.
+        let outside = self
+            .applied
+            .iter()
+            .fold(self.contact_impulse, |sum, f| sum + *f * h);
+        let ang = ang0 + outside.n - c0.cross(outside.f);
+        let lin = lin0 + outside.f + DVec3::NEG_Y * mass * cfg.gravity * h;
         let v_end: Vec<f64> = muscles
             .iter()
             .map(|row| row.joints.iter().map(|&(j, d)| d * self.qd[j]).sum())
@@ -1153,9 +1214,13 @@ impl Aba {
             let impulses = &self.pull_impulse[self.springs.len()..];
             actuators.after(&self.q, &self.qd, impulses, &v_end, h);
         }
-        if cfg.keep_momentum && flight {
-            self.keep(mass, ang0, lin0 + DVec3::NEG_Y * mass * cfg.gravity * h);
-        }
+        self.rebuild_base(mass, ang, lin);
+        self.held = Some(Held {
+            ang,
+            lin,
+            root_vel: self.root_vel,
+            qd: self.qd.clone(),
+        });
     }
 
     /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
@@ -1173,7 +1238,9 @@ impl Aba {
             {
                 let th = self.q[i];
                 let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
-                let [down, up] = self.caps.caps(i, g, th, self.qd[i], 1.0);
+                let [down, up] = self
+                    .caps
+                    .caps_moving(i, g, th, self.qd[i], 1.0, &self.cap_rates);
                 if end.abs() > if end >= 0.0 { up } else { down } {
                     boxed[i] = true;
                     crossed = true;
@@ -1260,6 +1327,7 @@ impl Aba {
         let mut target = Vec::new();
         self.max_penetration = 0.0;
         self.max_pad = 0.0;
+        self.contact_impulse = Force::ZERO;
         for (k, c) in contacts.iter().enumerate() {
             let t = c.touch;
             let pad = cfg.pad.filter(|_| c.paw.is_some());
@@ -1379,6 +1447,7 @@ impl Aba {
             return;
         }
         let model = self.caps.clone();
+        let rates = std::mem::take(&mut self.cap_rates);
         let mut w = self.delassus(&rows);
         for (r, kind) in kinds.iter().enumerate() {
             if let Some(gamma) = kind.soft() {
@@ -1416,7 +1485,7 @@ impl Aba {
                 }
                 Kind::Motor { joint, caps, .. } => {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
-                        let (lo, hi) = caps.bounds(&*model, free[r]);
+                        let (lo, hi) = caps.bounds(&*model, free[r], &rates);
                         lambda[r] = l.clamp(lo, hi);
                     }
                     continue;
@@ -1527,7 +1596,7 @@ impl Aba {
                         // fall short.
                         Kind::Motor { caps, gamma, .. } => {
                             let short = target[r] - v;
-                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r]);
+                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
                             let tol = 1e-12 * caps.h;
                             // An impulse past its bound at the rate the others leave it, as a rate.
                             let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
@@ -1586,7 +1655,7 @@ impl Aba {
                             let wrr = w[r * m + r];
                             let free = lambda[r] + (target[r] - vel[r]) / wrr;
                             let rate = vel[r] - gamma * lambda[r];
-                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma);
+                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma, &rates);
                             set(r, l, lambda, vel);
                             r += 1;
                         }
@@ -1760,7 +1829,7 @@ impl Aba {
             }
             if let Kind::Motor { joint, caps, gamma } = *kind {
                 self.warm_motors.push((joint, *l));
-                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l);
+                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l, &rates);
                 let tol = 1e-9 * h;
                 self.capped[joint] = *l >= hi - tol || *l <= lo + tol;
                 self.drive_torque[joint] = *l / h;
@@ -1778,6 +1847,7 @@ impl Aba {
                 self.paw_forces[leg] += (nrm * l[0] + t1 * l[1] + t2 * l[2]) / h;
             }
         }
+        self.cap_rates = rates;
     }
 
     /// Applies impulse `l` along each row: the velocity change through the articulated inertia.
@@ -1786,7 +1856,10 @@ impl Aba {
         let mut joints = Vec::new();
         for (row, l) in rows {
             match row {
-                Row::Body { body, force, .. } => bodies.push((*body, *force * l)),
+                Row::Body { body, force, .. } => {
+                    self.contact_impulse += *force * l;
+                    bodies.push((*body, *force * l));
+                }
                 Row::Joint { joint, sign } => joints.push((*joint, sign * l)),
                 Row::Parts(parts) => {
                     for part in parts {
@@ -1811,9 +1884,10 @@ impl Aba {
         self.spring_tension = self.pull_impulse[..springs].iter().map(|l| l / h).collect();
     }
 
-    /// Sets the cat's momentum about its centre of mass to `ang`, `lin` by a uniform twist of the whole cat
-    /// (its root's velocity alone), at the configuration `integrate` left.
-    fn keep(&mut self, mass: f64, ang: DVec3, lin: DVec3) {
+    /// The root's twist that gives the cat momentum `ang` about its centre of mass and `lin`, with the
+    /// hinges' rates as they are, at the configuration `integrate` left: the whole cat's locked inertia
+    /// solved for the twist to add to the root's.
+    fn rebuild_base(&mut self, mass: f64, ang: DVec3, lin: DVec3) {
         self.kinematics();
         self.velocities();
         let (_, c, ang1, lin1) = self.momentum();
@@ -1838,8 +1912,14 @@ impl Aba {
     /// move in the substep (its centre's speed and its spin times its reach, at the free motion's velocities),
     /// so a fast tail tip cannot sink before its contact exists. Contacts are found after the free motion,
     /// from the substep's starting pose.
+    ///
+    /// Broad phase: each shape's box is built once, the obstacles' bounds are kept while they stay put,
+    /// and only the obstacles meeting the box around all the shapes are tested shape by shape; the
+    /// pairs, and so the contacts and their order, are those of testing every pair.
     fn contacts(&mut self, h: f64) -> Vec<Contact> {
-        let mut out = Vec::new();
+        self.refresh_bounds();
+        let mut shapes = Vec::new();
+        let mut all: Option<ColliderAabb> = None;
         for (i, l) in self.tree.links.iter().enumerate() {
             for (si, shape) in l.shapes.iter().enumerate() {
                 let at = self.at[i] + self.rot[i] * shape.offset;
@@ -1852,41 +1932,89 @@ impl Aba {
                 let travel =
                     self.vel[i].at(at).length() + self.vel[i].w.length() * f64::from(reach);
                 let margin = self.settings.margin + travel * h;
-                for (oi, o) in self.obstacles.iter().enumerate() {
-                    touches(
-                        &shape.collider,
-                        at,
-                        self.rot[i],
-                        o,
-                        margin,
-                        &mut self.manifolds,
-                        &mut self.found,
-                    );
-                    // parry clips a whole face, so a capsule can bring points far past the margin.
-                    for (pi, t) in self
-                        .found
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, t)| t.gap <= margin)
-                    {
-                        out.push(Contact {
-                            body: i,
-                            touch: *t,
-                            obstacle_vel: o.vel,
-                            friction: f64::from(
-                                shape.friction.combine(o.friction).dynamic_coefficient,
-                            ),
-                            restitution: f64::from(
-                                shape.restitution.combine(o.restitution).coefficient,
-                            ),
-                            key: (i, si, oi, pi),
-                            paw: shape.paw,
-                        });
-                    }
+                let b = shape_bounds(&shape.collider, at, self.rot[i], margin);
+                all = Some(all.map_or(b, |a| a.merged(b)));
+                shapes.push((i, si, at, margin, b));
+            }
+        }
+        let Some(all) = all else {
+            return Vec::new();
+        };
+        let near: Vec<usize> = (0..self.obstacles.len())
+            .filter(|&oi| overlap(&all, &self.bounds[oi].aabb))
+            .collect();
+        let mut out = Vec::new();
+        for (i, si, at, margin, b) in shapes {
+            let shape = &self.tree.links[i].shapes[si];
+            for &oi in &near {
+                if !overlap(&b, &self.bounds[oi].aabb) {
+                    continue;
+                }
+                let o = &self.obstacles[oi];
+                touches_near(
+                    &shape.collider,
+                    at,
+                    self.rot[i],
+                    &b,
+                    o,
+                    margin,
+                    &mut self.manifolds,
+                    &mut self.found,
+                );
+                // parry clips a whole face, so a capsule can bring points far past the margin.
+                for (pi, t) in self
+                    .found
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.gap <= margin)
+                {
+                    out.push(Contact {
+                        body: i,
+                        touch: *t,
+                        obstacle_vel: o.vel,
+                        friction: f64::from(shape.friction.combine(o.friction).dynamic_coefficient),
+                        restitution: f64::from(
+                            shape.restitution.combine(o.restitution).coefficient,
+                        ),
+                        key: (i, si, oi, pi),
+                        paw: shape.paw,
+                    });
                 }
             }
         }
         out
+    }
+
+    /// The hinges' rates the last substep's caps read the other hinges' from (`CapModel::caps_moving`):
+    /// its starting ones.
+    pub fn cap_rates(&self) -> &[f64] {
+        &self.cap_rates
+    }
+
+    /// Keeps `bounds` matching `obstacles`: an obstacle's box is rebuilt only when it has moved, turned or
+    /// been given another shape.
+    fn refresh_bounds(&mut self) {
+        self.bounds.truncate(self.obstacles.len());
+        for (oi, o) in self.obstacles.iter().enumerate() {
+            let kept = self.bounds.get(oi).is_some_and(|b| {
+                b.at == o.at
+                    && b.rot == o.rot
+                    && Arc::ptr_eq(&b.shape.0, &o.collider.shape_scaled().0)
+            });
+            if kept {
+                continue;
+            }
+            let b = Bounds {
+                at: o.at,
+                rot: o.rot,
+                shape: o.collider.shape_scaled().clone(),
+                aabb: o.bounds(),
+            };
+            match self.bounds.get_mut(oi) {
+                Some(slot) => *slot = b,
+                None => self.bounds.push(b),
+            }
+        }
     }
 
     /// Each link's origin, rotation, centre-of-mass velocity and angular velocity.
@@ -2049,6 +2177,90 @@ mod tests {
         assert!((v.y + 9.81 * 0.5).abs() < 1e-9, "{v}");
     }
 
+    /// The broad phase finds the contacts testing every shape against every obstacle finds, in the same
+    /// order: the cat tumbling down through 64 boxes, some turned, every substep of 1 s.
+    #[test]
+    fn the_broad_phase_misses_no_contact() {
+        use crate::physcat::aba::world::touches;
+        let mut obstacles = vec![Obstacle::cuboid(
+            DVec3::new(0.0, -0.5, 0.0),
+            DVec3::new(20.0, 1.0, 20.0),
+            DQuat::IDENTITY,
+        )];
+        for k in 0..63 {
+            let f = f64::from(k);
+            let at = DVec3::new(
+                (f * 0.37).sin() * 0.6,
+                0.05 + (f * 0.11).fract() * 0.5,
+                (f * 0.53).cos() * 0.6,
+            );
+            let size = DVec3::new(0.08 + (f * 0.07).fract() * 0.2, 0.05, 0.1);
+            obstacles.push(Obstacle::cuboid(
+                at,
+                size,
+                DQuat::from_rotation_y(f) * DQuat::from_rotation_x(0.3 * f.sin()),
+            ));
+        }
+        let tree = Tree::cat();
+        let n = tree.links.len();
+        let mut aba = Aba::new(
+            tree,
+            Settings::default(),
+            DVec3::new(0.0, 0.9, 0.0),
+            DQuat::from_rotation_x(0.4),
+            &vec![0.0; n],
+        );
+        aba.obstacles = obstacles;
+        aba.root_vel = Motion {
+            w: DVec3::new(1.0, 2.0, -0.5),
+            v: DVec3::new(0.3, 0.0, 0.2),
+        };
+        let h = 1.0 / 240.0 / f64::from(aba.settings.substeps);
+        let (mut found, mut pairs) = (0, 0);
+        for _ in 0..240 * aba.settings.substeps {
+            aba.states();
+            let got: Vec<_> = aba.contacts(h).iter().map(|c| (c.key, c.touch)).collect();
+            let mut want = Vec::new();
+            let (mut scratch, mut out) = (Vec::new(), Vec::new());
+            for (i, l) in aba.tree.links.iter().enumerate() {
+                for (si, shape) in l.shapes.iter().enumerate() {
+                    let at = aba.at[i] + aba.rot[i] * shape.offset;
+                    let reach = shape
+                        .collider
+                        .aabb(Vec3::ZERO, Quat::IDENTITY, 0.0)
+                        .size()
+                        .length()
+                        / 2.0;
+                    let travel =
+                        aba.vel[i].at(at).length() + aba.vel[i].w.length() * f64::from(reach);
+                    let margin = aba.settings.margin + travel * h;
+                    for (oi, o) in aba.obstacles.iter().enumerate() {
+                        touches(
+                            &shape.collider,
+                            at,
+                            aba.rot[i],
+                            o,
+                            margin,
+                            &mut scratch,
+                            &mut out,
+                        );
+                        pairs += usize::from(!out.is_empty());
+                        for (pi, t) in out.iter().enumerate().filter(|(_, t)| t.gap <= margin) {
+                            want.push(((i, si, oi, pi), *t));
+                        }
+                    }
+                }
+            }
+            assert_eq!(got, want);
+            found += got.len();
+            aba.step(h);
+        }
+        assert!(
+            found > 1000 && pairs > 1000,
+            "{found} contacts, {pairs} pairs"
+        );
+    }
+
     /// The cat tumbling free: no gravity, drive, limit or contact, its root turning and every hinge
     /// swinging.
     fn tumbling(tree: Tree, settings: Settings) -> Aba {
@@ -2099,6 +2311,48 @@ mod tests {
                 "momentum {p0} → {p1}"
             );
         }
+    }
+
+    /// A force from outside on one body, mid-tumble, changes the cat's momentum by exactly its impulse: the
+    /// linear by F·h, the angular about the centre of mass by (r − c) × F·h, the base carrying it.
+    #[test]
+    fn an_applied_force_gives_exactly_its_impulse() {
+        let mut aba = tumbling(
+            Tree::anatomy31(),
+            Settings {
+                gravity: 0.0,
+                ..Settings::default()
+            },
+        );
+        let h = 1.0 / 240.0;
+        for _ in 0..24 {
+            aba.step(h);
+        }
+        let (l0, p0) = aba.momenta();
+        let (_, c, _, _) = aba.momentum();
+        let body = aba.n() - 1;
+        let point = aba.com(body) + DVec3::new(0.01, 0.02, 0.0);
+        let force = DVec3::new(0.3, -0.2, 0.5);
+        aba.applied[body] = Force::at(point, force);
+        aba.step(h);
+        let (l1, p1) = aba.momenta();
+        let want_p = p0 + force * h;
+        assert!(
+            p1.distance(want_p) < 1e-9 * want_p.length(),
+            "{p1} vs {want_p}"
+        );
+        // The force is a fixed world wrench over the step's substeps; the centre of mass moves a little
+        // under it, so its moment about the centre of mass is near (point − c) × F·h.
+        let want_l = l0 + (point - c).cross(force) * h;
+        assert!(
+            l1.distance(want_l) < 0.05 * (want_l - l0).length() + 1e-9 * l0.length(),
+            "{l1} vs {want_l}"
+        );
+        for _ in 0..240 {
+            aba.step(h);
+        }
+        let (l2, _) = aba.momenta();
+        assert!(l2.distance(l1) < 1e-9 * l1.length(), "{l1} → {l2}");
     }
 
     /// Falling under gravity the cat keeps its angular momentum about its centre of mass, and its linear
@@ -2272,7 +2526,7 @@ mod tests {
                 let slack = aba.residual + 1e-9;
                 let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
                     .map(|w| {
-                        let [down, up] = aba.caps.caps(i, g, q[i], w, 1.0);
+                        let [down, up] = aba.caps.caps_moving(i, g, q[i], w, 1.0, aba.cap_rates());
                         if tau >= 0.0 { up } else { down }
                     })
                     .into_iter()

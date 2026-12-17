@@ -133,8 +133,9 @@ the bodies feel differs from the force the state carries.
 - **After the solve,** the fibre takes one Newton correction from the linearised x⁺ at the reached l⁺, not
   a fresh root.
 - **The check.** The mismatch |F_row − F_state| is measured every substep. Its worst case is a gate
-  (≤ 1% F0 [E], M6.0), and the reached force carries into the next substep's F̂. A mismatch over the gate
-  falls back to a full root, and is counted.
+  (≤ 1% F0 [E], M6.0), and the reached force carries into the next substep's F̂. A row re-linearises at
+  the reached length (a fresh root there, then the solve re-run, at most three times a substep) when its
+  mismatch passes 0.5% F0 or the reached length is more than 0.2 mm from l̂⁺ [E].
 4. **Report.** Each substep reports its applied muscle forces, fibre speeds, activations and tendon
    energies to the measurements (§9).
 
@@ -440,6 +441,16 @@ order:
      reported scene by scene.
 5. **Report.** The numbers against each §9 M6.0 gate, the cost table, and clips of stance, a drop and the
    jump on muscles. Gated parts are marked apart from measured ones.
+
+**First visible step (landed ahead of the plan).** The hind ankles run on soleus, the gastrocnemii and
+plantaris as rows, chosen by the cap model (`PHYSCAT_CAPS=ankles`; the default is unchanged), and the cat
+stands on them. Two simplifications hold until steps 3 and 4:
+- **Excitation.** The ankle's law asks τ*, as in §4.0. One excitation for all four units is solved so
+  that their isometric torque at the hinge's angle is τ*. There is no unit QP or CMC tracker yet.
+- **Partial wiring.** A unit that crosses an un-muscled hinge pulls only its muscled ones. The
+  gastrocnemii's and plantaris's knee torque is already inside the knee's Law drive, which is the net of
+  every unit crossing it. Pulling the knee from their rows as well counts it twice: on p-stand the knee
+  then gives way, and the cat sinks 4 cm in 8 s. The knee's motion still sets their length.
 
 **Out of M6.0:** native controllers (M6.1 and later), the stretch reflex, epaxial units, and
 out-of-plane arms.

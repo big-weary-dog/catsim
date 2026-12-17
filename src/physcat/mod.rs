@@ -24,6 +24,7 @@ pub mod gait;
 mod gate;
 pub mod getup;
 pub mod hill;
+pub mod jump;
 pub mod landing;
 #[cfg(test)]
 mod motor_hold;

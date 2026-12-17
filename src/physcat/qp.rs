@@ -50,6 +50,9 @@ pub struct Hinge {
     pub bound_minus: f32,
 }
 
+/// The least cap an effort weight divides by, N·m: `plant`'s floor on the same caps.
+const MIN_CAP: f64 = 1e-6;
+
 /// The torque rows' bounds (`bound_plus`, `bound_minus`) of a hinge with caps `cap_plus`, `cap_minus` (N·m,
 /// both ≥ 0) whose limb takes `g` (signed in the plus direction): what each direction has left after
 /// holding the limb, floored at 0.
@@ -235,7 +238,10 @@ impl Setup {
                 }
             }
             for &(lever, plus, minus) in &self.hinges[k] {
-                let cap = if lever.dot(x[k]) >= 0.0 { plus } else { minus } * self.support[k];
+                // A direction whose muscles are slack (a Hill cap of 0 at that angle) is held by its bound
+                // row; its weight is floored as the avian plant floors the same cap, so it stays finite.
+                let cap = (if lever.dot(x[k]) >= 0.0 { plus } else { minus } * self.support[k])
+                    .max(MIN_CAP);
                 let w = 1.0 / (cap * cap);
                 for a in 0..3 {
                     for b in 0..3 {
@@ -634,10 +640,14 @@ mod tests {
     #[test]
     fn at_the_shortening_limit_that_direction_has_no_bound() {
         use super::super::muscle::{self, Group};
-        let m = muscle::strength(Group::Knee);
         let theta = 0.0;
-        let plus = muscle::cap(Group::Knee, 1.0, theta, m.plus.omega_max());
-        let minus = muscle::cap(Group::Knee, -1.0, theta, m.plus.omega_max());
+        // The knee's shortening limit turning +: the first whole rad/s where its muscles stop pulling.
+        let limit = (1..400)
+            .map(|w| w as f32)
+            .find(|&w| muscle::cap(Group::Knee, 1.0, theta, w) <= 0.0)
+            .expect("a shortening limit");
+        let plus = muscle::cap(Group::Knee, 1.0, theta, limit);
+        let minus = muscle::cap(Group::Knee, -1.0, theta, limit);
         let (hi, lo) = bounds(plus, minus, 0.0);
         assert!(hi < 1e-6, "{hi}");
         assert!(lo > 0.0, "lengthening keeps its cap: {lo}");

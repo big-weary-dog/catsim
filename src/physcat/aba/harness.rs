@@ -4,6 +4,8 @@
 
 use bevy::prelude::*;
 
+use super::ankles::Ankles;
+use super::caps::Caps;
 use super::model::{Tree, d3};
 use super::solver::{Aba, Drive, Settings};
 use super::spatial::Force;
@@ -53,6 +55,10 @@ impl AbaCat {
             &angles.iter().map(|a| f64::from(*a)).collect::<Vec<_>>(),
         );
         aba.obstacles = obstacles;
+        if settings.caps == Caps::Ankles {
+            let ankles = Ankles::new(&aba.tree, &aba.q);
+            aba.actuators = Some(Box::new(ankles));
+        }
         Self {
             aba,
             groups,
@@ -93,6 +99,16 @@ impl Plant for AbaCat {
 
     fn drive(&mut self, commands: &[Option<Command>]) {
         for (i, cmd) in commands.iter().enumerate() {
+            // A hinge its muscle rows drive takes the law as their excitation, its own drive left free.
+            let law = cmd
+                .as_ref()
+                .map(|c| (f64::from(c.k), f64::from(c.c), f64::from(c.theta_eq)));
+            if let Some(actuators) = self.aba.actuators.as_mut()
+                && actuators.take_law(i, law)
+            {
+                self.aba.drives[i] = Drive::Free;
+                continue;
+            }
             self.aba.drives[i] = match cmd {
                 Some(c) if self.aba.tree.links[i].parent.is_some() => Drive::Law {
                     k: f64::from(c.k),

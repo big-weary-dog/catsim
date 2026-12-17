@@ -9,6 +9,7 @@
 //! Test-only: `compare` runs both engines on the same scenes and writes the report
 //! (`cargo test --release aba::compare -- --ignored`, with `PHYSCAT_ABA_OUT` set).
 
+pub mod ankles;
 pub mod caps;
 #[cfg(test)]
 pub mod compare;
