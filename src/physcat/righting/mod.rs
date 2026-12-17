@@ -312,8 +312,6 @@ pub struct Run {
     pub seconds: f64,
     /// The paws on the compliant pad, or rigid.
     pub pad: bool,
-    /// The solver's flight momentum keeping (off shows the controller does not lean on it).
-    pub keep_momentum: bool,
     /// Whether it lands yielding (the plan's `landing`), or held.
     pub yielding: bool,
     pub step_s: f64,
@@ -328,7 +326,6 @@ impl Run {
             height: None,
             seconds,
             pad: true,
-            keep_momentum: true,
             yielding: true,
             step_s: ENGINE_STEP_S,
             caps: Caps::current(),
@@ -476,11 +473,10 @@ fn unwrap(prev: f64, now: f64) -> f64 {
 }
 
 /// Releases the cat `height` above its standing height (or with no ground at all, `None`) and runs `plan`
-/// for `seconds`. `pad` puts the paws on the compliant pad; `keep_momentum` is the solver's.
+/// for `seconds`. `pad` puts the paws on the compliant pad.
 pub fn drop(plan: &Plan, run: Run) -> Trace {
     let settings = Settings {
         substeps: 1,
-        keep_momentum: run.keep_momentum,
         pad: run.pad.then(Pad::cat),
         caps: run.caps,
         ..Settings::default()
