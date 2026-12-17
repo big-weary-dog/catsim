@@ -7632,6 +7632,75 @@
     ]
    },
    {
+    "id": "FDL",
+    "name": "flexor digitorum longus",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0206,
+    "pennation_deg": 10,
+    "tendon_slack_m": 0.179,
+    "f0_n": 21.0,
+    "arms": [
+     {
+      "joint": "ankle",
+      "shape": "constant",
+      "r_m": 0.0022,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "Burkholder & Nichols 2004 Table 6 at stance (hip 90, knee 100, ankle 110 deg), read verbatim from the PMC page (their literature column: 0.18 cm); [E] constant over angle; the digits it also crosses are not modelled"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "Karabulut2020 Table 2 (the OpenSim cat hindlimb model's parameters, read from the open PDF); F0, optimal fibre length and pennation, which the table takes from MacFadden & Brown 2010 (not read). Tendon slack stays [E]: Karabulut2020 Table 2's tendon slack [E]: their model's paths differ from these, so only the tendon's compliance carries over"
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Karabulut2020",
+       "MacFaddenBrown2010"
+      ],
+      "note": "peak isometric force, Table 2"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at the medial gastrocnemius Vmax [E]"
+     }
+    },
+    "src": [
+     "Karabulut2020",
+     "MacFaddenBrown2010",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
     "id": "TA",
     "name": "tibialis anterior",
     "limb": "hind",

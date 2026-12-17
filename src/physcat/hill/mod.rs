@@ -34,7 +34,7 @@ use std::sync::LazyLock;
 pub use params::Model;
 
 /// How many units `joint_torques` takes activations for, in the reference table's order.
-pub const MUSCLES: usize = 22;
+pub const MUSCLES: usize = 23;
 
 static MODEL: LazyLock<Model> = LazyLock::new(|| {
     let m = params::build();
