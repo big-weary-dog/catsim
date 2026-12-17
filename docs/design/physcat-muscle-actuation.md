@@ -8,7 +8,8 @@ already in the reference, the code, or a measurement made for this design.
 
 The ABA engine drives every hinge with a spring-damper law whose torque is boxed by a per-hinge cap
 (`aba/caps.rs`: the lumped `muscle.rs` table, or the Hill units of `physcat/hill`). The jump report (#87,
-`src/physcat/jump/REPORT.md`) and the 17 Dec critique (`shots/sources/critic-actuation-2026-12-17.md`) show
+`src/physcat/jump/REPORT.md` once #87 lands) and the 17 Dec actuation critique (in the fleet's shots, not
+in the repo) show
 that per-hinge caps cannot produce a jump, for structural reasons:
 
 - **Biarticular muscles.** Each cap is computed with the other joints at rest and still. So MG and PLA are
@@ -77,8 +78,9 @@ al. 2016:
   R(x⁺) = F_T(l⁺ − x⁺) − F_fibre(x⁺, a⁺, v(x⁺)) = 0,   v(x⁺) = (x⁺ − x)/h, converted to the fibre's own
   speed in L0/s.
 
-- R is monotone in x⁺: tendon force falls and fibre force rises as x⁺ grows, while FV rises with v. So
-  a bracketed root is unique, and false position finds it.
+- R is monotone in x⁺ wherever the FV term (its slope over h) outweighs the descending force–length
+  limb, where fibre force falls as x grows. At h = 1/480 s that should hold [E]. So a bracketed root
+  is unique, and false position finds it. M6.0 confirms this by scanning R over every unit's range.
 - On the prototype (§8) it takes 14 residual evaluations to reach 1e-6 F0, in 1.4 µs.
 - It needs no FV inverse and no activation floor for the inversion. It is unconditionally stable in the
   fibre, the way the solver's drives are.
@@ -312,13 +314,13 @@ The #87 budget on #88's cited units, both legs, comes to:
 - a 17.3 J hind ceiling with no force–velocity loss;
 - fore limbs adding 4.8 J, or 7.3 J at their ceiling.
 
-That leaves **9 to 19 J of the 33.6 J** that only the spine (or an unmodelled hind source) can give.
+That leaves **9 to 20 J of the 33.6 J** (33.6 − 24.6 at the ceilings; 33.6 − 8.6 − 4.8 at 0.15 s) that only the spine (or an unmodelled hind source) can give.
 
 **Scaled by measured mammalian muscle.** Askew & Marsh 1997 give the measured maximum cyclic power of
 mouse muscle at 37 °C as 92 W/kg (soleus) and 247 W/kg (EDL) (abstract; PubMed 9364020). Sustained over
 the 0.15 s launch that is 14–37 J/kg. Treating cyclic power as a per-launch bound is [E]: a single
 contraction may do better.
-- **The residual.** At those rates the spine would need 0.24–0.52 kg of epaxial muscle (37 J/kg), or up
+- **The residual.** At those rates the spine would need 0.24–0.55 kg of epaxial muscle (37 J/kg), or up
   to 1.4 kg (14 J/kg).
 - **The check on the legs.** The same rate checks the hind units: 2 × 196 g × 37 J/kg = 14.5 J, against
   the units' 17.3 J ceiling with no force–velocity loss. So the hind numbers are of the right order.
