@@ -1,41 +1,71 @@
 //! The physics cat in the game: P (or `--physcat` on the command line) swaps the animated cat for the
-//! physcat body (`physcat::Live`), standing where the animated cat stood and facing its way. The body
-//! runs in its own physics app on its own flat ground at `PHYSICS_HZ`, stepped here with game time, and a
-//! second skinned cat mesh follows its segments. O shoves it sideways (from the camera's right).
+//! physcat body (`physcat::Live`), standing where the animated cat stood and facing its way. The body steps
+//! on the reduced-coordinate solver (`physcat::aba`) at `PHYSICS_HZ` in `FixedUpdate`, against the level's
+//! own static colliders (`layout`); `--physcat-engine avian` puts it back on avian, on its
+//! own flat ground. A second skinned cat mesh follows its segments. O shoves it sideways (from the
+//! camera's right).
+//!
+//! Only the level's static colliders touch the cat: nothing dynamic or kinematic pushes it, and it does not
+//! yet push dynamic bodies (the hidden animated cat's among them). The body takes the level as it is
+//! when it is built, and is built again when a collider comes or goes.
 //!
 //! While it is on, the animated cat stays where it was, hidden, and the camera keeps following it; the
 //! player's move input goes to the body as a commanded speed and heading instead (the standing controller
 //! holds still until walking lands). The physics wall time per frame is logged every `REPORT_S`.
 //!
-//! Capture scenes `physcat-stand` and `physcat-shove` switch it on at their start, and the next scene
-//! switches it off.
+//! Capture scenes `physcat-stand`, `physcat-shove`, `physcat-ledge` and `physcat-slope` switch it on at
+//! their start, and the next scene switches it off. `physcat-slope` puts a tilted slab on the floor for
+//! its length (the courses have no slopes).
 
 use std::collections::HashMap;
 use std::time::Instant;
 
+use avian3d::prelude::{Collider, Friction, RigidBody, SimpleCollider};
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
 use crate::capture::{AddCaptureScene, CaptureScene, SceneEnded, SceneStarted};
 use crate::cat::skeleton::{BONES, rest_root_space, spawn_skeleton};
 use crate::cat::{Cat, CatBones, mesh};
 use crate::input::{CatInput, InputSystems, ViewYaw, stick_world};
-use crate::physcat::body::BODY;
-use crate::physcat::control::{Intent, SegmentState};
-use crate::physcat::{Live, PHYSICS_HZ, WALK_MPS, gains};
+use crate::physcat::aba::world::Obstacle;
+use crate::physcat::body::{BODY, FORE_PAW_RADIUS_M, REAR};
+use crate::physcat::clips::NextLevel;
+use crate::physcat::control::{Intent, SegmentState, paw_centre};
+use crate::physcat::plant::{BoxGround, ENGINE_ENV, ENGINE_FLAG, Engine, Layout};
+use crate::physcat::{DROP_M, Live, PHYSICS_HZ, WALK_MPS, gains, standing};
+use crate::telemetry::record::GroundProbe;
 
 const TOGGLE_KEY: KeyCode = KeyCode::KeyP;
 const SHOVE_KEY: KeyCode = KeyCode::KeyO;
 /// The shove: a velocity change to both trunk halves, m/s, as `p-push-strong`'s pushes.
 const SHOVE_MPS: f32 = 0.5;
-/// The most physics steps one frame may take, so a stalled frame slows the body instead of stalling the
-/// next frames too (a quarter second at 30 fps).
-const MAX_STEPS_PER_FRAME: u32 = 16;
 /// How often the physics time is logged, s of game time.
 const REPORT_S: f32 = 5.0;
 /// When `physcat-shove` shoves, s into the scene: the body has stood a second.
 const SCENE_SHOVE_S: f32 = 1.0;
 /// Clip frames per second in the capture scenes.
 const CLIP_FPS: f32 = 20.0;
+/// `physcat-ledge`'s ledge: home's `ledge-1`, its top's height and the z of its -Z edge, and the x the cat
+/// stands at.
+const LEDGE_TOP_M: f32 = 1.0;
+const LEDGE_EDGE_Z: f32 = -4.75;
+const LEDGE_X: f32 = 8.0;
+/// How far the fore paws' fronts reach past the ledge's edge, m: `p-ledge-+3mm`'s overhang.
+const LEDGE_OVERHANG_M: f32 = 0.003;
+/// `physcat-slope`'s slab: its tilt (rising towards -Z, the way the cat faces) [E: a gentle ramp], its
+/// size, and its centre, on open floor south of home's start.
+const SLOPE_DEG: f32 = 10.0;
+const SLOPE_SIZE: Vec3 = Vec3::new(1.5, 0.1, 2.0);
+const SLOPE_AT: Vec3 = Vec3::new(0.0, 0.15, 8.0);
+/// The culling of the level (`Cull`), m. The farthest any of the cat's shapes reaches from its rear half's
+/// origin [E: nose to tail tip is about 0.75 m in the standing pose, `cat_reach_is_inside_the_bound`].
+const REACH_M: f32 = 1.0;
+/// How far the rear half may move from where the list was built before it is built again.
+const MOVE_M: f32 = 0.5;
+/// The most the rear half moves in one physics step, checked each step: 0.25 m at 240 Hz is 60 m/s, past
+/// any fall in the courses (8 m: 12.5 m/s).
+const TRAVEL_M: f32 = 0.25;
 
 pub struct PhysViewPlugin;
 
@@ -56,11 +86,56 @@ impl Plugin for PhysViewPlugin {
             PreUpdate,
             (read_keys, take_input).chain().after(InputSystems::Edges),
         )
-        .add_systems(Update, (scene_switch, switch, step, pose_mesh).chain())
+        .add_systems(Update, (scene_switch, switch, pose_mesh).chain())
+        .add_systems(FixedUpdate, step)
         // The body standing, from its drop, and taking a sideways shove after standing a second, framed
         // close from behind and to its right on the open floor at the home start.
         .add_capture_scene(close(CaptureScene::new("physcat-stand", clip(3.0))))
-        .add_capture_scene(close(CaptureScene::new("physcat-shove", clip(4.0))));
+        .add_capture_scene(close(CaptureScene::new("physcat-shove", clip(4.0))))
+        // Standing on `ledge-1`'s edge, its fore paws just over it, framed from the side.
+        .add_capture_scene(
+            CaptureScene::new("physcat-ledge", clip(3.0))
+                .starting_at(Vec3::new(LEDGE_X, LEDGE_TOP_M + 0.3, ledge_start_z()), 0.0)
+                .with_camera(
+                    Vec3::new(LEDGE_X + 0.9, LEDGE_TOP_M + 0.25, LEDGE_EDGE_Z - 0.2),
+                    Vec3::new(LEDGE_X, LEDGE_TOP_M + 0.1, LEDGE_EDGE_Z + 0.15),
+                ),
+        )
+        // Standing facing up the slab, framed from the side.
+        .add_capture_scene(
+            CaptureScene::new("physcat-slope", clip(3.0))
+                .starting_at(SLOPE_AT + Vec3::Y * 0.35, 0.0)
+                .with_camera(
+                    SLOPE_AT + Vec3::new(1.0, 0.3, -0.1),
+                    SLOPE_AT + Vec3::new(0.0, 0.15, 0.0),
+                ),
+        );
+    }
+}
+
+/// The z `physcat-ledge` starts the cat at, so its fore paws' fronts reach `LEDGE_OVERHANG_M` past the edge.
+fn ledge_start_z() -> f32 {
+    let front = BODY
+        .standing_paws()
+        .iter()
+        .map(|c| c.z - FORE_PAW_RADIUS_M)
+        .fold(f32::INFINITY, f32::min);
+    LEDGE_EDGE_Z - LEDGE_OVERHANG_M - front
+}
+
+/// The tilted slab `physcat-slope` stands on, while it runs.
+#[derive(Component)]
+struct Slope;
+
+/// The engine the game's body steps on: the reduced-coordinate solver on the level, unless the command
+/// line or the environment names one (`Engine::current`); avian steps on its own flat ground.
+fn engine() -> Engine {
+    let named =
+        std::env::args().any(|a| a == ENGINE_FLAG) || std::env::var_os(ENGINE_ENV).is_some();
+    if named {
+        Engine::current()
+    } else {
+        Engine::Aba
     }
 }
 
@@ -80,8 +155,10 @@ struct PhysView {
     root: Option<Entity>,
     /// The game transform of the body's own world: the animated cat's ground point and yaw at the switch.
     placement: Transform,
-    /// Physics steps owed to game time, in steps.
+    /// Physics steps owed to fixed time, in steps.
     owed: f32,
+    /// The level was changed (a collider came or went) since the body was built.
+    stale: bool,
     intent: Intent,
     /// A shove waiting for the next step, game world, m/s.
     shove: Vec3,
@@ -97,14 +174,98 @@ struct PhysView {
 struct Timing {
     frames: u32,
     steps: u32,
+    /// The physics time of the frame under way, over its fixed ticks.
+    frame_ms: f64,
     total_ms: f64,
     max_ms: f64,
     game_s: f32,
 }
 
-/// The stepped body, while it shows. `Live` holds an `App`, which is not `Send`.
+/// The stepped body, while it shows, and its culled level on the ABA. `Live` holds an `App`, which is not
+/// `Send`.
 #[derive(Default)]
-struct LiveCat(Option<Live>);
+struct LiveCat(Option<Body>);
+
+struct Body {
+    live: Live,
+    cull: Option<Cull>,
+}
+
+/// The level culled to the colliders near the cat. Each obstacle keeps its slot in the solver's list while
+/// it stays near, so the solver's warm starts (keyed by slot) carry on; a slot that leaves is reused by the
+/// next obstacle to come near, and slot 0 (the plant's platform) always holds the level's first collider.
+/// Every collider whose bounds meet the cube of half-size `REACH_M + MOVE_M + TRAVEL_M` about `centre` is
+/// in, so none the cat can touch before the next rebuild is left out.
+struct Cull {
+    level: Vec<Obstacle>,
+    /// Each obstacle's bounds, body frame.
+    bounds: Vec<(Vec3, Vec3)>,
+    /// The level index in each slot.
+    slots: Vec<usize>,
+    centre: Vec3,
+    next: NextLevel,
+}
+
+impl Cull {
+    fn new(level: Vec<Obstacle>, centre: Vec3) -> Self {
+        let bounds = level
+            .iter()
+            .map(|o| {
+                let b = o.collider.aabb(o.at.as_vec3(), o.rot.as_quat(), 0.0);
+                (b.min, b.max)
+            })
+            .collect();
+        let mut cull = Self {
+            level,
+            bounds,
+            slots: Vec::new(),
+            centre,
+            next: NextLevel::default(),
+        };
+        cull.slots = cull.near(centre);
+        cull
+    }
+
+    /// The level's first collider, then every one whose bounds meet the cube about `centre`, in level order.
+    fn near(&self, centre: Vec3) -> Vec<usize> {
+        let half = Vec3::splat(REACH_M + MOVE_M + TRAVEL_M);
+        let (lo, hi) = (centre - half, centre + half);
+        (0..self.level.len())
+            .filter(|&i| {
+                let (a, b) = self.bounds[i];
+                i == 0 || (a.cmple(hi).all() && lo.cmple(b).all())
+            })
+            .collect()
+    }
+
+    /// The solver's list.
+    fn obstacles(&self) -> Vec<Obstacle> {
+        self.slots.iter().map(|&i| self.level[i].clone()).collect()
+    }
+
+    /// Builds the list again about `rear` once it is `MOVE_M` from the last centre.
+    fn follow(&mut self, rear: Vec3) {
+        if rear.distance(self.centre) <= MOVE_M {
+            return;
+        }
+        self.centre = rear;
+        let near = self.near(rear);
+        let mut fresh = near.iter().filter(|i| !self.slots.contains(i));
+        let mut slots = self.slots.clone();
+        for slot in slots.iter_mut().skip(1) {
+            if !near.contains(slot)
+                && let Some(&i) = fresh.next()
+            {
+                *slot = i;
+            }
+        }
+        slots.extend(fresh);
+        if slots != self.slots {
+            self.slots = slots;
+            self.next.set(self.obstacles());
+        }
+    }
+}
 
 fn read_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -145,27 +306,49 @@ fn take_input(mut input: ResMut<CatInput>, view_yaw: Res<ViewYaw>, mut view: Res
 
 /// Capture scenes named `physcat-*` show the body from their start, and `physcat-shove` shoves it. It
 /// stays until the next scene starts, as its last frames are read back after the scene ends.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn scene_switch(
+    mut commands: Commands,
     time: Res<Time>,
     view_yaw: Res<ViewYaw>,
     mut started: MessageReader<SceneStarted>,
     mut ended: MessageReader<SceneEnded>,
     mut view: ResMut<PhysView>,
     mut live: NonSendMut<LiveCat>,
+    slopes: Query<Entity, With<Slope>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for s in started.read() {
+        for slope in &slopes {
+            commands.entity(slope).despawn();
+        }
+        if s.name == "physcat-slope" {
+            commands.spawn((
+                Name::new("Slope"),
+                Slope,
+                Mesh3d(meshes.add(Cuboid::from_size(SLOPE_SIZE))),
+                MeshMaterial3d(materials.add(Color::srgb(0.70, 0.72, 0.78))),
+                Transform::from_translation(SLOPE_AT)
+                    .with_rotation(Quat::from_rotation_x(SLOPE_DEG.to_radians())),
+                RigidBody::Static,
+                Collider::cuboid(SLOPE_SIZE.x, SLOPE_SIZE.y, SLOPE_SIZE.z),
+            ));
+        }
         let physcat = s.name.starts_with("physcat-");
         if physcat && let Some(body) = live.0.take() {
             // A fresh body, dropped where the scene put the animated cat.
-            view.timing.report(body.fell_at());
+            view.timing.report(body.live.fell_at());
         }
         view.wanted = physcat;
         view.scene = physcat.then(|| (s.name.clone(), -time.delta_secs()));
     }
     for e in ended.read() {
-        if view.scene.as_ref().is_some_and(|(n, _)| *n == e.name) {
-            let fell_at = live.0.as_ref().and_then(Live::fell_at);
-            view.timing.report(fell_at);
+        if view.scene.as_ref().is_some_and(|(n, _)| *n == e.name)
+            && let Some(body) = live.0.as_mut()
+        {
+            view.timing.report(body.live.fell_at());
+            log_pose(&mut body.live, view.placement);
         }
     }
     let dt = time.delta_secs();
@@ -179,27 +362,41 @@ fn scene_switch(
     }
 }
 
-/// Shows or hides the body to match `wanted`.
+/// What the level offers the body: each collider, its pose (a `Transform`, since a block spawned this
+/// frame has no `GlobalTransform` yet), body and friction.
+type LevelItem<'a> = (
+    &'a Collider,
+    &'a Transform,
+    &'a RigidBody,
+    Option<&'a Friction>,
+);
+
+/// Shows or hides the body to match `wanted`, and builds it again on a changed level.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn switch(
     mut commands: Commands,
     mut view: ResMut<PhysView>,
     mut live: NonSendMut<LiveCat>,
     mut cats: Query<(&Transform, &mut Visibility), With<Cat>>,
+    level: Query<LevelItem, Without<Cat>>,
+    added: Query<(), (Added<Collider>, Without<Cat>)>,
+    mut removed: RemovedComponents<Collider>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let Ok((cat, mut shown)) = cats.single_mut() else {
         return;
     };
+    view.stale |= !added.is_empty() | (removed.read().count() > 0);
     let showing = view.root.is_some() && live.0.is_some();
-    if view.wanted == showing {
+    if view.wanted == showing && !(showing && view.stale) {
         return;
     }
     if let Some(root) = view.root.take() {
         commands.entity(root).despawn();
     }
     if let Some(body) = live.0.take() {
-        view.timing.report(body.fell_at());
+        view.timing.report(body.live.fell_at());
     }
     if !view.wanted {
         *shown = Visibility::Inherited;
@@ -213,9 +410,36 @@ fn switch(
         view.rest = rest_root_space();
     }
     let built = Instant::now();
-    live.0 = Some(Live::new(gains()));
+    let (body, ground) = match engine() {
+        // avian keeps its own flat ground, as before the level was taken in.
+        Engine::Avian => (
+            Body {
+                live: Live::new(gains()),
+                cull: None,
+            },
+            "avian, its own ground".to_string(),
+        ),
+        Engine::Aba => {
+            let mut layout = layout(view.placement, &level);
+            let n = layout.boxes.len();
+            let rear = standing(0.0, DROP_M, layout.floor, Vec3::ZERO).pose[REAR].0;
+            let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
+            layout.boxes = cull.obstacles();
+            let near = layout.boxes.len();
+            let (live, next) = Live::on(gains(), &layout);
+            cull.next = next;
+            (
+                Body {
+                    live,
+                    cull: Some(cull),
+                },
+                format!("aba, {near} of {n} level colliders near"),
+            )
+        }
+    };
+    live.0 = Some(body);
     info!(
-        "physcat: on, body built in {:.1} ms",
+        "physcat: on ({ground}), body built in {:.1} ms",
         built.elapsed().as_secs_f64() * 1e3
     );
     let root = commands
@@ -225,40 +449,83 @@ fn switch(
     mesh::spawn_mesh(&mut commands, root, &bones, &mut meshes, &mut materials);
     view.root = Some(root);
     view.owed = 0.0;
+    view.stale = false;
     view.intent = Intent::default();
     view.timing = Timing::default();
 }
 
-/// Steps the body with game time, and logs the physics wall time per frame every `REPORT_S`.
-fn step(time: Res<Time>, mut view: ResMut<PhysView>, mut live: NonSendMut<LiveCat>) {
-    let Some(live) = live.0.as_mut() else {
+/// The level in the body's frame (the game's, moved by `placement`'s inverse): each static collider as an
+/// obstacle. Kinematic and dynamic bodies are left out: the plant moves only its first obstacle, as the
+/// harness's platform. The floor
+/// is the highest ground under the standing paws, so none spawns inside a slope or a step.
+fn layout(placement: Transform, level: &Query<LevelItem, Without<Cat>>) -> Layout {
+    let to_body = placement.compute_affine().inverse();
+    let turn = placement.rotation.inverse();
+    let boxes: Vec<Obstacle> = level
+        .iter()
+        .filter(|(_, _, body, _)| **body == RigidBody::Static)
+        .map(|(collider, at, _, friction)| Obstacle {
+            collider: collider.clone(),
+            at: to_body.transform_point3(at.translation).as_dvec3(),
+            rot: (turn * at.rotation).as_dquat(),
+            vel: DVec3::ZERO,
+            friction: friction.copied().unwrap_or_default(),
+            ..Obstacle::cuboid(DVec3::ZERO, DVec3::ONE, DQuat::IDENTITY)
+        })
+        .collect();
+    let ground = BoxGround(&boxes);
+    let floor = BODY
+        .standing_paws()
+        .iter()
+        .filter_map(|p| ground.height_above(Vec3::new(p.x, 0.0, p.z)))
+        .map(|h| -h)
+        .reduce(f32::max)
+        .unwrap_or(0.0);
+    Layout {
+        boxes,
+        offset: Vec3::ZERO,
+        floor,
+    }
+}
+
+/// Steps the body with fixed time.
+fn step(time: Res<Time<Fixed>>, mut view: ResMut<PhysView>, mut live: NonSendMut<LiveCat>) {
+    let Some(Body { live, cull }) = live.0.as_mut() else {
         return;
     };
     let view = &mut *view;
     view.owed += time.delta_secs() * PHYSICS_HZ as f32;
-    let steps = (view.owed.floor() as u32).min(MAX_STEPS_PER_FRAME);
-    view.owed = (view.owed - steps as f32).min(1.0);
+    let steps = view.owed.floor() as u32;
+    view.owed -= steps as f32;
     let start = Instant::now();
     if view.shove != Vec3::ZERO {
         live.push(view.placement.rotation.inverse() * view.shove);
         view.shove = Vec3::ZERO;
     }
     for _ in 0..steps {
+        if let Some(cull) = cull.as_mut() {
+            cull.follow(live.segments()[REAR].pos);
+        }
         live.step(view.intent);
     }
-    let ms = start.elapsed().as_secs_f64() * 1e3;
     let t = &mut view.timing;
-    t.frames += 1;
     t.steps += steps;
-    t.total_ms += ms;
-    t.max_ms = t.max_ms.max(ms);
-    t.game_s += time.delta_secs();
-    if t.game_s >= REPORT_S {
-        t.report(live.fell_at());
-    }
+    t.frame_ms += start.elapsed().as_secs_f64() * 1e3;
 }
 
 impl Timing {
+    /// Closes a frame of `dt` s, and logs every `REPORT_S`.
+    fn frame(&mut self, dt: f32, fell_at: Option<f32>) {
+        let ms = std::mem::take(&mut self.frame_ms);
+        self.frames += 1;
+        self.total_ms += ms;
+        self.max_ms = self.max_ms.max(ms);
+        self.game_s += dt;
+        if self.game_s >= REPORT_S {
+            self.report(fell_at);
+        }
+    }
+
     /// Logs the physics wall time per frame since the last report, and starts again.
     fn report(&mut self, fell_at: Option<f32>) {
         if self.frames == 0 {
@@ -276,16 +543,18 @@ impl Timing {
     }
 }
 
-/// Puts the mesh's bones on the body's segments.
+/// Puts the mesh's bones on the body's segments, and closes the frame's physics time.
 fn pose_mesh(
-    view: Res<PhysView>,
+    time: Res<Time>,
+    mut view: ResMut<PhysView>,
     mut live: NonSendMut<LiveCat>,
     roots: Query<&CatBones>,
     mut bones: Query<&mut Transform>,
 ) {
-    let (Some(root), Some(live)) = (view.root, live.0.as_mut()) else {
+    let (Some(root), Some(Body { live, .. })) = (view.root, live.0.as_mut()) else {
         return;
     };
+    view.timing.frame(time.delta_secs(), live.fell_at());
     let Ok(cat_bones) = roots.get(root) else {
         return;
     };
@@ -294,6 +563,27 @@ fn pose_mesh(
             *t = local;
         }
     }
+}
+
+/// Logs where the body ended: its rear half's origin and heading, and each paw's lowest point, game world.
+fn log_pose(live: &mut Live, placement: Transform) {
+    let s = live.segments();
+    let rear = placement.transform_point(s[REAR].pos);
+    let f = placement.rotation * s[REAR].rot * Vec3::NEG_Z;
+    let paws: Vec<String> = (0..4)
+        .map(|leg| {
+            let (c, r) = paw_centre(&BODY, &s, leg);
+            format!("{:.4}", placement.transform_point(c).y - r)
+        })
+        .collect();
+    info!(
+        "physcat: ended with its rear at ({:.4}, {:.4}, {:.4}), heading {:.2}°, paws' lowest y [{}] m",
+        rear.x,
+        rear.y,
+        rear.z,
+        (-f.x).atan2(-f.z).to_degrees(),
+        paws.join(", "),
+    );
 }
 
 /// Each bone's transform in its parent's frame (the root's for the top bone), with every bone at its rest
@@ -328,6 +618,107 @@ fn bone_locals(
 mod tests {
     use super::*;
     use crate::cat::skeleton::bone_def;
+
+    /// Every bone of the rest pose lies within `REACH_M` of the rear half's origin, with 0.1 m to spare for
+    /// the skin and shapes around it.
+    #[test]
+    fn cat_reach_is_inside_the_bound() {
+        let origin = BODY.segments[REAR].origin;
+        let far = rest_root_space()
+            .values()
+            .map(|t| t.translation.distance(origin))
+            .fold(0.0, f32::max);
+        assert!(far + 0.1 < REACH_M, "reach {far} m");
+    }
+
+    /// A level: the ground, a ledge under the cat's fore half, and boxes in a ring 3–20 m out.
+    fn level() -> Vec<Obstacle> {
+        let mut v = vec![
+            Obstacle::cuboid(
+                DVec3::new(0.0, -0.5, 0.0),
+                DVec3::new(120.0, 1.0, 120.0),
+                DQuat::IDENTITY,
+            ),
+            Obstacle::cuboid(
+                DVec3::new(0.0, -0.4, -0.2),
+                DVec3::new(1.0, 0.8, 1.0),
+                DQuat::IDENTITY,
+            ),
+        ];
+        for k in 0..40 {
+            let a = k as f64 * 0.7;
+            let r = 3.0 + k as f64 * 0.4;
+            v.push(Obstacle::cuboid(
+                DVec3::new(r * a.cos(), 0.25, r * a.sin()),
+                DVec3::splat(0.5),
+                DQuat::IDENTITY,
+            ));
+        }
+        v
+    }
+
+    /// The culled level gives the same body as the whole level: the same states after a stand, a shove and
+    /// a fall.
+    #[test]
+    fn culling_changes_nothing() {
+        let run = |cull: bool| {
+            let layout = Layout {
+                boxes: level(),
+                offset: Vec3::ZERO,
+                floor: 0.0,
+            };
+            let rear = standing(0.0, DROP_M, 0.0, Vec3::ZERO).pose[REAR].0;
+            let mut c = Cull::new(layout.boxes.clone(), rear);
+            let culled = Layout {
+                boxes: if cull {
+                    c.obstacles()
+                } else {
+                    layout.boxes.clone()
+                },
+                ..layout
+            };
+            let (mut live, next) = Live::on(gains(), &culled);
+            c.next = next;
+            for step in 0..(2.0 * PHYSICS_HZ) as usize {
+                if step == PHYSICS_HZ as usize / 2 {
+                    live.push(Vec3::X * 2.0);
+                }
+                if cull {
+                    c.follow(live.segments()[REAR].pos);
+                }
+                live.step(Intent::default());
+            }
+            (live.segments(), c.slots.len(), c.centre)
+        };
+        let ((whole, ..), (culled, slots, centre)) = (run(false), run(true));
+        assert!(slots < level().len() / 2, "{slots} slots");
+        let rear = standing(0.0, DROP_M, 0.0, Vec3::ZERO).pose[REAR].0;
+        assert_ne!(centre, rear, "the list was never rebuilt");
+        for (a, b) in whole.iter().zip(&culled) {
+            assert!(
+                a.pos.distance(b.pos) < 1e-6 && a.rot.dot(b.rot).abs() > 1.0 - 1e-6,
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
+
+    /// Moving the centre keeps each obstacle that stays near in its slot, keeps slot 0, and takes in every
+    /// obstacle that comes near.
+    #[test]
+    fn follow_keeps_slots() {
+        let mut c = Cull::new(level(), Vec3::ZERO);
+        let before = c.slots.clone();
+        let to = Vec3::new(3.0, 0.0, 0.0);
+        c.follow(to);
+        assert_eq!(c.slots[0], 0);
+        let near = c.near(to);
+        for (k, i) in before.iter().enumerate() {
+            if near.contains(i) {
+                assert_eq!(c.slots[k], *i);
+            }
+        }
+        assert!(near.iter().all(|i| c.slots.contains(i)));
+    }
 
     /// The body in its rest pose gives every bone its rest transform.
     #[test]
