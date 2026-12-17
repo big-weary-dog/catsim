@@ -27,8 +27,8 @@ moves once, in `mass-table`.
 | Where the body goes | **The plant** (`physcat::plant::Plant`): avian in the harness app (`AvianCat`, the default), or the reduced-coordinate solver (`AbaCat`, `--physcat-engine aba`). No velocity writes |
 | Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
 | Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
-| Gait | **Drive D**, one scalar; never chosen |
-| When paws lift and land | **Per-leg oscillator** (§3), the only phase rule |
+| Gait | **The gait scheduler** (`physcat::gait`): measured cat timing per graph and speed, chosen from v* with hysteresis (superseded the drive D; see the measured-gait design) |
+| When paws lift and land | **The gait scheduler** (`physcat::gait`), the only phase rule; §3's oscillators are superseded and deleted |
 | Where paws land, and heading | **Foot placement** (§4) |
 | Joint torque | **Hinge actuator** (§5) |
 | Rate, substeps, solver | **`physcat::PHYSICS_HZ`** and **`physcat::SUBSTEPS`** (32), the harness app's own `SubstepCount` / `SolverConfig` |
@@ -105,8 +105,8 @@ Each leg has a phase φᵢ ∈ [0, 2π): **swing on [0, π), stance on [π, 2π)
   trunk's inertia about its girdles at the pitch loop's damping; heading belongs to placement (§4).
 - The QP (`physcat::qp`) asks each paw on the ground for the force that tracks the wrench (weighted 10³ over effort,
   so it dominates) at the least Σ (τ_j / (τmax_j(dir)·cᵢ))² over the leg's hinges, on the friction pyramid. cᵢ is
-  the leg's support weight: 1 in stance, 0.05 for a swing leg still loaded over 2% BW (interim, until the spinal
-  network's f(V_E)). It replaces the girdle and left/right split, whose clamps bound on 22% of leg-steps.
+  the leg's support weight, from the gait scheduler (`gait::Scheduler::support`): ramped in before each lift-off
+  and held at 1 through stance. It replaces the girdle and left/right split, whose clamps bound on 22% of leg-steps.
 - **Solver: exact primal active set**, dense in f64, over each paw's four pyramid faces (they imply F_up ≥ 0),
   warm-started from the last step's forces and active faces; Bland's rule after a degenerate step. A hinge's effort
   weight takes the cap of the direction it pulls at the warm start, re-solved once if a torque changes sign. More

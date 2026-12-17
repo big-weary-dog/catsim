@@ -8,9 +8,10 @@
 //!    gains h·(c + h·k) as an armature and the step solves (M + h·(C + h·K))·q̇⁺ = M·q̇ + h·(τ − bias), with
 //!    τ = K·(θ_eq − θ) − (C + h·K)·q̇: stable for any k, c ≥ 0 (backward Euler on the drive). A drive whose
 //!    torque at the substep's end, after the free motion or after the constraints, passes its muscles' cap
-//!    that way leaves the free motion and joins the constraints as a soft joint row, its impulse boxed by
-//!    the caps each way times h (a max-force motor), and the substep is run again from its start, so no
-//!    applied torque passes its cap either way. The velocity-product terms are taken at the substep's
+//!    that way at its end rate leaves the free motion and joins the constraints as a soft joint row, its
+//!    impulse boxed by the caps each way times h (a max-force motor) at the rate that impulse leaves it
+//!    (force–velocity, implicit), and the substep is run again from its start, so no applied torque passes
+//!    its cap at the rate it ends with, and none drives a hinge past its muscles' shortening speed. The velocity-product terms are taken at the substep's
 //!    mean velocity (implicit midpoint in velocity, by fixed-point passes, `Settings::midpoint_passes`);
 //!    one pass is the explicit semi-implicit Euler the prototype used, which gains energy in free tumble.
 //! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): every body's
@@ -33,10 +34,13 @@
 use avian3d::prelude::{ContactManifold, SimpleCollider};
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
+use std::sync::Arc;
+
+use super::caps::{CapModel, Caps};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
 use super::world::{Obstacle, Touch, touches};
-use crate::physcat::muscle::{self, Group};
+use crate::physcat::muscle::Group;
 
 /// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
 /// *J. Appl. Mech.* 42:440), δ the pad's compression.
@@ -116,6 +120,9 @@ pub struct Settings {
     pub keep_momentum: bool,
     /// The paws' pad, or rigid paws.
     pub pad: Option<Pad>,
+    /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
+    /// `PHYSCAT_CAPS` (`Caps::current`).
+    pub caps: Caps,
 }
 
 impl Default for Settings {
@@ -137,6 +144,7 @@ impl Default for Settings {
             midpoint_passes: 2,
             keep_momentum: true,
             pad: None,
+            caps: Caps::current(),
         }
     }
 }
@@ -146,7 +154,8 @@ impl Default for Settings {
 pub enum Drive {
     #[default]
     Free,
-    /// τ = k·(θ_eq − θ) − c·θ̇, capped by `group`'s muscles (`muscle::cap`) when one is given.
+    /// τ = k·(θ_eq − θ) − c·θ̇, capped by `group`'s muscles (the solver's cap model, `Aba::caps`) when one
+    /// is given.
     Law {
         k: f64,
         c: f64,
@@ -249,11 +258,11 @@ enum Kind {
         joint: usize,
         upper: bool,
     },
-    /// A muscle-driven hinge: its impulse boxed to `lo`..`hi`, with compliance `gamma` on its diagonal.
+    /// A muscle-driven hinge: its impulse boxed by its caps at its own end rate (`FvBox`), with compliance
+    /// `gamma` on its diagonal.
     Motor {
         joint: usize,
-        lo: f64,
-        hi: f64,
+        caps: FvBox,
         gamma: f64,
     },
     /// A spring of `Aba::springs`, pulling only, with compliance `gamma` on its diagonal.
@@ -264,13 +273,81 @@ enum Kind {
 }
 
 impl Kind {
-    /// A soft row's impulse box and compliance.
-    fn soft(&self) -> Option<(f64, f64, f64)> {
+    /// A soft row's compliance.
+    fn soft(&self) -> Option<f64> {
         match *self {
-            Kind::Motor { lo, hi, gamma, .. } => Some((lo, hi, gamma)),
-            Kind::Spring { gamma, .. } => Some((0.0, f64::INFINITY, gamma)),
+            Kind::Motor { gamma, .. } | Kind::Spring { gamma, .. } => Some(gamma),
             _ => None,
         }
+    }
+}
+
+/// A capped drive's impulse box as its end rate θ̇⁺ sets it (force–velocity): the caps each way at the
+/// substep's starting angle and at θ̇⁺, times the substep `h`. The cap pulling + falls as θ̇⁺ grows
+/// (shortening) and the cap pulling − rises, so with the rate affine in the row's own impulse each bound
+/// has one solution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FvBox {
+    h: f64,
+    link: usize,
+    group: Group,
+    angle: f64,
+}
+
+impl FvBox {
+    /// The impulse bounds at end rate `rate`.
+    fn bounds(&self, caps: &dyn CapModel, rate: f64) -> (f64, f64) {
+        let [down, up] = caps.caps(self.link, self.group, self.angle, rate, 1.0);
+        (-self.h * down, self.h * up)
+    }
+
+    /// The impulse `free` (the row's unclamped one) clamped to the bound at the rate the clamped impulse
+    /// gives: the rate is `rate` at impulse `lambda` and moves `rigid` per unit impulse. The bound is the
+    /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method.
+    fn clamp(&self, caps: &dyn CapModel, free: f64, lambda: f64, rate: f64, rigid: f64) -> f64 {
+        let pulls_up = free >= 0.0;
+        let g = |l: f64| {
+            let at = rate + rigid * (l - lambda);
+            let [down, up] = caps.caps(self.link, self.group, self.angle, at, 1.0);
+            if pulls_up {
+                l - self.h * up
+            } else {
+                l + self.h * down
+            }
+        };
+        let gf = g(free);
+        if (pulls_up && gf <= 0.0) || (!pulls_up && gf >= 0.0) {
+            return free;
+        }
+        // The root lies between 0 (where g is −h·up ≤ 0, or h·down ≥ 0) and `free`.
+        let (mut a, mut ga, mut b, mut gb) = (0.0, g(0.0), free, gf);
+        if ga == 0.0 {
+            return 0.0;
+        }
+        let tol = 1e-12 * self.h;
+        let mut side = 0;
+        for _ in 0..60 {
+            let c = (a * gb - b * ga) / (gb - ga);
+            let gc = g(c);
+            if gc.abs() < tol || (b - a).abs() < tol {
+                return c;
+            }
+            if (gc > 0.0) == (gb > 0.0) {
+                (b, gb) = (c, gc);
+                if side == -1 {
+                    ga *= 0.5;
+                }
+                side = -1;
+            } else {
+                (a, ga) = (c, gc);
+                if side == 1 {
+                    gb *= 0.5;
+                }
+                side = 1;
+            }
+        }
+        // Not settled: the end on 0's side, within the cap.
+        a
     }
 }
 
@@ -329,6 +406,8 @@ pub struct Aba {
     pub drives: Vec<Drive>,
     /// Springs between links, closing loops in the tree (none by default).
     pub springs: Vec<Spring>,
+    /// What each muscle-driven hinge can pull each way: `Settings::caps`' model for this tree.
+    pub caps: Arc<dyn CapModel>,
     pub obstacles: Vec<Obstacle>,
     /// External forces on bodies for the next step (cleared after it), world spatial.
     pub applied: Vec<Force>,
@@ -381,8 +460,7 @@ struct Motor {
     joint: usize,
     rate: f64,
     gamma: f64,
-    lo: f64,
-    hi: f64,
+    caps: FvBox,
 }
 
 /// The ABA's down pass result: the root's motion and each hinge's.
@@ -417,6 +495,7 @@ impl Aba {
     ) -> Self {
         let n = tree.links.len();
         Self {
+            caps: settings.caps.model(&tree),
             tree,
             settings,
             root_at,
@@ -900,7 +979,7 @@ impl Aba {
 
         // Each drive's law acts implicitly, spring and damper at the substep's end. A muscle-driven hinge
         // whose implicit torque at the end rate, k·(θ_eq − θ) − (c + h·k)·θ̇⁺, passes its muscles' cap that
-        // way (`muscle::cap`, at the substep's starting angle and rate) becomes a boxed motor row, and the
+        // way (`Aba::caps`, at the substep's starting angle and its end rate) becomes a boxed motor row, and the
         // substep is run again from its start, until no other hinge passes its cap: first after the free
         // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
@@ -913,7 +992,7 @@ impl Aba {
             // 2. Constraints.
             let contacts = self.contacts(h);
             self.constrain(h, &contacts, &motors);
-            if !self.box_over_cap(h, &qd_start, &mut boxed) {
+            if !self.box_over_cap(h, &mut boxed) {
                 break contacts;
             }
             (self.root_vel, self.qd) = (root_start, qd_start.clone());
@@ -938,8 +1017,8 @@ impl Aba {
     }
 
     /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
-    /// that way, at the substep's starting angle and its starting rate `qd_start`; whether any was.
-    fn box_over_cap(&self, h: f64, qd_start: &[f64], boxed: &mut [bool]) -> bool {
+    /// that way, at the substep's starting angle and the rate now (its end rate); whether any was.
+    fn box_over_cap(&self, h: f64, boxed: &mut [bool]) -> bool {
         let mut crossed = false;
         for i in 1..self.n() {
             if let Drive::Law {
@@ -952,8 +1031,8 @@ impl Aba {
             {
                 let th = self.q[i];
                 let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
-                let cap = muscle::cap(g, end.signum() as f32, th as f32, qd_start[i] as f32);
-                if end.abs() > f64::from(cap) {
+                let [down, up] = self.caps.caps(i, g, th, self.qd[i], 1.0);
+                if end.abs() > if end >= 0.0 { up } else { down } {
                     boxed[i] = true;
                     crossed = true;
                 }
@@ -995,13 +1074,16 @@ impl Aba {
                     // GDC 2011). Inside the box it is the implicit drive, at the box the cap, so a light
                     // hinge cannot bang between ± the cap as a constant torque would.
                     Some(g) if boxed[i] => {
-                        let cap = |pull: f32| f64::from(muscle::cap(g, pull, th as f32, w as f32));
                         motors.push(Motor {
                             joint: i,
                             rate: k * (theta_eq - th) / damping,
                             gamma: 1.0 / (h * damping),
-                            lo: -h * cap(-1.0),
-                            hi: h * cap(1.0),
+                            caps: FvBox {
+                                h,
+                                link: i,
+                                group: g,
+                                angle: th,
+                            },
                         });
                     }
                     _ => {
@@ -1011,7 +1093,7 @@ impl Aba {
                 }
             }
             self.free_motion(h, &tau, &armature);
-            if !self.box_over_cap(h, qd_start, boxed) {
+            if !self.box_over_cap(h, boxed) {
                 return motors;
             }
             (self.root_vel, self.qd) = (root_start, qd_start.to_vec());
@@ -1115,8 +1197,7 @@ impl Aba {
             target.push(motor.rate);
             kinds.push(Kind::Motor {
                 joint: motor.joint,
-                lo: motor.lo,
-                hi: motor.hi,
+                caps: motor.caps,
                 gamma: motor.gamma,
             });
         }
@@ -1147,9 +1228,10 @@ impl Aba {
             self.spring_tension = vec![0.0; self.springs.len()];
             return;
         }
+        let model = self.caps.clone();
         let mut w = self.delassus(&rows);
         for (r, kind) in kinds.iter().enumerate() {
-            if let Some((_, _, gamma)) = kind.soft() {
+            if let Some(gamma) = kind.soft() {
                 w[r * m + r] += gamma;
             }
         }
@@ -1182,9 +1264,10 @@ impl Aba {
                     }
                     continue;
                 }
-                Kind::Motor { joint, lo, hi, .. } => {
+                Kind::Motor { joint, caps, .. } => {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
-                        lambda[r] = l.clamp(*lo, *hi);
+                        let (lo, hi) = caps.bounds(&*model, free[r]);
+                        lambda[r] = l.clamp(lo, hi);
                     }
                     continue;
                 }
@@ -1271,17 +1354,29 @@ impl Aba {
                         if inside { v.abs() } else { 0.0 }
                     }
                     Kind::PadNormal { .. } => 0.0,
-                    // Inside its box a soft row meets its target; at a bound it may fall short.
-                    Kind::Motor { .. } | Kind::Spring { .. } => {
-                        let (lo, hi, _) = kinds[r].soft().expect("a soft row");
+                    Kind::Spring { .. } => {
                         let short = target[r] - v;
-                        if lambda[r] >= hi {
-                            (-short).max(0.0)
-                        } else if lambda[r] <= lo {
+                        if lambda[r] <= 0.0 {
                             short.max(0.0)
                         } else {
                             short.abs()
                         }
+                    }
+                    // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
+                    // fall short.
+                    Kind::Motor { caps, gamma, .. } => {
+                        let short = target[r] - v;
+                        let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r]);
+                        let tol = 1e-12 * caps.h;
+                        // An impulse past its bound at the rate the others leave it, as a rate.
+                        let over = (lambda[r] - hi).max(lo - lambda[r]).max(0.0) * w[r * m + r];
+                        over.max(if lambda[r] >= hi - tol {
+                            (-short).max(0.0)
+                        } else if lambda[r] <= lo + tol {
+                            short.max(0.0)
+                        } else {
+                            short.abs()
+                        })
                     }
                 };
                 worst = worst.max(err);
@@ -1317,9 +1412,16 @@ impl Aba {
                         }
                         r += 3;
                     }
-                    Kind::Motor { .. } | Kind::Spring { .. } => {
-                        let (lo, hi, _) = kinds[r].soft().expect("a soft row");
-                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).clamp(lo, hi);
+                    Kind::Spring { .. } => {
+                        let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
+                        set(r, l, lambda, vel);
+                        r += 1;
+                    }
+                    Kind::Motor { caps, gamma, .. } => {
+                        let wrr = w[r * m + r];
+                        let free = lambda[r] + (target[r] - vel[r]) / wrr;
+                        let rate = vel[r] - gamma * lambda[r];
+                        let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma);
                         set(r, l, lambda, vel);
                         r += 1;
                     }
@@ -1452,7 +1554,7 @@ impl Aba {
         self.warm_motors.clear();
         self.warm_springs = vec![0.0; self.springs.len()];
         self.spring_tension = vec![0.0; self.springs.len()];
-        for (kind, l) in kinds.iter().zip(&lambda) {
+        for (r, (kind, l)) in kinds.iter().zip(&lambda).enumerate() {
             if let Kind::Spring { spring, .. } = *kind {
                 self.warm_springs[spring] = *l;
                 self.spring_tension[spring] = *l / h;
@@ -1460,9 +1562,11 @@ impl Aba {
             if let Kind::Limit { joint, upper } = *kind {
                 self.warm_limits.push(((joint, upper), *l));
             }
-            if let Kind::Motor { joint, lo, hi, .. } = *kind {
+            if let Kind::Motor { joint, caps, gamma } = *kind {
                 self.warm_motors.push((joint, *l));
-                self.capped[joint] = *l >= hi || *l <= lo;
+                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l);
+                let tol = 1e-9 * h;
+                self.capped[joint] = *l >= hi - tol || *l <= lo + tol;
                 self.drive_torque[joint] = *l / h;
             }
         }
@@ -1878,13 +1982,20 @@ mod tests {
     /// its long axis at 6 rad/s, its hinges set turning at ± `spin`, every hinge driven as hard as `factor` ×
     /// the stance hold (`harness::stance`) toward a stop, or holding its stance angle if `hold`: a hinge with
     /// a muscle group capped by it, the others uncapped. Returns the over-cap substeps (each hinge's applied
-    /// torque against its muscles' cap that way, at the substep's starting angle and rate), the capped
-    /// hinge-substeps and the fastest hinge rate.
-    fn righting_replay(factor: f64, hold: bool, spin: f64) -> (Vec<String>, usize, f64) {
+    /// torque against its muscles' cap that way, at the substep's starting angle and the rate it ended the
+    /// substep with, and, with `muscle::cap`, a drive pulling its hinge on past its muscles' shortening
+    /// speed), the capped hinge-substeps and the fastest hinge rate.
+    fn righting_replay(
+        caps: Caps,
+        factor: f64,
+        hold: bool,
+        spin: f64,
+    ) -> (Vec<String>, usize, f64) {
         use super::super::harness::{HOLD_DAMPING_S, stance};
         use crate::physcat::body::BODY;
         let settings = Settings {
             substeps: 1,
+            caps,
             ..Settings::default()
         };
         let mut aba = stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
@@ -1921,22 +2032,40 @@ mod tests {
         }
         let (mut over, mut capped, mut fastest) = (Vec::new(), 0, 0.0f64);
         for step in 0..192 {
-            let (q, qd) = (aba.q.clone(), aba.qd.clone());
+            let q = aba.q.clone();
             aba.step(1.0 / 480.0);
             fastest = aba.qd.iter().fold(fastest, |a, w| a.max(w.abs()));
             for i in 1..n {
                 let Some(g) = groups[i] else { continue };
                 let tau = aba.drive_torque[i];
-                let cap = f64::from(muscle::cap(
-                    g,
-                    tau.signum() as f32,
-                    q[i] as f32,
-                    qd[i] as f32,
-                ));
+                // The sweeps leave each row's rate within the solve's residual of the one its bound was
+                // taken at: the cap is the largest within that of the end rate.
+                let slack = aba.residual + 1e-9;
+                let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
+                    .map(|w| {
+                        let [down, up] = aba.caps.caps(i, g, q[i], w, 1.0);
+                        if tau >= 0.0 { up } else { down }
+                    })
+                    .into_iter()
+                    .fold(0.0, f64::max);
                 capped += usize::from(aba.capped[i]);
-                if tau.abs() > cap * (1.0 + 1e-9) + 1e-12 {
-                    let name = &aba.tree.links[i].name;
-                    over.push(format!("{step} {name}: {tau:.3} N·m on {cap:.3}"));
+                let (name, rate) = (&aba.tree.links[i].name, aba.qd[i]);
+                // Within 1e-4 of it: the sweeps stop with each bound settled to about that.
+                if tau.abs() > cap * (1.0 + 1e-4) + 1e-9 {
+                    over.push(format!(
+                        "{step} {name}: {tau:.6} N·m on {cap:.6} at {rate:.2} rad/s"
+                    ));
+                }
+                let strength = crate::physcat::muscle::strength(g);
+                let limit = if rate >= 0.0 {
+                    strength.plus.omega_max()
+                } else {
+                    strength.minus.omega_max()
+                };
+                if caps == Caps::Muscle && tau * rate > 1e-9 && rate.abs() > f64::from(limit) {
+                    over.push(format!(
+                        "{step} {name}: {tau:.6} N·m driving it at {rate:.2} rad/s"
+                    ));
                 }
             }
         }
@@ -1944,22 +2073,27 @@ mod tests {
     }
 
     /// The righting-like replay, hinges pulled to a stop or holding, set turning at ± 8 or ± 20 rad/s, at
-    /// 1, 3 and 10 × the stance hold: no muscle-driven hinge's applied torque passes its cap either way, and
-    /// the cat stays calm. Deciding the cap on the explicit law at the substep's start let the implicit
-    /// torque at its end pass the cap (up to 13 ×), or pull against a cap of 0.
+    /// 1, 3 and 10 × the stance hold, under either cap model: no muscle-driven hinge's applied torque passes
+    /// its cap either way at the rate it ends with, none drives its hinge past its muscles' shortening
+    /// speed, and the cat stays calm. Deciding the cap on the explicit law at the substep's start let the
+    /// implicit torque at its end pass the cap (up to 13 ×), or pull against a cap of 0; taking the cap at
+    /// the starting rate let a light hinge whipped backward pull on with the lengthening plateau and pass
+    /// the shortening speed several times over.
     #[test]
     fn no_drive_passes_its_cap() {
         let (mut over, mut capped) = (Vec::new(), 0);
         for hold in [false, true] {
             for spin in [8.0, 20.0] {
                 for factor in [1.0, 3.0, 10.0] {
-                    let (o, c, fastest) = righting_replay(factor, hold, spin);
-                    assert!(
-                        fastest < 100.0,
-                        "×{factor} hold {hold} spin {spin}: {fastest} rad/s"
-                    );
-                    over.extend(o);
-                    capped += c;
+                    for caps in [Caps::Muscle, Caps::Hill] {
+                        let (o, c, fastest) = righting_replay(caps, factor, hold, spin);
+                        assert!(
+                            fastest < 100.0,
+                            "{caps:?} ×{factor} hold {hold} spin {spin}: {fastest} rad/s"
+                        );
+                        over.extend(o);
+                        capped += c;
+                    }
                 }
             }
         }

@@ -13,13 +13,6 @@
 //!   chosen by the controller) or by a recovery start when the ground-relative XcoM leaves the four-paw
 //!   support (§4). Planted legs follow the idle-exit rule.
 //! - Legs are in `LEGS` order (LF, RF, LH, RH). Times in s, phases in cycles, loads in body weights.
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "physcat-gait-wire drives the legs from the scheduler"
-    )
-)]
 
 use std::f64::consts::PI;
 use std::sync::LazyLock;
@@ -92,10 +85,12 @@ pub struct Switches {
 
 #[derive(Debug, Deserialize)]
 pub struct Table {
+    #[cfg_attr(not(test), expect(dead_code, reason = "G0g reads it"))]
     pub legs: [String; 4],
     pub row_step_mps: f64,
     /// The shortest swing a cat makes, s (§3.2).
     pub swing_floor_s: f64,
+    #[cfg_attr(not(test), expect(dead_code, reason = "G0g reads it"))]
     pub swing_slack_s: f64,
     pub switches_mps: Switches,
     pub graphs: Graphs,
@@ -388,6 +383,7 @@ impl Scheduler {
         }
     }
 
+    #[cfg(test)]
     pub fn time(&self) -> f64 {
         self.t
     }
@@ -733,21 +729,8 @@ impl Scheduler {
         self.exit_idle(lead, sensed);
     }
 
-    /// v_ξ = ω₀ · the distance of the XcoM outside the four-paw support, with the COM's velocity taken
-    /// relative to the mean velocity of the paws in contact (§4). 0 inside.
     fn capture_speed(&self, sensed: &Sensed) -> f64 {
-        let omega = (G / self.body.com_height_m).sqrt();
-        let down = sensed.contact.iter().filter(|&&c| c).count().max(1) as f64;
-        let mut ground = [0.0; 2];
-        for i in (0..4).filter(|&i| sensed.contact[i]) {
-            ground[0] += sensed.paw_vel[i][0] / down;
-            ground[1] += sensed.paw_vel[i][1] / down;
-        }
-        let xcom = [
-            sensed.com[0] + (sensed.com_vel[0] - ground[0]) / omega,
-            sensed.com[1] + (sensed.com_vel[1] - ground[1]) / omega,
-        ];
-        omega * outside(xcom, &sensed.paws)
+        capture_speed(&self.body, sensed)
     }
 
     /// A graph change (§2.4 hysteresis) moves the targets: the global offset (and the gallop's mirror)
@@ -799,6 +782,24 @@ impl Scheduler {
         });
         self.switch_graph();
     }
+}
+
+/// v_ξ = ω₀ · the distance of the XcoM outside the four-paw support, with the COM's velocity taken
+/// relative to the mean velocity of the paws in contact (§4). 0 inside. The scheduler reads it only while
+/// idle; G1 measures it every step.
+pub fn capture_speed(body: &Body, sensed: &Sensed) -> f64 {
+    let omega = (G / body.com_height_m).sqrt();
+    let down = sensed.contact.iter().filter(|&&c| c).count().max(1) as f64;
+    let mut ground = [0.0; 2];
+    for i in (0..4).filter(|&i| sensed.contact[i]) {
+        ground[0] += sensed.paw_vel[i][0] / down;
+        ground[1] += sensed.paw_vel[i][1] / down;
+    }
+    let xcom = [
+        sensed.com[0] + (sensed.com_vel[0] - ground[0]) / omega,
+        sensed.com[1] + (sensed.com_vel[1] - ground[1]) / omega,
+    ];
+    omega * outside(xcom, &sensed.paws)
 }
 
 /// How far `p` lies outside the convex hull of `points`, m; 0 inside.

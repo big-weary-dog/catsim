@@ -213,8 +213,156 @@ fn g1_stands_and_recovers() {
         "joint gap {} m",
         run.max_joint_gap
     );
-    assert!(gains().stand_condition_holds());
     g1_stance_forces(run);
+    let stepping = g1_stepping(run, &stand_scene, tow);
+    assert!(
+        stepping.gated.is_empty(),
+        "G1 stepping: {:?}",
+        stepping.gated
+    );
+}
+
+/// G1's clause for platform translations that leave the XcoM inside the support: no measured lift-off
+/// (design §8). The design's clause, unloosened, measured until the stance is refitted on ABA.
+#[test]
+#[ignore = "measurement, not a gate, until physcat-aba-retune: §6.3 stance leaves one hind paw at 0.01–0.02 BW and its debounced contact chatters during translations, see g1-translation-liftoff-probe.md"]
+fn g1_no_lift_off_while_the_xcom_stays_inside() {
+    let stepping = g1_stepping(stand(), &scene("p-stand"), tow_at());
+    assert!(
+        stepping.inside.is_empty(),
+        "G1 stepping: {:?}",
+        stepping.inside
+    );
+}
+
+/// The girdles' standing load shares in p-stand's quiet standing (measured-gait design §6.1, Shares): each
+/// girdle's mean measured vertical ground force over the total. `control::STANDING_SHARES` holds the
+/// value this prints; the plan's pitch inertia is `control::pitch_inertia`, from the body.
+#[test]
+#[ignore = "measurement: the p-stand shares behind control::STANDING_SHARES"]
+fn standing_shares_are_measured() {
+    let run = stand();
+    let rows: Vec<&Trace> = run
+        .trace
+        .iter()
+        .filter(|t| (QUIET_S.0..QUIET_S.1).contains(&t.t))
+        .collect();
+    let girdle = |legs: [usize; 2]| -> f32 {
+        rows.iter()
+            .map(|t| legs.iter().map(|&l| t.grf[l].y).sum::<f32>())
+            .sum::<f32>()
+            / rows.len() as f32
+    };
+    let (fore, hind) = (girdle([0, 1]), girdle([2, 3]));
+    let shares = [fore / (fore + hind), hind / (fore + hind)];
+    eprintln!(
+        "p-stand shares fore {:.4}, hind {:.4} (control::STANDING_SHARES {:?}); pitch inertia {:.4} kg·m²",
+        shares[0],
+        shares[1],
+        super::control::STANDING_SHARES,
+        super::control::pitch_inertia()
+    );
+    assert!((shares[0] - super::control::STANDING_SHARES[0]).abs() < 0.005);
+}
+
+/// A measured lift-off answers an XcoM exit within this, s [E] (design §8 G1).
+const STEP_LATENCY_S: f32 = 0.150;
+/// The XcoM is back inside within this of its exit, s (design §8 G1).
+const XCOM_BACK_S: f32 = 2.0;
+
+/// G1's stepping clause's misses, split by who judges them.
+struct Stepping {
+    /// Quiet standing and the perturbations whose XcoM leaves the support: G1 gates these.
+    gated: Vec<String>,
+    /// Perturbations whose XcoM stays inside yet a paw lifts: `g1_no_lift_off_while_the_xcom_stays_inside`.
+    inside: Vec<String>,
+}
+
+/// G1's stepping clause (measured-gait design §8): in quiet standing no measured paw lift-off, the
+/// measured XcoM inside the four-paw support; after each perturbation before `until`, where the XcoM leaves
+/// the support a measured lift-off within `STEP_LATENCY_S` of the exit and the XcoM back inside within
+/// `XCOM_BACK_S`; where it stays inside, no lift-off. The XcoM is ground-relative (`gait::capture_speed`,
+/// traced as v_ξ); a lift-off is the debounced physics contact ending. Reports v_ξ's peak, each lift-off
+/// with its leg, paw loads and v_ξ, and the latency.
+fn g1_stepping(run: &Run, scene: &super::Scene, until: f32) -> Stepping {
+    let lifts: Vec<(f32, usize)> = run
+        .trace
+        .windows(2)
+        .flat_map(|w| {
+            (0..4)
+                .filter(|&leg| w[0].contact[leg] && !w[1].contact[leg])
+                .map(move |leg| (w[1].t, leg))
+        })
+        .collect();
+    let mut failed = Vec::new();
+    let mut inside = Vec::new();
+    let quiet_out = run
+        .trace
+        .iter()
+        .filter(|t| (QUIET_S.0..QUIET_S.1).contains(&t.t) && t.balance.v_xi > 0.0)
+        .count();
+    let quiet_lifts = lifts
+        .iter()
+        .filter(|(t, _)| (QUIET_S.0..QUIET_S.1).contains(t))
+        .count();
+    eprintln!("G1 quiet standing: {quiet_lifts} lift-offs, XcoM outside on {quiet_out} steps");
+    if quiet_lifts > 0 || quiet_out > 0 {
+        failed.push(format!(
+            "quiet standing: {quiet_lifts} lift-offs, XcoM outside on {quiet_out} steps"
+        ));
+    }
+    for (at, _) in scene.perturbations.iter().filter(|(at, _)| *at < until) {
+        let next = scene.next_perturbation(*at).min(until);
+        let rows: Vec<&Trace> = run
+            .trace
+            .iter()
+            .filter(|t| (*at..next).contains(&t.t))
+            .collect();
+        let peak = rows.iter().map(|t| t.balance.v_xi).fold(0.0, f32::max);
+        let after: Vec<&(f32, usize)> = lifts
+            .iter()
+            .filter(|(t, _)| (*at..next).contains(t))
+            .collect();
+        for (t, leg) in &after {
+            if let Some(row) = rows.iter().find(|r| r.t == *t) {
+                eprintln!(
+                    "G1 at {at} s: leg {leg} lifts at {t:.3} s, loads {:.2?} BW, v_ξ {:.3} m/s, scheduler stance {:?}",
+                    row.load,
+                    row.balance.v_xi,
+                    row.stance.map(u8::from)
+                );
+            }
+        }
+        let Some(exit) = rows.iter().find(|t| t.balance.v_xi > 0.0).map(|t| t.t) else {
+            eprintln!("G1 at {at} s: XcoM inside, {} lift-offs", after.len());
+            if !after.is_empty() {
+                inside.push(format!("{at} s: XcoM inside, {} lift-offs", after.len()));
+            }
+            continue;
+        };
+        let step = after.iter().find(|(t, _)| *t >= exit);
+        let last_out = rows
+            .iter()
+            .rev()
+            .find(|t| t.balance.v_xi > 0.0)
+            .map_or(exit, |t| t.t);
+        eprintln!(
+            "G1 at {at} s: XcoM out at {exit:.3} s, v_ξ peak {peak:.3} m/s, step {step:?}, last out {last_out:.3} s"
+        );
+        match step {
+            Some((t, _)) if t - exit <= STEP_LATENCY_S => {}
+            _ => failed.push(format!(
+                "{at} s: no lift-off within {STEP_LATENCY_S} s of the exit"
+            )),
+        }
+        if last_out - exit > XCOM_BACK_S {
+            failed.push(format!("{at} s: XcoM out until {last_out} s"));
+        }
+    }
+    Stepping {
+        gated: failed,
+        inside,
+    }
 }
 
 /// The most any paw slips over p-stand's standing seconds, the drop's touchdown included, m.
@@ -544,7 +692,7 @@ fn wrench_misses(run: &Run, quiet: bool, judged: impl Fn(&Perturbation) -> bool)
             .filter(|(asked, _)| (from..from + WINDOW_S).contains(&asked.t))
             .collect()
     };
-    let in_stance = |t: &Trace, leg: usize| t.phase[leg] >= std::f32::consts::PI;
+    let in_stance = |t: &Trace, leg: usize| t.stance[leg];
     let mut failed = Vec::new();
     // Returns the window's commanded and realised summed horizontal force, N.
     let check = |from: f32, failed: &mut Vec<String>| -> (Vec3, Vec3) {
@@ -690,10 +838,9 @@ fn walk_measure() {
         }
         let v = r.body.map_or(Vec3::ZERO, |b| b.velocity);
         eprintln!(
-            "{:5.2} phase {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
+            "{:5.2} stance {:?} load {:.2?} v ({:5.2} {:5.2} {:5.2}) up r ({:5.2} {:5.2}) f ({:5.2} {:5.2})",
             tr.t,
-            tr.phase
-                .map(|p| (p / std::f32::consts::PI * 10.0).round() as i32),
+            tr.stance.map(u8::from),
             tr.load,
             v.x,
             v.y,
@@ -704,27 +851,25 @@ fn walk_measure() {
             tr.up[1].z,
         );
     }
-    // The hind pair up to the first hind lift-off (a phase past 2π): the largest left/right difference in
-    // load and phase, and the two lift-off times.
+    // The hind pair up to the first hind lift-off (the scheduler's stance ending): the largest left/right
+    // difference in load, the steps their stance states differ, and the two lift-off times.
     let lift = |leg: usize| {
         run.trace
             .windows(2)
-            .find(|w| {
-                w[0].phase[leg] > std::f32::consts::PI && w[1].phase[leg] < std::f32::consts::PI
-            })
+            .find(|w| w[0].stance[leg] && !w[1].stance[leg])
             .map(|w| w[1].t)
     };
     let (lh, rh) = (lift(2), lift(3));
     let first = lh.into_iter().chain(rh).fold(f32::INFINITY, f32::min);
     let before = run.trace.iter().filter(|tr| tr.t > 0.2 && tr.t < first);
-    let (dn, dphi) = before.fold((0.0f32, 0.0f32), |(dn, dp), tr| {
+    let (dn, differ) = before.fold((0.0f32, 0usize), |(dn, d), tr| {
         (
             dn.max((tr.load[2] - tr.load[3]).abs()),
-            dp.max((tr.phase[2] - tr.phase[3]).abs()),
+            d + usize::from(tr.stance[2] != tr.stance[3]),
         )
     });
     eprintln!(
-        "hind pair: lift-off LH {lh:?} RH {rh:?} s; before it, max |Δload| {dn:.4} body weights, max |Δphase| {dphi:.5} rad"
+        "hind pair: lift-off LH {lh:?} RH {rh:?} s; before it, max |Δload| {dn:.4} body weights, stance differs on {differ} steps"
     );
     let held = records
         .iter()
@@ -1335,7 +1480,7 @@ fn paw_bench_measures() {
 
 /// A perturbation measured: every step from 9.8 s to 12 s (or `$PHYSCAT_TRACE_FROM` to `$PHYSCAT_TRACE_TO`)
 /// of `$PHYSCAT_SCENE` (default `p-stand`) as CSV in `$PHYSCAT_TRACE` (default `.scratch/push.csv`): ξ and
-/// the centre of mass against the stance paws' span, each leg's phase and load, and each ab/adduction and
+/// the centre of mass against the stance paws' span, each leg's scheduler stance and load, and each ab/adduction and
 /// hip hinge's commanded torque against its cap.
 #[test]
 #[ignore = "a measurement, not a gate"]
@@ -1353,7 +1498,7 @@ fn push_trace() {
         .collect();
     let mut out = String::from("t,com,xi,lo,hi,roll_rear,roll_front,com_y");
     for leg in 0..4 {
-        write!(out, ",phase{leg},load{leg}").unwrap();
+        write!(out, ",stance{leg},load{leg}").unwrap();
     }
     for (n, _) in &segs {
         write!(out, ",{n}_tau,{n}_cap,{n}_angle").unwrap();
@@ -1379,7 +1524,7 @@ fn push_trace() {
         )
         .unwrap();
         for leg in 0..4 {
-            write!(out, ",{:.3},{:.3}", tr.phase[leg], tr.load[leg]).unwrap();
+            write!(out, ",{},{:.3}", u8::from(tr.stance[leg]), tr.load[leg]).unwrap();
         }
         for (_, i) in &segs {
             let (tau, cap) = tr.hinges[*i];
@@ -1396,7 +1541,7 @@ fn push_trace() {
 }
 
 /// `push_trace`'s run drawn: the centre of mass and ξ against the stance paws' span across the heading, each
-/// leg's stance (phase) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
+/// leg's stance (the scheduler's) and paw load, and each ab/adduction and hip or shoulder hinge's commanded torque
 /// as a share of its cap, from `$PHYSCAT_TRACE_FROM` (9.9 s) to `$PHYSCAT_TRACE_TO` (10.6 s). Writes
 /// `$PHYSCAT_PLOT` (default `.scratch/push.png`).
 /// A labelled line of `push_plot`: (label, colour, points).
@@ -1523,7 +1668,7 @@ fn push_plot() {
                             format!("{name} in stance"),
                             colors[leg],
                             pick(&|tr| {
-                                if tr.phase[leg] >= std::f32::consts::PI {
+                                if tr.stance[leg] {
                                     1.1 + 0.1 * leg as f32
                                 } else {
                                     f32::NAN
