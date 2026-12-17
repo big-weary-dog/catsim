@@ -614,7 +614,7 @@ pub fn failures(r: &RunResult) -> Vec<String> {
     failures_within(r, MAX_GETUP_S)
 }
 
-/// Single-tier gated poses: all 9 pass the unified `MAX_GETUP_S` (3.0 s [E]) get-up gate
+/// Single-tier gated poses: all 11 pass the unified `MAX_GETUP_S` (3.0 s [E]) get-up gate
 /// (Hill caps, joint limits, head safety, and stance hand-off).
 ///
 /// Timing justification: aerial righting takes 0.25–0.30 s with a 72–94 ms cranial-to-caudal lead
@@ -623,33 +623,43 @@ pub fn failures(r: &RunResult) -> Vec<String> {
 /// No direct ground-recumbency-to-stand timing paper exists for cats, so 3.0 s [E] budgets ~1.5 s for
 /// ground roll against friction from lateral/supine + ~0.4 s leg gather + ~0.7 s fore-then-hind rise
 /// + ~0.4 s settle margin.
-const GATED_POSES: [PoseKind; 9] = [
+const GATED_POSES: [PoseKind; 11] = [
     PoseKind::LeftSideRest,
     PoseKind::RightSideRest,
     PoseKind::LeftSideTucked,
+    PoseKind::RightSideSprawled,
     PoseKind::BackSupineLeft,
     PoseKind::BackSupineRight,
     PoseKind::BackSupineCenter,
     PoseKind::BellySprawledWide,
     PoseKind::BellySprawledFlat,
     PoseKind::TumblingRoll,
+    PoseKind::LedgeEdgeSide,
 ];
 
-/// Remaining 5 poses not yet passing the single 3.0 s stand gate; tracked as named measurements in
+/// Remaining 3 poses not yet passing the single 3.0 s stand gate; tracked as named measurements in
 /// `getup_remaining_measurements` and rendered in `getup_report` clips.
-const MEASUREMENT_POSES: [PoseKind; 5] = [
-    PoseKind::RightSideSprawled,
+const MEASUREMENT_POSES: [PoseKind; 3] = [
     PoseKind::PitchedHeadDown,
     PoseKind::ShoveSideways,
     PoseKind::ShoveForward,
-    PoseKind::LedgeEdgeSide,
 ];
 
 fn run_gate_group(poses: &[PoseKind], max_s: f64) {
     let tuning = Tuning::default();
+    let results: Vec<(PoseKind, RunResult)> = std::thread::scope(|s| {
+        let handles: Vec<_> = poses
+            .iter()
+            .copied()
+            .map(|kind| s.spawn(move || (kind, run_pose(kind, tuning, false))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("gate worker panicked"))
+            .collect()
+    });
     let mut failed = Vec::new();
-    for &kind in poses {
-        let r = run_pose(kind, tuning, false);
+    for (kind, r) in results {
         let f = failures_within(&r, max_s);
         eprintln!(
             "{:<20} handoff={:?} stood={:?} tau/cap={:.3}({}) over={:.4}({}) head_v={:.2} h={:.2} v={:.3} -> {}",
@@ -728,7 +738,7 @@ fn getup_handoff_api() {
 /// Mirrors an `Aba` state and its obstacles across the sagittal plane (`X = 0`),
 /// starting from a clean solver cache so warm-start impulses from the unmirrored side don't bias step 0.
 fn mirror_aba(src: &Aba) -> Aba {
-    let mut dst = standing_cat(src.settings.clone());
+    let mut dst = standing_cat(src.settings);
     dst.obstacles = src.obstacles.clone();
     dst.root_at = DVec3::new(-src.root_at.x, src.root_at.y, src.root_at.z);
     dst.root_rot = DQuat::from_xyzw(
@@ -807,6 +817,20 @@ fn getup_mirror_symmetry() {
                     let mut errs = Vec::new();
                     let pass_a = failures(&a).is_empty();
                     let pass_b = failures(&b).is_empty();
+                    eprintln!(
+                        "mirror {:<20} orig=(pass={:<5} t={:<6} h={:.2}) mirr=(pass={:<5} t={:<6} h={:.2})",
+                        kind.name(),
+                        pass_a,
+                        a.handoff_s
+                            .map(|t| format!("{t:.2}s"))
+                            .unwrap_or_else(|| "-".into()),
+                        a.final_com_height_share,
+                        pass_b,
+                        b.handoff_s
+                            .map(|t| format!("{t:.2}s"))
+                            .unwrap_or_else(|| "-".into()),
+                        b.final_com_height_share,
+                    );
                     if pass_a != pass_b {
                         errs.push(format!(
                             "{}: pass/fail mismatch (orig={pass_a} handoff={:?}, mirrored={pass_b} handoff={:?})",
@@ -864,8 +888,8 @@ fn getup_deterministic() {
     }
 }
 
-/// CMA-ES search for a 2-keyframe `RollPlan` that rolls lateral, supine, and shoved poses cleanly
-/// to a full stable stand (`HandOffToStance`) under Hill caps, with zero joint overrun and low head impact.
+/// CMA-ES search for Gather + Stand parameters on the current `RollPlan` so lateral, supine,
+/// and tumbling poses all stand stably (< 2.5 s) with all 4 paws planted and zero mirror sensitivity.
 #[test]
 #[ignore = "offline CMA-ES roll tuner"]
 fn tune_roll() {
@@ -873,8 +897,6 @@ fn tune_roll() {
     use crate::physcat::cma::{Cma, Score};
 
     let def = Tuning::default();
-    // Optimize 12D Gather + Stand parameters with exact `substeps` matching `run_pose`, so
-    // LeftSideRest, LeftSideTucked, BackSupineLeft, and PitchedHeadDown all hand off < 3.0 s.
     let x0 = vec![
         def.gather.scapula,
         def.gather.shoulder,
@@ -889,13 +911,13 @@ fn tune_roll() {
         def.horiz_center,
         def.horiz_damp,
     ];
-    let mut cma = Cma::new(x0, 0.18, 14, 808);
+    let mut cma = Cma::new(x0, 0.20, 14, 911);
     let _ = standing_cat(settings());
     let poses = [
         PoseKind::LeftSideRest,
         PoseKind::LeftSideTucked,
         PoseKind::BackSupineLeft,
-        PoseKind::PitchedHeadDown,
+        PoseKind::TumblingRoll,
     ];
     let substeps = settings().substeps;
 
@@ -909,10 +931,10 @@ fn tune_roll() {
                 knee: cand[4].clamp(-1.4, 0.6),
                 ankle: cand[5].clamp(0.1, 1.8),
             },
-            gather_min_s: cand[6].clamp(0.15, 0.42),
+            gather_min_s: cand[6].clamp(0.20, 0.48),
             fore_lead_s: cand[7].clamp(0.03, 0.16),
-            rise_s: cand[8].clamp(0.16, 0.42),
-            rise_hz: cand[9].clamp(2.2, 4.8),
+            rise_s: cand[8].clamp(0.18, 0.42),
+            rise_hz: cand[9].clamp(2.2, 4.2),
             horiz_center: cand[10].clamp(4.0, 35.0),
             horiz_damp: cand[11].clamp(2.0, 14.0),
             ..def
@@ -1006,7 +1028,7 @@ fn tune_roll() {
             "gen {:02}: viol={:.4} eff={:.4} sigma={:.3}",
             g, best_s.violation, best_s.effort, cma.sigma
         );
-        if best_s.violation == 0.0 && best_s.effort < 10.8 {
+        if best_s.violation == 0.0 && best_s.effort < 9.6 {
             eprintln!("CONVERGED at gen {g}!");
             break;
         }
@@ -1024,10 +1046,10 @@ fn tune_roll() {
         );
         eprintln!(
             "gather_min_s={:.3} fore_lead_s={:.3} rise_s={:.3} rise_hz={:.3} horiz_center={:.2} horiz_damp={:.2}",
-            best_x[6].clamp(0.15, 0.42),
+            best_x[6].clamp(0.20, 0.48),
             best_x[7].clamp(0.03, 0.16),
-            best_x[8].clamp(0.16, 0.42),
-            best_x[9].clamp(2.2, 4.8),
+            best_x[8].clamp(0.18, 0.42),
+            best_x[9].clamp(2.2, 4.2),
             best_x[10].clamp(4.0, 35.0),
             best_x[11].clamp(2.0, 14.0),
         );

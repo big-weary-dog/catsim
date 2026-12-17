@@ -186,8 +186,8 @@ impl Default for RollPlan {
     fn default() -> Self {
         Self {
             t1: 0.250,
-            t2: 0.950,
-            t3: 1.700,
+            t2: 0.550,
+            t3: 1.125,
             k1: RollKey {
                 spine_roll: -1.0,
                 spine_pitch: 1.0,
@@ -206,38 +206,38 @@ impl Default for RollPlan {
                 opp_hind_kn: 1.0,
             },
             k2: RollKey {
-                spine_roll: 1.0,
-                spine_pitch: 1.0,
-                spine_yaw: -0.312,
-                tgt_fore_abd: -1.0,
+                spine_roll: -1.0,
+                spine_pitch: 0.713,
+                spine_yaw: -1.0,
+                tgt_fore_abd: 0.054,
                 tgt_fore_sh: 1.0,
-                tgt_fore_el: 0.001,
-                tgt_hind_abd: -0.635,
+                tgt_fore_el: 1.0,
+                tgt_hind_abd: 0.052,
                 tgt_hind_hip: -1.0,
-                tgt_hind_kn: 1.0,
-                opp_fore_abd: 1.0,
-                opp_fore_sh: 0.806,
-                opp_fore_el: -1.0,
-                opp_hind_abd: 0.443,
-                opp_hind_hip: 0.103,
-                opp_hind_kn: 1.0,
+                tgt_hind_kn: 0.783,
+                opp_fore_abd: -0.354,
+                opp_fore_sh: 1.0,
+                opp_fore_el: -0.667,
+                opp_hind_abd: 0.789,
+                opp_hind_hip: 0.290,
+                opp_hind_kn: 0.993,
             },
             k3: RollKey {
-                spine_roll: 0.292,
-                spine_pitch: -0.022,
+                spine_roll: 0.269,
+                spine_pitch: -0.535,
                 spine_yaw: -1.0,
-                tgt_fore_abd: 0.790,
-                tgt_fore_sh: -1.0,
-                tgt_fore_el: 0.867,
+                tgt_fore_abd: 0.148,
+                tgt_fore_sh: 0.062,
+                tgt_fore_el: 0.220,
                 tgt_hind_abd: 1.0,
-                tgt_hind_hip: -1.0,
-                tgt_hind_kn: -0.705,
-                opp_fore_abd: -0.191,
-                opp_fore_sh: 0.777,
-                opp_fore_el: 1.0,
-                opp_hind_abd: 0.944,
-                opp_hind_hip: -0.243,
-                opp_hind_kn: -0.800,
+                tgt_hind_hip: -0.856,
+                tgt_hind_kn: 0.637,
+                opp_fore_abd: 0.276,
+                opp_fore_sh: -0.358,
+                opp_fore_el: 0.326,
+                opp_hind_abd: -0.116,
+                opp_hind_hip: 1.0,
+                opp_hind_kn: -0.963,
             },
         }
     }
@@ -285,12 +285,12 @@ impl Default for Tuning {
         Self {
             roll: RollPlan::default(),
             gather: Pose {
-                scapula: 1.500,
-                shoulder: 1.395,
-                elbow: 1.474,
-                hip: 0.868,
-                knee: -0.153,
-                ankle: 0.342,
+                scapula: 1.442,
+                shoulder: 1.067,
+                elbow: 0.854,
+                hip: 0.303,
+                knee: 0.509,
+                ankle: 0.719,
             },
             roll_tuck: Pose {
                 scapula: -0.20,
@@ -313,13 +313,13 @@ impl Default for Tuning {
             roll_share: 1.0,
             gather_share: 1.0,
             spine_share: 0.95,
-            gather_min_s: 0.420,
+            gather_min_s: 0.386,
             gather_max_s: 0.55,
             fore_lead_s: 0.030,
-            rise_s: 0.160,
-            rise_hz: 3.821,
-            horiz_damp: 4.77,
-            horiz_center: 13.23,
+            rise_s: 0.420,
+            rise_hz: 3.742,
+            horiz_damp: 4.47,
+            horiz_center: 12.82,
             settle_s: 0.08,
         }
     }
@@ -735,10 +735,10 @@ impl Getup {
         let thorax_roll = body_roll(states[self.thorax].1);
         let pelvis_up = (states[self.pelvis].1 * DVec3::Y).y;
         let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
-        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 20°)
+        // Sternal detection: wait until k3 finishes bringing BOTH thorax and pelvis cleanly flat (< 22°)
         // so Gather never interrupts the roll mid-way while the pelvis is still at 35°.
-        let sternal = thorax_roll.abs() < 20.0_f64.to_radians()
-            && pelvis_roll.abs() < 20.0_f64.to_radians()
+        let sternal = thorax_roll.abs() < 22.0_f64.to_radians()
+            && pelvis_roll.abs() < 22.0_f64.to_radians()
             && thorax_up > 0.50
             && pelvis_up > 0.50;
 
@@ -759,7 +759,9 @@ impl Getup {
                         dir: choose_roll_dir(pelvis_roll),
                         untwist: false,
                     });
-                } else if self.phase_t > 1.25 && pelvis_roll.abs() > 135.0_f64.to_radians() {
+                } else if self.phase_t > self.tuning.roll.t3 + 0.15
+                    && pelvis_roll.abs() > 135.0_f64.to_radians()
+                {
                     // Break supine deadlock if still upside-down after a full roll cycle [E].
                     self.set_phase(Phase::RollToSternal {
                         dir: -dir,
