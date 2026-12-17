@@ -4,6 +4,11 @@
 target-dir = "/var/tmp/dog/catsim-target"
 # A cold Bevy build at full width filled emperor's memory (owner got alerts, 15 Dec): 4 jobs and light debug info.
 jobs = 4
+# Cargo names catsim's artifacts by its path inside the checkout, the same in every checkout, so they would
+# collide in the shared target dir (one checkout building or testing another's code). This pass-through
+# wrapper's path differs per checkout and is hashed in, which separates catsim; Bevy and the rest stay shared.
+# Clippy replaces the wrapper, so build.rs covers it. See AGENTS.md.
+rustc-workspace-wrapper = "./scripts/rustc-ws.sh"
 
 # Bevy's recommended dev profile: our code unoptimised for fast rebuilds, dependencies optimised so the game runs.
 [profile.dev]
