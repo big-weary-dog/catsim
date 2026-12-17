@@ -286,6 +286,14 @@ Tail:
 | **Tail** | Six paired sacrocaudal and coccygeal muscles | – | Counter-swing against trunk roll and yaw, lagging slightly; see § 6–7. |
 | **Righting** | Neck rotators, then thoracic rotators, then lumbar and pelvic | Head first; thorax twists, then pelvis ~80 ms later [M, Higurashi2026] | Drive the twist from T4–T11. |
 
+**Muscle-tendon model (`cat-reference.json` → `hill`, used by `src/physcat/hill`).** Hill-type units for one side: hip, knee and ankle muscles (iliopsoas, rectus femoris, vasti, biceps femoris anterior, hamstrings, medial gastrocnemius, plantaris, soleus, tibialis anterior) and Rahmati's six fore limb equivalent units (shoulder protractors and retractors, biceps, triceps long head, elbow extensors and flexors).
+- Curves are the Brown-Cheng-Loeb set, read in full from Cheng 2000 Table 1. Those columns are extrapolated to human fibres. Each muscle's force-velocity curve is rescaled to its own Vmax: soleus 4.8 and medial gastrocnemius 12.8 L0/s, Spector 1980 as quoted by Cheng [M]. The tendon strains 3.7% at F0 [D].
+- The shank muscles' architecture and Po come from Cui 2008's measured specimens [M]. Pennation is from Sacks & Roy via Cui. Their stance moment arms are from Burkholder & Nichols 2004 Table 6 [M]. Both papers were read through a summarising fetch.
+- The thigh muscles are [E]. Their architecture is Prilutsky 2022's hand-tuned model. Their F0 is fitted so that each joint group's stance torque equals physcat's `STRENGTH`, which is one estimate matched to another. Their hip moment arms reuse physcat's own.
+- Fore limb architecture, PCSA × 22.5 N/cm² and path geometry come from Rahmati 2025 Tables 5 and 7 [M/D]. The biarticular moment arms are read from their Fig. 5C [D].
+- Not read: Sacks & Roy 1982, Spector 1980, Brown, Scott & Loeb 1996, Zajac 1989, Rack & Westbury 1969 (abstract only). Lateral gastrocnemius is not modelled.
+- The model gives a peak ankle extension torque (soleus + gastrocnemius + plantaris) of about 2.6 N·m near 90° ankle.
+
 **Rules a procedural animator can implement directly:**
 
 1. **Scapula.** The angle follows the paw's fore–aft position, with about 30° of total sweep. Then add a vertical offset of the blade relative to the spine, `+0.5…1 cm × sin(π·stance_progress)` during stance (blade high at mid-stance) and −0.5 cm at mid-swing. Add a small 1–2 cm forward translation of the blade in swing.
@@ -640,6 +648,7 @@ Each check gives a metric, a target range and a source. "Measure" means sampling
 | Landing | fore before hind; fore cushioning time | 15–80 ms; 35–60 ms |
 | Righting | front before rear; total | 60–100 ms; 0.20–0.33 s |
 | Turning | lean error against atan(vω/g); lateral bend per spine joint | ≤ 5°; ≤ 5° |
+| Muscle model (NOT_SCORED) | soleus Vmax; MG Vmax; tendon strain at F0; ankle extensor peak torque; soleus best ankle angle [E]; stretch-shorten tendon return [E] | 4.3–5.3 L0/s; 11.5–14.1 L0/s; 3–4.5%; 2.07–3.10 N·m; 60–105°; 0.9–1.01 |
 
 ---
 
@@ -827,6 +836,11 @@ Short keys match `cat-reference.json` → `sources`, which holds the full citati
 - Corbee RJ et al. 2014, *Vet J* 202:116.
 - Zomlefer MR et al. 1984, *Brain Res* 290:249. Back muscles.
 - Prilutsky BI et al. 1996, *J Exp Biol* 199:801 and *J Biomech* 29:391.
+- Cheng EJ, Brown IE, Loeb GE 2000, *J Neurosci Methods* 101:117. Virtual Muscle's curves (Table 1).
+- Cui L et al. 2008, *J Biomech* 41:1945. Measured architecture and Po of soleus, MG, plantaris and TA.
+- Burkholder TJ, Nichols TR 2004, *J Morphol* 261:118. Hindlimb moment arms at stance.
+- Millard M et al. 2013, *J Biomech Eng* 135:021005. Activation time constants (human defaults).
+- Not read (paywalled or captcha-blocked): Sacks & Roy 1982; Spector et al. 1980; Brown, Scott & Loeb 1996; Zajac 1989; Rack & Westbury 1969 (abstract only).
 - Kaya M et al. 2003, *J Exp Biol* 206:3645.
 
 **Jump, landing, righting, tail**

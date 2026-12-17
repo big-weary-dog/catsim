@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn checks_are_unique_and_ordered() {
         let r = CatReference::get();
-        assert_eq!(r.checks.len(), 72);
+        assert_eq!(r.checks.len(), 78);
         let ids: HashSet<_> = r.checks.iter().map(|c| &c.id).collect();
         assert_eq!(ids.len(), r.checks.len());
         for c in &r.checks {
