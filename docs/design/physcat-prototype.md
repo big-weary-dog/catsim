@@ -24,7 +24,7 @@ moves once, in `mass-table`.
 | Question | Its one owner |
 |---|---|
 | Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, perturbations. Stick → speed stays `RunTuning::target_speed`'s until in-game |
-| Where the body goes | **The plant** (`physcat::plant::Plant`): avian in the harness app (`AvianCat`, the default), or the reduced-coordinate solver (`AbaCat`, `--physcat-engine aba`). No velocity writes |
+| Where the body goes | **The plant** (`physcat::plant::Plant`): the reduced-coordinate solver (`AbaCat`, the default and the engine of record), or avian in the harness app (`AvianCat`, `--physcat-engine avian`). No velocity writes |
 | Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
 | Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
 | Gait | **The gait scheduler** (`physcat::gait`): measured cat timing per graph and speed, chosen from v* with hysteresis (superseded the drive D; see the measured-gait design) |
@@ -148,7 +148,8 @@ w_sum = n·(I_a⁻¹ + I_b⁻¹)·n;   h = substep dt (1/7680 s)
 avian 0.8's spring-damper holds a static load at exactly ω²/w_sum and its solver adds damping of exactly k·h, so:
 ω_set = √(k·w_sum),  ζ_set from c − k·h,  f = ω_set/2π     (assert c ≥ k·h)
 τ_cmd = k·(θ_eq − θ) − c·θ̇              (its sign picks the muscle group)
-max_torque = τmax_ext or τmax_flex · f_L(θ) · f_V(θ̇)   (avian clamps symmetrically, so this is set each step)
+max_torque = muscle::cap: the Hill units' (physcat::hill) for shoulder, elbow, hip, knee and ankle; τmax · f_V(θ̇) elsewhere
+             (avian clamps symmetrically, so this is set each step)
 τmax = Σ σ·PCSA·r per group (Sacks & Roy PCSA; Burkholder & Nichols moment arms; Rahmati 2025 fore; σ 22.5 N/cm² [E])
 f_V = Hill 1938 (G ≈ 4) when shortening, a 1.5× plateau when lengthening (Katz 1939)
 ROM = angle_limit from joint_rom, with limit_compliance
@@ -205,7 +206,7 @@ is no other fallback.
 
 `physcat::run(scene, gains, record: bool) -> Run` steps a `Plant` (`physcat::plant`) through the scene: each
 step applies the scene's perturbations, runs the controller on the plant's states, drives the hinges and steps
-the plant once, then measures. The engine is `--physcat-engine avian|aba` (or `PHYSCAT_ENGINE`), avian by
+the plant once, then measures. The engine is `--physcat-engine avian|aba` (or `PHYSCAT_ENGINE`), the ABA by
 default; `run_on` names it. The avian plant (`AvianCat`) builds its own app:
 - plugins: `MinimalPlugins`, `TransformPlugin`, `AssetPlugin`, `bevy::mesh::MeshPlugin` and avian `PhysicsPlugins`;
 - `TimeUpdateStrategy::ManualDuration(1/PHYSICS_HZ)`, with plugin readiness driven by hand as `analysis/run.rs` does;
@@ -327,17 +328,13 @@ or about 25 s, so a P2 run is about 8 h on 4 slots, roughly 3–4× the first bu
   `hind_contact` bones), so a paw that rotates while it bears load scores as slip. At the p-stand landing, the
   paw sphere's true contact point slides about 1 mm, while the scored point moves 3.6 mm: most of that is the
   segment rotating. The metric is unchanged.
-- **Measured on avian, gated again after `physcat-aba-retune`:** two parts of `p-stand` are ignored tests, so their numbers
-  are recorded but they don't block a merge.
-  - **The forward tow's window (G1's no-fall, the caps and the wrench, from 18 s):** at every drive integral gain and
-    stance stiffness probed, the cat holds the tow at most until it ends, then falls (18.69 s at the shipped gains). The
-    speed integral, wound up against the tow, throws it on release. G1, the caps and the wrench gates judge everything
-    before the tow.
-  - **G1's fore paw track and `foot_slip_stance`:** the fore track is 0.0715 m against 0.08 m. The stance QP asks the
-    paws for force while they're still in the air in the 2 cm drop, which turns the fore ab/ad hinges 0.020 rad inward
-    before touchdown. Stance damping of 0.007 s or more holds the track, but every such change raises the settling slip
-    from 2.97 mm, at the edge of its 3 mm band, to 9–24 mm. The fix is structural: no support force on a paw before it
-    touches down, without that slip.
+- **Gated again on ABA after `physcat-aba-retune`:** the forward tow's window (G1's no-fall, the caps and the
+  wrench, from 18 s), G1's no lift-off, G1's fore paw track and `foot_slip_stance`, which avian had left as
+  measurements: the tow's speed integral wound up and threw the cat on release (now back-calculation
+  anti-windup), and the fore ab/ad turned inward under support asked of airborne paws (avian only; on ABA the
+  track is 0.0800 m). Its numbers on both engines are in `src/physcat/aba/REPORT.md`, stage 3.
+- **Measured, not gated, on ABA:** `stance_wrench_is_realised`, whose quiet stance passes but whose first
+  100 ms of each platform translation misses; handed to physcat-gait-start (REPORT.md, stage 3).
 - **Reported, not gated:** `p-push-strong` (fall time); `p-stand-tow-lateral` (fall time, peak drift); hysteresis (there is no cat data); cost per 60 Hz frame against 2 ms (a wall-clock assert
   would be flaky); heading error; walking `foot_slip_stance`.
 - A task merges only when its gates pass. A failing run is reported from its branch, and the coordinator then decides

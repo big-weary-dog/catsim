@@ -15,11 +15,12 @@ Agents never run this: they stay headless (`--scene`, see AGENTS.md).
 ## The physics cat
 
 `scripts/play.sh --physcat`, or P in game, swaps the animated cat for the physics cat (`src/physcat/`,
-`docs/design/physcat-prototype.md`): its body stands where the animated cat stood, on its own flat ground, and
-the cat mesh follows its segments. P again brings the animated cat back. O shoves it from the camera's right
+`docs/design/physcat-prototype.md`): its body stands where the animated cat stood, and the cat mesh follows its
+segments. It steps on the reduced-coordinate solver (`src/physcat/aba/`) against the level's real colliders, so
+it stands on ledges, steps and slopes. P again brings the animated cat back. O shoves it from the camera's right
 (0.5 m/s, `p-push-strong`'s push). Move input becomes its commanded speed and heading, which it ignores until
-it can walk. The log reports its physics time per frame every 5 s. Add `--physcat-engine aba` to step it on the
-reduced-coordinate solver (`src/physcat/aba/`) in place of avian.
+it can walk. The log reports its physics time per frame every 5 s. Add `--physcat-engine avian` to bring back
+the avian cat, which stands on its own flat ground.
 
 ## Why it is fast
 
