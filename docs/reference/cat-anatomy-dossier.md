@@ -288,12 +288,14 @@ Tail:
 
 **Muscle-tendon model (`cat-reference.json` → `hill`, used by `src/physcat/hill`).** Hill-type units for one side: hip, knee and ankle muscles (iliopsoas, rectus femoris, vastus lateralis, medialis and intermedius, biceps femoris anterior, hamstrings (semitendinosus and biceps femoris posterior), adductor magnus, semimembranosus anterior and posterior, medial and lateral gastrocnemius, plantaris, soleus, flexor hallucis longus and flexor digitorum longus, tibialis anterior) and Rahmati's six fore limb equivalent units (shoulder protractors and retractors, biceps, triceps long head, elbow extensors and flexors).
 - Curves are the Brown-Cheng-Loeb set, read in full from Cheng 2000 Table 1. Those columns are extrapolated to human fibres. Each muscle's force-velocity curve is rescaled to its own Vmax: soleus 4.8 and medial gastrocnemius 12.8 L0/s, Spector 1980 as quoted by Cheng [M]. The tendon strains 3.7% at F0 [D].
-- The medial gastrocnemius, plantaris, soleus and tibialis anterior take architecture and Po from Cui 2008's measured specimens [M]. Pennation is from Sacks & Roy via Cui. Cui was read through a summarising fetch. Karabulut 2020 gives the soleus 21 N against Cui's 24.4.
+- The medial gastrocnemius, plantaris, soleus and tibialis anterior take architecture from Cui 2008's measured specimens [M], and the medial gastrocnemius and tibialis anterior their Po too. Pennation is from Sacks & Roy via Cui. Cui was read through a summarising fetch.
+- Soleus F0 25.8 ± 5.1 N and L0 3.8 ± 0.6 cm are Scott, Brown & Loeb 1996 Table 1, the mean of five cats [M] (Cui's one specimen: 24.4 N; MacFadden 2010: 20.93 N).
+- Plantaris F0 is MacFadden 2010 Table 4.2's 78.43 N [M]. Cui's 46.2 N Po is low against Cui's own plantaris mass, about 68 N at 22.5 N/cm², while the same estimate matches Cui's medial gastrocnemius.
 - The knee and ankle moment arms at stance are from Burkholder & Nichols 2004 Table 6 [M], read verbatim. That table has no hip moment arms.
-- The thigh muscles, the lateral gastrocnemius and the flexors hallucis and digitorum longus take F0, optimal fibre length and pennation from Karabulut 2020 Table 2, the OpenSim cat hindlimb [M]. That table takes rectus femoris and vastus lateralis from Sacks & Roy 1982 and the others from MacFadden & Brown 2010. The hamstrings unit sums the semitendinosus and biceps femoris posterior. Tendon slack is [E]. The hip moment arms reuse physcat's own [E]. The iliopsoas is still [E]: its F0 is fitted so that the hip flexors' stance torque equals physcat's `STRENGTH`.
+- The thigh muscles, the lateral gastrocnemius and the flexors hallucis and digitorum longus take F0, optimal fibre length and pennation from MacFadden 2010 (Utah dissertation) Table 4.2 [M], the model whose values Karabulut 2020 Table 2 tabulates, rounded. MacFadden builds that table from Sacks & Roy 1982, Roy et al., Chanaud et al. and Korkmaz. The hamstrings unit sums the semitendinosus and biceps femoris posterior. Tendon slack is [E]. The hip moment arms reuse physcat's own [E]. The iliopsoas is still [E]: its F0 is fitted so that the hip flexors' stance torque equals physcat's `STRENGTH`.
 - Fore limb architecture, PCSA × 22.5 N/cm² and path geometry come from Rahmati 2025 Tables 5 and 7 [M/D]. The biarticular moment arms are read from their Fig. 5C [D].
-- Not read: Sacks & Roy 1982, Spector 1980, Brown, Scott & Loeb 1996, Zajac 1989, Rack & Westbury 1969 (abstract only), MacFadden & Brown 2010 (used through Karabulut's table). Gluteus is not modelled.
-- The model gives a peak ankle extension torque (soleus + gastrocnemius + plantaris) of about 2.6 N·m near 90° ankle.
+- Not read: Sacks & Roy 1982, Spector 1980, Brown, Scott & Loeb 1996 (part II), Zajac 1989, Rack & Westbury 1969 (abstract only), MacFadden & Brown 2010 (the paper; its dissertation's table is used). Gluteus is not modelled.
+- The cited F0 × stance moment arm of soleus, medial gastrocnemius and plantaris sums to 3.1 N·m of ankle extension.
 
 **Rules a procedural animator can implement directly:**
 
@@ -841,7 +843,9 @@ Short keys match `cat-reference.json` → `sources`, which holds the full citati
 - Cui L et al. 2008, *J Biomech* 41:1945. Measured architecture and Po of soleus, MG, plantaris and TA.
 - Burkholder TJ, Nichols TR 2004, *J Morphol* 261:118. Hindlimb moment arms at stance.
 - Millard M et al. 2013, *J Biomech Eng* 135:021005. Activation time constants (human defaults).
-- Not read (paywalled or captcha-blocked): Sacks & Roy 1982; Spector et al. 1980; Brown, Scott & Loeb 1996; Zajac 1989; Rack & Westbury 1969 (abstract only).
+- Scott SH, Brown IE, Loeb GE 1996, *J Muscle Res Cell Motil* 17:207. Soleus F0 and L0 (Table 1).
+- MacFadden LN 2010, PhD dissertation, University of Utah. Hindlimb muscle architecture (Table 4.2).
+- Not read (paywalled or captcha-blocked): Sacks & Roy 1982; Spector et al. 1980; Brown, Scott & Loeb 1996 (part II); Zajac 1989; Rack & Westbury 1969 (abstract only).
 - Kaya M et al. 2003, *J Exp Biol* 206:3645.
 
 **Jump, landing, righting, tail**
