@@ -415,6 +415,10 @@ pub struct Trace {
     pub torque_over_cap: Vec<f64>,
     pub torque: Vec<f64>,
     pub rate: Vec<f64>,
+    /// The largest overrun of any hinge past its range over the drop, rad.
+    pub overrun: f64,
+    /// Mean joint angular speed |qd| across all hinges after the plan reaches its flight posture, rad/s.
+    pub settle_qd: f64,
     /// The first ground contact, s, if any, and whether a paw made it.
     pub touchdown: Option<f64>,
     pub paws_first: bool,
@@ -450,6 +454,8 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
         torque_over_cap: vec![0.0; n],
         torque: vec![0.0; n],
         rate: vec![0.0; n],
+        overrun: 0.0,
+        settle_qd: 0.0,
         touchdown: None,
         paws_first: false,
         names: names.clone(),
@@ -458,6 +464,9 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
     let mut rolls = [std::f64::consts::PI; 3];
     let steps = (seconds / step_s).round() as usize;
     let every = (SAMPLE_S / step_s).round().max(1.0) as usize;
+    let reached = plan.keys.last().map_or(0.0, |k| k.0) + plan.reach_s;
+    let mut settle_qd_sum = 0.0;
+    let mut settle_qd_n = 0usize;
     for s in 0..=steps {
         let t = s as f64 * step_s;
         // A paw on the pad may compress it before the pad pushes back.
@@ -529,7 +538,16 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
                 }
             }
             trace.rate[i] = trace.rate[i].max(aba.qd[i].abs());
+            let l = &aba.tree.links[i];
+            trace.overrun = trace.overrun.max((aba.q[i] - l.hi).max(l.lo - aba.q[i]));
         }
+        if t >= reached {
+            settle_qd_sum += aba.qd[1..].iter().map(|w| w.abs()).fold(0.0_f64, f64::max);
+            settle_qd_n += 1;
+        }
+    }
+    if settle_qd_n > 0 {
+        trace.settle_qd = settle_qd_sum / settle_qd_n as f64;
     }
     trace
 }
