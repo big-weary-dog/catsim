@@ -234,9 +234,9 @@ pub enum Ends {
         b: usize,
         at_b: DVec3,
     },
-    /// Over two joints, its length the sum of each joint's coordinate times its moment arm (m per rad):
-    /// a tendon on pulleys of constant radius.
-    Joints([(usize, f64); 2]),
+    /// Over joints, its length the sum of each joint's coordinate times its moment arm (m per rad, or 1
+    /// per m on a slide): a tendon on pulleys of constant radius.
+    Joints(Vec<(usize, f64)>),
 }
 
 /// One muscle–tendon unit's row over a substep, from `Actuators::rows`: the unit's force `force` ≥ 0, N, at
@@ -955,9 +955,15 @@ impl Aba {
                     ]);
                     (row, pa.distance(pb) - spring.rest)
                 }
-                Ends::Joints([(i, arm_i), (j, arm_j)]) => {
-                    let row = Row::Parts(vec![Part::Joint(i, -arm_i), Part::Joint(j, -arm_j)]);
-                    (row, arm_i * self.q[i] + arm_j * self.q[j] - spring.rest)
+                Ends::Joints(ref joints) => {
+                    let row = Row::Parts(
+                        joints
+                            .iter()
+                            .map(|&(joint, arm)| Part::Joint(joint, -arm))
+                            .collect(),
+                    );
+                    let length: f64 = joints.iter().map(|&(joint, arm)| arm * self.q[joint]).sum();
+                    (row, length - spring.rest)
                 }
             }
         }
@@ -2376,7 +2382,7 @@ mod tests {
                 rest: 0.1,
             },
             Spring {
-                ends: Ends::Joints([(2, arms[0]), (3, arms[1])]),
+                ends: Ends::Joints(vec![(2, arms[0]), (3, arms[1])]),
                 k: k_tendon,
                 c: 0.0,
                 rest: 0.0,
@@ -2508,7 +2514,7 @@ mod tests {
         };
         let mut spring = start();
         spring.springs = vec![Spring {
-            ends: Ends::Joints([(2, arms[0]), (3, arms[1])]),
+            ends: Ends::Joints(vec![(2, arms[0]), (3, arms[1])]),
             k,
             c: 0.0,
             rest: 0.0,
