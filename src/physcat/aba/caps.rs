@@ -551,8 +551,8 @@ mod tests {
 
     /// The gastrocnemius and plantaris cross the knee too, so with the knee extending as the ankle does
     /// (the jump's push) they shorten slower and the ankle's extension cap is higher: at the jump's ankle
-    /// take-off (105°, extending at 5.7 rad/s), the knee extending at 5.7 rad/s raises it from 0.70 to
-    /// 1.29 N·m. Units crossing the ankle alone (soleus) do not see the knee.
+    /// take-off (105°, extending at 5.7 rad/s), the knee extending at 5.7 rad/s raises it from 1.39 to
+    /// 2.41 N·m. Units crossing the ankle alone (soleus, the long digital flexors, tibialis anterior) do not see the knee.
     #[test]
     fn a_two_joint_unit_shortens_at_both_rates() {
         let tree = Tree::cat();
@@ -584,7 +584,7 @@ mod tests {
         plant[knee] = 5.7 / slope("tibia_l");
         let moving = at(&plant);
         assert!(
-            (still - 0.70).abs() < 0.02 && (moving - 1.29).abs() < 0.02,
+            (still - 1.39).abs() < 0.02 && (moving - 2.41).abs() < 0.02,
             "{still} -> {moving} N·m"
         );
         let names = |parts: &[Vec<usize>]| -> Vec<Vec<String>> {
@@ -601,7 +601,12 @@ mod tests {
         let hinge = &GROUPS[*k].1;
         assert_eq!(
             names(&hinge.parts),
-            [vec!["SOL", "TA"], vec!["MG"], vec!["PLA"]]
+            [
+                vec!["SOL", "FHL", "FDL", "TA"],
+                vec!["MG"],
+                vec!["LG"],
+                vec!["PLA"]
+            ]
         );
     }
 
