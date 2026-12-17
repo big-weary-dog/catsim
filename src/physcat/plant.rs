@@ -9,7 +9,8 @@
 //! - `AbaCat` (`aba::harness`): the reduced-coordinate solver (`aba/REPORT.md`).
 //!
 //! `Engine` picks one: `--physcat-engine avian|aba` on the command line, or `PHYSCAT_ENGINE` in the
-//! environment (how the gate's tests take it), avian by default.
+//! environment (how the gate's tests take it), the ABA by default (physcat-aba-retune refitted the gains on
+//! it).
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -37,8 +38,8 @@ use crate::telemetry::record::{GroundProbe, RayGround};
 /// Which engine steps the cat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Engine {
-    #[default]
     Avian,
+    #[default]
     Aba,
 }
 
@@ -56,7 +57,7 @@ impl Engine {
     }
 
     /// The engine `args` (after the program name) ask for with `ENGINE_FLAG`, else `ENGINE_ENV`'s, else
-    /// avian.
+    /// the ABA.
     pub fn from_args(args: &[String]) -> Result<Self, String> {
         match args.iter().position(|a| a == ENGINE_FLAG) {
             Some(i) => Self::parse(
@@ -65,7 +66,7 @@ impl Engine {
             ),
             None => match std::env::var(ENGINE_ENV) {
                 Ok(name) => Self::parse(&name),
-                Err(_) => Ok(Engine::Avian),
+                Err(_) => Ok(Engine::default()),
             },
         }
     }

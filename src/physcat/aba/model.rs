@@ -12,6 +12,8 @@ use crate::physcat::anatomy31::Table;
 use crate::physcat::body::{BODY, FRONT, REAR};
 use crate::reference::CatReference;
 
+use super::solver::{Ends, Spring};
+
 /// One collision shape of a body.
 #[derive(Debug, Clone)]
 pub struct Shape {
@@ -37,11 +39,14 @@ pub struct Link {
     pub com: DVec3,
     /// About the centre of mass, root axes.
     pub inertia: DMat3,
-    /// Hinge axis (root space) and angle limits from rest, rad.
+    /// Hinge axis (root space) and angle limits from rest, rad; for a slide, its direction and travel
+    /// limits from rest, m.
     pub axis: DVec3,
     pub lo: f64,
     pub hi: f64,
     pub shapes: Vec<Shape>,
+    /// Whether the joint slides along `axis` (a prismatic joint), not turns about it.
+    pub slide: bool,
 }
 
 impl Link {
@@ -64,6 +69,12 @@ pub fn d3(v: Vec3) -> DVec3 {
 fn dm3(m: Mat3) -> DMat3 {
     m.as_dmat3()
 }
+
+/// How far a slung scapula may slide each way along each axis from rest, m [E: twice the 10–20 mm
+/// vertical travel of `joint_rom.scapula`].
+pub const SLING_TRAVEL_M: f64 = 0.03;
+/// How far a slung scapula may yaw and roll each way from rest, rad [E].
+pub const SLING_TURN_RAD: f64 = 0.17;
 
 /// The trunk halves' capsule radius and span, as physcat's harness collides them (`physcat::TRUNK_RADIUS_M`
 /// and `physcat::trunk_span`), in f64.
@@ -280,7 +291,156 @@ fn principal(long: DVec3, moments: [f64; 3]) -> DMat3 {
     (DMat3::IDENTITY - uu) * t + uu * moments[0]
 }
 
+/// The passive sling's peak vertical load per forelimb, in body weights: the plate peak of a 90 cm drop
+/// [M: Wang 2019, `landing.peak_vgrf_pct_bw_per_limb` 90 cm fore 138 %].
+pub const SLING_PEAK_LOAD_BW: f64 = 1.38;
+/// The slung scapula's vertical travel under that load, m [E from M: the top of `joint_rom.scapula`'s
+/// 10–20 mm vertical travel, BoczekFuncke 1996 and English 1978].
+pub const SLING_PEAK_TRAVEL_M: f64 = 0.02;
+
 impl Tree {
+    /// The link of this name, if any.
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.links.iter().position(|l| l.name == name)
+    }
+
+    /// Whether link `i` is one of a slung scapula's passive joints (its slides, yaw and roll): undriven,
+    /// held by the sling (`Tree::sling`) alone.
+    pub fn is_sling(&self, i: usize) -> bool {
+        let name = &self.links[i].name;
+        name.starts_with("scapula_") && name.contains('.')
+    }
+
+    /// The thoracic sling of a slung cat (`anatomy31_slung`), passive [E from M]: each side's scapula hung
+    /// from the trunk by one-sided springs (pull rows).
+    /// - Serratus ventralis thoracis, two straight lines from the scapula's upper caudal angle to the
+    ///   ventral ribs of each thoracic segment, so the front's load reaches `thorax_1` past the `thorax_2`
+    ///   hinge. They carry half the side's vertical stiffness and half its standing load.
+    /// - The rest of the sling (the serratus's cranial part, the pectorals, rhomboids and trapezius,
+    ///   whose lines this skeleton's scapula, sitting low beside the neck, cannot place to hold it) as
+    ///   springs on the sling's own joints: each slide held both ways by a pair of one-sided springs,
+    ///   preloaded so that with the lines they hold the standing load at the slides' zero; yaw and roll
+    ///   likewise, unloaded.
+    ///
+    /// Stiffness: per side, vertically, `SLING_PEAK_LOAD_BW` body weights over `SLING_PEAK_TRAVEL_M` (the
+    /// same along the other slides, and at half the scapula's length on its turns) [E from M]. The standing
+    /// load: the front's share by the lever rule on the centre of mass between shoulders and hips, less
+    /// the forelimb's own weight. Damping: critical on that load's mass, on the limb's for the turns [E].
+    /// Cuff et al. 2016 (J Anat 229:128, Felidae forelimb and thoracic muscles) units replace this in M6.
+    /// Empty for a tree with no slung scapula.
+    pub fn sling(&self, gravity: f64) -> Vec<Spring> {
+        let mut springs = Vec::new();
+        let at = |name: &str| self.index(name).map(|i| self.links[i].origin);
+        let (Some(th1), Some(th2), Some(neck1)) = (at("thorax_1"), at("thorax_2"), at("neck_1"))
+        else {
+            return springs;
+        };
+        let mass: f64 = self.links.iter().map(|l| l.mass).sum();
+        let com = self
+            .links
+            .iter()
+            .map(|l| l.com * l.mass)
+            .fold(DVec3::ZERO, |a, b| a + b)
+            / mass;
+        let thorax_mid = [th1.lerp(th2, 0.5), th2.lerp(neck1, 0.5)];
+        let r = TRUNK_RADIUS_M;
+        let peak = SLING_PEAK_LOAD_BW * mass * gravity;
+        let stiff = peak / SLING_PEAK_TRAVEL_M;
+        for (side, sign) in [("l", -1.0), ("r", 1.0)] {
+            let Some(scap) = self.index(&format!("scapula_{side}")) else {
+                continue;
+            };
+            let (Some(shoulder), Some(hip)) = (
+                at(&format!("fore_carrier_{side}")),
+                at(&format!("hind_carrier_{side}")),
+            ) else {
+                continue;
+            };
+            let top = self.links[scap].origin;
+            // The forelimb below the sling: the scapula and its subtree.
+            let below = |i: usize| {
+                let mut j = Some(i);
+                while let Some(k) = j {
+                    if k == scap {
+                        return true;
+                    }
+                    j = self.links[k].parent;
+                }
+                false
+            };
+            let limb: f64 = (0..self.links.len())
+                .filter(|&i| below(i))
+                .map(|i| self.links[i].mass)
+                .sum();
+            let front = ((hip.z - com.z) / (hip.z - shoulder.z)).clamp(0.0, 1.0);
+            let load = (0.5 * front * mass - limb).max(0.0) * gravity;
+            let carried = load / gravity;
+            // The serratus lines, to the ribs' ventral thirds [E], pretensioned by a vertical
+            // pre-displacement x₀ (so each pulls in proportion to its slope) carrying half the load.
+            let upper = top.lerp(shoulder, 0.25);
+            let rib = |mid: DVec3| mid - DVec3::Y * 1.6 * r + DVec3::X * sign * r;
+            let lines = [
+                (rib(thorax_mid[0]), self.index("thorax_1")),
+                (rib(thorax_mid[1]), self.index("thorax_2")),
+            ];
+            let vertical: f64 = lines
+                .iter()
+                .map(|(b, _)| (*b - upper).normalize().y.powi(2))
+                .sum();
+            let k_line = 0.5 * stiff / vertical;
+            let x0 = 0.5 * load / (0.5 * stiff);
+            // The lines' pull on the scapula at rest; the slides' preload makes up the rest, (0, −load, 0).
+            let mut pull = DVec3::ZERO;
+            for (at_b, body) in lines {
+                let Some(b) = body else { continue };
+                let u = (at_b - upper).normalize();
+                let stretch = x0 * u.y.abs();
+                pull += u * k_line * stretch;
+                springs.push(Spring {
+                    ends: Ends::Bodies {
+                        a: scap,
+                        at_a: upper,
+                        b,
+                        at_b,
+                    },
+                    k: k_line,
+                    c: 2.0 * (k_line * carried).sqrt(),
+                    rest: upper.distance(at_b) - stretch,
+                });
+            }
+            let preload = DVec3::NEG_Y * load - pull;
+            // Each sling joint's pair of springs, the slides' preloaded to `preload` along their axes.
+            let lever = 0.5 * top.distance(shoulder);
+            let turn = stiff * lever * lever;
+            let joints = [
+                ("x", stiff, preload.x, carried),
+                ("y", 0.5 * stiff, preload.y, carried),
+                ("z", stiff, preload.z, carried),
+                ("yaw", turn, 0.0, limb * lever * lever),
+                ("roll", turn, 0.0, limb * lever * lever),
+            ];
+            for (axis, k_pair, p, inertia) in joints {
+                let Some(j) = self.index(&format!("scapula_{side}.{axis}")) else {
+                    continue;
+                };
+                let k = 0.5 * k_pair;
+                // The arm +1 spring pulls the scapula towards −axis with k·(q − r₊), the arm −1 one towards
+                // +axis with k·(−q − r₋): their pull along +axis at q = 0 is k·(r₊ − r₋) = p.
+                let s = p.abs() / (2.0 * k) + 0.001;
+                let c = (k * inertia).sqrt();
+                for (arm, rest) in [(1.0, -(s - p / (2.0 * k))), (-1.0, -(s + p / (2.0 * k)))] {
+                    springs.push(Spring {
+                        ends: Ends::Joints(vec![(j, arm)]),
+                        k,
+                        c,
+                        rest,
+                    });
+                }
+            }
+        }
+        springs
+    }
+
     /// physcat's cat, every body colliding.
     pub fn cat() -> Self {
         let radii = Radii::get();
@@ -303,6 +463,7 @@ impl Tree {
                 } else {
                     limb_shapes(i, &radii)
                 },
+                slide: false,
             })
             .collect();
         Self { links }
@@ -314,6 +475,18 @@ impl Tree {
     /// segment sits where `BODY`'s body of the same name does, with its hinge (`joint_rom`'s ranges, the
     /// table's `included` angles being the same source in another convention).
     pub fn anatomy31() -> Self {
+        Self::build31(false)
+    }
+
+    /// The 31-body cat with each scapula slung, not hinged: its joint to the thorax is three slides
+    /// (`SLING_TRAVEL_M` each way) then yaw and roll (`SLING_TURN_RAD` each way) before its pitch hinge, as
+    /// massless links named `scapula_<side>.<axis>`, for the sling muscles (soft rows) to hold. The thoracic
+    /// sling: the forelimb has no bony joint to the trunk (the synsarcosis).
+    pub fn anatomy31_slung() -> Self {
+        Self::build31(true)
+    }
+
+    fn build31(sling: bool) -> Self {
         let table = Table::get();
         let kg = table.reference_mass_kg;
         let radii = Radii::get();
@@ -361,14 +534,14 @@ impl Tree {
                         "head" => vec![head_shape(origin, origin, end, *radius)],
                         _ => capsules(origin, &piece(points, a, b), *radius),
                     };
-                    let axes: Vec<(String, DVec3, f64, f64)> = s
+                    let axes: Vec<(String, DVec3, f64, f64, bool)> = s
                         .dofs
                         .iter()
                         .map(|d| {
                             let axis = DVec3::from_array(d.axis);
                             let lo = (d.lo_deg - d.rest_deg).to_radians();
                             let hi = (d.hi_deg - d.rest_deg).to_radians();
-                            (d.name.clone(), axis, lo, hi)
+                            (d.name.clone(), axis, lo, hi, false)
                         })
                         .collect();
                     (origin, com, end - origin, shapes, axes)
@@ -402,18 +575,28 @@ impl Tree {
                     let end = end.expect("an end");
                     let com = origin.lerp(end, s.com_from_proximal_m / s.length_m);
                     let hinge = b.hinge.expect("a limb hinge");
-                    let axes = vec![(
+                    let mut axes = Vec::new();
+                    if sling && s.id.starts_with("scapula_") {
+                        let (t, r) = (SLING_TRAVEL_M, SLING_TURN_RAD);
+                        for (name, axis) in [("x", DVec3::X), ("y", DVec3::Y), ("z", DVec3::Z)] {
+                            axes.push((name.to_string(), axis, -t, t, true));
+                        }
+                        axes.push(("yaw".to_string(), DVec3::Y, -r, r, false));
+                        axes.push(("roll".to_string(), DVec3::Z, -r, r, false));
+                    }
+                    axes.push((
                         "hinge".to_string(),
                         d3(hinge.axis),
                         f64::from(hinge.lo),
                         f64::from(hinge.hi),
-                    )];
+                        false,
+                    ));
                     (origin, com, end - origin, limb_shapes(seg, &radii), axes)
                 }
             };
             let mut parent = s.parent.map(|p| link_of[p]);
             let count = axes.len();
-            for (k, (axis_name, axis, lo, hi)) in axes.into_iter().enumerate() {
+            for (k, (axis_name, axis, lo, hi, slide)) in axes.into_iter().enumerate() {
                 let last = k + 1 == count;
                 links.push(Link {
                     name: if last {
@@ -434,6 +617,7 @@ impl Tree {
                     lo,
                     hi,
                     shapes: if last { shapes.clone() } else { Vec::new() },
+                    slide,
                 });
                 parent = Some(links.len() - 1);
             }
@@ -449,6 +633,7 @@ impl Tree {
                     lo: 0.0,
                     hi: 0.0,
                     shapes,
+                    slide: false,
                 });
             }
             link_of[i] = links.len() - 1;

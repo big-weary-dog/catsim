@@ -22,9 +22,12 @@
 //! Standing V also holds the stand gates' clauses beyond §6.2, measured as they measure them, so no optimum
 //! sits outside them (resting on the joint limits is free of work and activation): the hips' height
 //! against `stance_hip_height` and the paw track's pin (G1), the stance hinges' limit margin (item 2's
-//! `LIMIT_MARGIN_DEG`) and the load split (item 8's `SPLIT_BAND`). A standing objective also scores
+//! `LIMIT_MARGIN_DEG`), the load split (item 8's `SPLIT_BAND`, about the body's statics), the mean fore
+//! share against those statics (`SHARE_PIN`) and the standing posture's other stance_* bands in the
+//! reference, by their checks' measure. A standing objective also scores
 //! `run_still`, the 30 s stand from contact the quiet-stand gates measure (`score_still`), and takes the
-//! hinge-rate gate's check as a precondition at the candidate's stance setting. The log prints each new
+//! hinge-rate gate's check as a precondition at the candidate's stance setting. It also holds items 3 (caps)
+//! and 8 (the wrench realised) over the whole run, by the gates' own `cap_breaches` and `wrench_misses`. The log prints each new
 //! best's V terms.
 //!
 //! **Margin (§6.2).** The rollouts turn the pushes and platform translations ±45°, not the tows: a turned
@@ -39,14 +42,14 @@ use serde::{Deserialize, Serialize};
 
 use super::body::BODY;
 use super::cma::{Cma, Score};
-use super::control::{Gains, MAX_STIFFNESS_PER_RAD};
+use super::control::{Gains, MAX_STIFFNESS_PER_RAD, STANDING_SHARES};
 use super::rates::hinge_rates_are_quiet;
 use super::{
     DRIFT_DEG, GAINS_PATH, LIMIT_MARGIN_DEG, LOAD_SUM_BW, Perturbation, Run, SPLIT_BAND, STILL_S,
     Scene, TRACK_PIN_M, Trace, fore_shares, gains, hip_height, muscle, paw_track, run, run_still,
     scene, stance_ranges, worst_load_sum,
 };
-use crate::analysis::metrics::{footfalls, slips};
+use crate::analysis::metrics::{footfalls, slips, stance};
 use crate::analysis::run::Slot;
 use crate::reference::CatReference;
 use crate::telemetry::record::{Record, RecordKind};
@@ -77,6 +80,9 @@ const FOOTFALL_SHARE: f32 = 0.5;
 const HEIGHT_BACK_M: f32 = 0.01;
 /// The margin rollouts' directions: the gated one and ±45° (§6.2).
 const MARGIN_YAWS_DEG: [f32; 3] = [0.0, 45.0, -45.0];
+/// How far the quiet stand's mean fore share may sit from `STANDING_SHARES`: the shares gate's tolerance
+/// (`gate::standing_shares_are_measured`).
+const SHARE_PIN: f32 = 0.005;
 /// Gains no cat could have (`Gains::feasible`), or a rollout that panicked: worse than any fall.
 const UNSCORABLE: f64 = 1.0e3;
 
@@ -333,6 +339,44 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
             .map(|s| (s - standing).abs())
             .fold(0.0, f32::max);
         v.add("split", (split / SPLIT_BAND - 1.0).max(0.0));
+        // The quiet stand's mean fore share against the body's statics (`control::STANDING_SHARES`), within
+        // `SHARE_PIN` (the shares gate's tolerance).
+        let shares = fore_shares(&rows);
+        let mean = shares.iter().sum::<f32>() / shares.len().max(1) as f32;
+        v.add(
+            "share",
+            ((mean - STANDING_SHARES[0]).abs() / SHARE_PIN - 1.0).max(0.0),
+        );
+        // Items 3 and 8 as the gates judge them, over the whole run (the stand, the translations and the
+        // tow's window): each breach kind, and per 100 ms window whose realised wrench misses the QP's, a
+        // tenth plus how far past the band (so the search sees a miss shrink before it goes).
+        v.add("caps", cap_breaches(run, 0.0..big_t).len() as f32);
+        v.add(
+            "wrench",
+            wrench_misses(run, scene, Some((1.0, quiet_end)), |_| true)
+                .iter()
+                .map(|(_, excess)| 0.1 + excess)
+                .sum(),
+        );
+        // The standing posture against the reference's stance_* bands (DayJayne2007, Maas2010,
+        // Poradowski2024), each measured as its check measures it over the settled second: how far outside
+        // its band, in band widths. The hips' height is the term above.
+        let settled: Vec<&Record> = records
+            .iter()
+            .copied()
+            .filter(|r| (quiet_end - 1.0..quiet_end).contains(&r.t))
+            .collect();
+        for (id, value, _) in stance(&settled) {
+            if id == "stance_hip_height" || !value.is_finite() {
+                continue;
+            }
+            let band = reference.check(id);
+            let width = (band.max - band.min).max(1e-9);
+            v.add(
+                "stance",
+                (((band.min - value).max(0.0) + (value - band.max).max(0.0)) / width) as f32,
+            );
+        }
     }
     v.add("fall", fall.max(short));
 
@@ -425,6 +469,130 @@ fn score_still(run: &Run) -> Terms {
         .fold(0.0, f32::max);
     v.add("still split", (split / SPLIT_BAND - 1.0).max(0.0));
     v
+}
+
+/// Design §9.1 item 3's breaches over `run`'s rows in `during` (`gate::stand_stays_within_caps`): a QP
+/// hinge's Jᵀ F + g over its cap, a change-cap hit or a gravity-limited step.
+pub(crate) fn cap_breaches(run: &Run, during: std::ops::Range<f32>) -> Vec<String> {
+    let rows: Vec<&Trace> = run.trace.iter().filter(|t| during.contains(&t.t)).collect();
+    let over = rows
+        .iter()
+        .flat_map(|t| t.held.iter().map(move |(tau, cap)| (t.t, tau.abs() - cap)))
+        .filter(|(_, excess)| *excess > 1e-6)
+        .collect::<Vec<_>>();
+    let capped = rows.iter().filter(|t| t.qp.capped).count();
+    let limited = rows.iter().filter(|t| t.gravity_limited).count();
+    let mut failed = Vec::new();
+    if let Some((t, excess)) = over.first() {
+        failed.push(format!(
+            "Jᵀ F + g over a cap: {} hinge-steps, first {excess:.4} N·m at {t:.3} s",
+            over.len()
+        ));
+    }
+    if capped > 0 {
+        failed.push(format!("{capped} QP cap hits"));
+    }
+    if limited > 0 {
+        failed.push(format!("{limited} gravity-limited steps"));
+    }
+    failed
+}
+
+/// Design §9.1 item 8's misses in `run` of `scene` (`gate::stance_wrench_is_realised`): over the `quiet`
+/// window, if any, and through each perturbation `judged` picks. Each miss with its size past the band,
+/// in units of the band (1 for a realised force the wrong way).
+pub(crate) fn wrench_misses(
+    run: &Run,
+    scene: &Scene,
+    quiet: Option<(f32, f32)>,
+    judged: impl Fn(&Perturbation) -> bool,
+) -> Vec<(String, f32)> {
+    const MISS_BW: f32 = 0.05;
+    const WINDOW_S: f32 = 0.1;
+    let weight = BODY.total_mass * 9.81;
+    let pairs: Vec<(&Trace, &Trace)> = run.trace.windows(2).map(|w| (&w[0], &w[1])).collect();
+    let window = |from: f32| -> Vec<(&Trace, &Trace)> {
+        pairs
+            .iter()
+            .copied()
+            .filter(|(asked, _)| (from..from + WINDOW_S).contains(&asked.t))
+            .collect()
+    };
+    let in_stance = |t: &Trace, leg: usize| t.stance[leg];
+    let mut failed = Vec::new();
+    // Returns the window's commanded and realised summed horizontal force, N.
+    let check = |from: f32, failed: &mut Vec<(String, f32)>| -> (Vec3, Vec3) {
+        let rows = window(from);
+        let n = rows.len() as f32;
+        for leg in 0..4 {
+            if !rows.iter().all(|(asked, _)| in_stance(asked, leg)) {
+                continue;
+            }
+            let asked = rows.iter().map(|(a, _)| a.qp.forces[leg].y).sum::<f32>() / n;
+            let got = rows.iter().map(|(_, m)| m.grf[leg].y).sum::<f32>() / n;
+            let excess = (got - asked).abs() / (MISS_BW * weight) - 1.0;
+            if excess > 0.0 {
+                failed.push((
+                    format!("{from:.1} s, leg {leg}: vertical {got:.2} N for {asked:.2} N asked"),
+                    excess,
+                ));
+            }
+        }
+        let flat = |v: Vec3| v.with_y(0.0);
+        let asked = rows
+            .iter()
+            .map(|(a, _)| flat(a.qp.forces.iter().sum::<Vec3>()))
+            .sum::<Vec3>()
+            / n;
+        let got = rows
+            .iter()
+            .map(|(_, m)| flat(m.grf.iter().sum::<Vec3>()))
+            .sum::<Vec3>()
+            / n;
+        let excess = (got - asked).length() / (MISS_BW * weight) - 1.0;
+        if excess > 0.0 {
+            failed.push((
+                format!("{from:.1} s: horizontal {got} N for {asked} N asked"),
+                excess,
+            ));
+        }
+        (asked, got)
+    };
+    if let Some((start, end)) = quiet {
+        let mut from = start;
+        while from + WINDOW_S <= end {
+            check(from, &mut failed);
+            from += WINDOW_S;
+        }
+    }
+    for (at, p) in scene.perturbations.iter().filter(|(_, p)| judged(p)) {
+        assert!(matches!(
+            p,
+            Perturbation::Platform(_) | Perturbation::Tow(_)
+        ));
+        let mut live = false;
+        let mut from = *at;
+        while from < at + p.seconds() {
+            let (asked, got) = check(from, &mut failed);
+            if asked.length() >= MISS_BW * weight {
+                live = true;
+                if got.dot(asked) <= 0.0 {
+                    failed.push((
+                        format!("{from:.1} s: horizontal {got} N against {asked} N asked"),
+                        1.0,
+                    ));
+                }
+            }
+            from += WINDOW_S;
+        }
+        if !live && matches!(p, Perturbation::Tow(_)) {
+            failed.push((
+                format!("the perturbation at {at} s never commands |ΣF_h| ≥ {MISS_BW} BW"),
+                1.0,
+            ));
+        }
+    }
+    failed
 }
 
 /// A hinge's activation a_j = |τ_j|/τmax_j + k_j/k_max,j (design §9.1 item 6), with `applied` its torque
