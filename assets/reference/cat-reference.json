@@ -3109,7 +3109,7 @@
    "src": [
     "Wu2019"
    ],
-   "note": "Wu Table 1, one fore (RF) and one hind (RH) limb; header is N/kg although methods say multiples of BW, so BW = value/9.81 is [D] and is far above Wang2019 values at lower drops; unit ambiguity unresolved, do not use as a band"
+   "note": "Wu Table 1, one fore (RF) and one hind (RH) limb, in N/kg: Wu's text confirms the unit (peak forces from a MatScan pressure plate at 150 Hz), so the fore peak at 1.0 m is about 3.0 BW (value / 9.81). Read from Wu's text by the landing work, which gates on it. Higher than Wang2019 at lower drops: Wang's passive drops from a flip board differ from Wu's self-initiated jumps"
   },
   "wang2019_design": {
    "n_cats": 7,
