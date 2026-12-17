@@ -33,6 +33,7 @@ mod view;
 
 use bevy::math::{DQuat, DVec3};
 
+use super::aba::caps::CapModel;
 use super::aba::model::{Tree, d3};
 use super::aba::solver::{Aba, Drive, Settings};
 use super::aba::world::Obstacle;
@@ -165,14 +166,11 @@ impl Cat {
         HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max)
     }
 
-    /// The muscle cap on `link` pulling with `tau` at `theta`, `rate`.
-    pub fn cap(&self, link: usize, tau: f64, theta: f64, rate: f64) -> f64 {
-        f64::from(muscle::cap(
-            self.groups[link],
-            tau as f32,
-            theta as f32,
-            rate as f32,
-        ))
+    /// The most `link`'s muscles can pull it the way `tau` asks, at `theta` and `rate`, by the cap model
+    /// `caps` (the solver's, `Aba::caps`), the agonists fully active.
+    pub fn cap(&self, caps: &dyn CapModel, link: usize, tau: f64, theta: f64, rate: f64) -> f64 {
+        let [down, up] = caps.caps(link, self.groups[link], theta, rate, 1.0);
+        if tau >= 0.0 { up } else { down }
     }
 }
 
@@ -509,7 +507,8 @@ impl Controller {
                 {
                     let (th, w) = (aba.q[i], aba.qd[i]);
                     let law = k * (theta_eq - th) - c * w;
-                    let tau = law.signum() * (scale * self.cat.cap(i, law, th, w)).min(law.abs());
+                    let tau = law.signum()
+                        * (scale * self.cat.cap(&*aba.caps, i, law, th, w)).min(law.abs());
                     *d = Drive::Law {
                         k: 1.0,
                         c: 0.0,
@@ -574,10 +573,10 @@ pub fn run_each(
         let t = k as f64 * STEP_S;
         ctl.drive(&mut aba, t);
         for sub in 0..substeps {
-            let (q0, qd0, drives) = (aba.q.clone(), aba.qd.clone(), aba.drives.clone());
+            let (q0, qd0) = (aba.q.clone(), aba.qd.clone());
             aba.step(h);
             let at = t + h * f64::from(sub + 1);
-            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, &qd0, &drives, h);
+            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, &qd0, h);
         }
         ctl.ground = log.samples.last().map_or(DVec3::ZERO, |x| x.ground);
         each(&mut aba, &ctl, t + STEP_S);

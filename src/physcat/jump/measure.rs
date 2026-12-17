@@ -66,10 +66,9 @@ pub struct Log {
 }
 
 impl Log {
-    /// Logs the substep just taken: `q0`, `qd0` and `drives` are the hinges' state and drives at its start.
-    /// The engine boxes a drive over its cap to the cap at the start rate (`Aba::capped`); its torque beyond
-    /// the cap at the end rate is what that box lets through, cap(θ̇₀) − cap(θ̇⁺). A drive under its cap acts
-    /// as its implicit law at its free-motion rate, which the engine does not expose, so it is not counted.
+    /// Logs the substep just taken: `q0`, `qd0` are the hinges' state at its start. A driven hinge's torque
+    /// over its cap is its applied torque (`Aba::drive_torque`) beyond its muscles' cap that way at the
+    /// substep's starting angle and rate, as the solver's own check reads it.
     #[allow(clippy::too_many_arguments)]
     pub fn push(
         &mut self,
@@ -79,19 +78,13 @@ impl Log {
         t: f64,
         q0: &[f64],
         qd0: &[f64],
-        drives: &[Drive],
         h: f64,
     ) {
         let over_cap = (0..aba.n())
-            .map(|i| match drives[i] {
-                Drive::Law {
-                    k,
-                    c,
-                    theta_eq,
-                    group: Some(_),
-                } if aba.capped[i] => {
-                    let law = k * (theta_eq - q0[i]) - c * qd0[i];
-                    (cat.cap(i, law, q0[i], qd0[i]) - cat.cap(i, law, q0[i], aba.qd[i])).max(0.0)
+            .map(|i| match aba.drives[i] {
+                Drive::Law { group: Some(_), .. } => {
+                    let tau = aba.drive_torque[i];
+                    (tau.abs() - cat.cap(&*aba.caps, i, tau, q0[i], qd0[i])).max(0.0)
                 }
                 _ => 0.0,
             })
@@ -394,6 +387,7 @@ impl Landing {
 /// equilibrium (biarticular units counted at each joint they open). The fore joints sit at the reference
 /// rest pose (shoulder 105°, elbow 127°).
 pub fn extensor_torques(cat: &Cat, deg: [f64; 3], rate: [f64; 3]) -> [(f64, f64); 3] {
+    use crate::physcat::aba::caps::MuscleCaps;
     use crate::physcat::hill::{self, geometry::Joint as HJ};
     let model = hill::model();
     let mut q = [0.0, 0.0, 0.0, 105f64.to_radians(), 127f64.to_radians()];
@@ -416,7 +410,7 @@ pub fn extensor_torques(cat: &Cat, deg: [f64; 3], rate: [f64; 3]) -> [(f64, f64)
         let theta = cat.theta(i, deg[k]);
         // Opening is − hinge rate where + closes the joint.
         let sign = (cat.included(i, 1.0) - cat.included(i, 0.0)).signum();
-        let cap = cat.cap(i, sign, theta, sign * rate[k]);
+        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k]);
         (cap, hill_tau)
     })
 }
