@@ -3,8 +3,12 @@
 //! (`Caps::Ankles`). Each hind ankle is driven by its plantarflexors, soleus, the gastrocnemii and
 //! plantaris (`ANKLE_UNITS`), every one a `hill::mtu::MtuState` stepped by backward Euler at the solver's
 //! substep: a row per unit, its force law half-weighted on the step's end (`FORCE_THETA`), re-linearised
-//! at the length reached until the row and the state it commits agree. The gastrocnemii and plantaris
-//! cross the knee too, so their rows pull on both hinges.
+//! at the length reached until the row and the state it commits agree.
+//!
+//! The gastrocnemii and plantaris cross the knee too: the knee's motion lengthens them, but their rows pull
+//! on the ankle only. The knee is still driven by its own law, whose torque is the net of every unit that
+//! crosses it, these included; pulling it from their rows as well would count their knee torque twice
+//! (measured: on p-stand the knee then gives way under it, and the cat sinks 4 cm in 8 s).
 //!
 //! The controller's PD law at the ankle (`take_law`) sets the units' excitation rather than driving the
 //! hinge: the torque it asks for over what the units pull isometrically at full and at the least activation,
@@ -26,6 +30,10 @@ use crate::physcat::muscle::Group;
 /// plantaris (fast). Their strengths are the reference's (Cui et al. 2008; Karabulut et al. 2020 after
 /// MacFadden & Brown 2010 for the lateral gastrocnemius).
 pub const ANKLE_UNITS: [&str; 4] = ["SOL", "MG", "LG", "PLA"];
+
+/// False-position steps solving for the excitation whose isometric torque is the law's [E: the torque is
+/// near linear in activation, so three steps reach it within about 1%].
+const EXCITATION_STEPS: usize = 3;
 
 /// The hind ankles' muscle rows.
 #[derive(Debug, Clone)]
@@ -51,6 +59,9 @@ struct Unit {
     state: MtuState,
     /// The substep's start length (m) and force (N), and its step solved at the trial length.
     l_start: f64,
+    /// Its lengthening speed from the knee at the substep's predicted rates, m/s: the part of its motion
+    /// its row does not see.
+    v_knee: f64,
     f_start: f64,
     step: Option<Implicit>,
     excitation: f64,
@@ -99,6 +110,7 @@ impl Ankles {
                             muscle,
                             state: MtuState::settled(model, m, m.length(&angles), A_MIN),
                             l_start: 0.0,
+                            v_knee: 0.0,
                             f_start: 0.0,
                             step: None,
                             excitation: A_MIN,
@@ -122,29 +134,14 @@ impl Leg {
         out
     }
 
-    /// Hill's joint rates at hinge rates `qd`.
-    fn rates(&self, qd: &[f64]) -> [f64; 5] {
-        let mut out = [0.0; 5];
-        for (link, h) in [self.knee, self.ankle] {
-            out[h.joint.index()] = h.slope * qd[link];
-        }
-        out
-    }
-
-    /// The unit's length's derivative by each hinge's angle, m/rad: minus its arm there, by the hinge's
-    /// turn of the joint.
-    fn joints(&self, m: &Muscle, angles: &[f64; 5]) -> Vec<(usize, f64)> {
-        [self.knee, self.ankle]
-            .into_iter()
-            .filter_map(|(link, h)| {
-                let arm = m.arm(h.joint, angles);
-                (arm != 0.0).then_some((link, -arm * h.slope))
-            })
-            .collect()
+    /// The unit's length's derivative by the knee's and the ankle's hinge angles at Hill angles `angles`,
+    /// m/rad: minus its arm at each, by the hinge's turn of the joint.
+    fn dl_dq(&self, m: &Muscle, angles: &[f64; 5]) -> [f64; 2] {
+        [self.knee.1, self.ankle.1].map(|h| -m.arm(h.joint, angles) * h.slope)
     }
 
     /// The units' excitation for the ankle's law at angles `q`, rates `qd`: the torque asked over the
-    /// units' isometric torque at full activation, both above the least activation's, in 0–1.
+    /// the activation (0–1) at which the units' isometric torque is the torque asked.
     fn excitation(&self, q: &[f64], qd: &[f64]) -> f64 {
         let Some((k, c, theta_eq)) = self.law else {
             return A_MIN;
@@ -166,23 +163,38 @@ impl Leg {
                 .sum::<f64>()
         };
         let (least, full) = (torque(A_MIN), torque(1.0));
-        if (full - least).abs() < 1e-9 {
+        // The torque is near linear in activation: false position from the least to full, a few steps.
+        let (mut lo, mut hi) = ((A_MIN, least), (1.0, full));
+        if (want - least) * (full - least) <= 0.0 {
             return A_MIN;
         }
-        ((want - least) / (full - least)).clamp(A_MIN, 1.0)
+        if (want - full) * (full - least) >= 0.0 {
+            return 1.0;
+        }
+        let mut u = A_MIN;
+        for _ in 0..EXCITATION_STEPS {
+            u = lo.0 + (want - lo.1) / (hi.1 - lo.1) * (hi.0 - lo.0);
+            let t = torque(u);
+            if (t - want) * (full - least) < 0.0 {
+                lo = (u, t);
+            } else {
+                hi = (u, t);
+            }
+        }
+        u
     }
 }
 
 impl Unit {
-    /// Its row from step `step`, the substep's start length and `h`: the step's force law in the end
-    /// length, as a force at the speed that reaches the trial length, rising with the end speed.
+    /// Its row from step `step` over `h`: the step's force law in the end length, as a force at the ankle's
+    /// share of the speed that reaches the trial length, rising with the end speed.
     fn row(&self, joints: Vec<(usize, f64)>, step: &Implicit, h: f64) -> MuscleRow {
         let (force, slope) = step.row_law(self.f_start, FORCE_THETA);
         MuscleRow {
             joints,
             force,
             slope: h * slope,
-            v_hat: (step.l - self.l_start) / h,
+            v_hat: (step.l - self.l_start) / h - self.v_knee,
         }
     }
 }
@@ -191,18 +203,20 @@ impl Actuators for Ankles {
     fn rows(&mut self, q: &[f64], qd_pred: &[f64], h: f64, out: &mut Vec<MuscleRow>) {
         let model = hill::model();
         for leg in &mut self.legs {
-            let (angles, rates) = (leg.angles(q), leg.rates(qd_pred));
+            let angles = leg.angles(q);
             let u = leg.excitation(q, qd_pred);
+            let (knee, ankle) = (leg.knee.0, leg.ankle.0);
             for i in 0..leg.units.len() {
                 let m = &model.muscles[leg.units[i].muscle];
-                let joints = leg.joints(m, &angles);
+                let [dl_knee, dl_ankle] = leg.dl_dq(m, &angles);
                 let unit = &mut leg.units[i];
                 unit.excitation = u;
                 unit.l_start = m.length(&angles);
                 unit.f_start = unit.state.force(model, m, unit.l_start);
-                let trial = unit.l_start + h * m.speed(&angles, &rates);
+                unit.v_knee = dl_knee * qd_pred[knee];
+                let trial = unit.l_start + h * (unit.v_knee + dl_ankle * qd_pred[ankle]);
                 let step = unit.state.implicit(model, m, trial, u, h);
-                out.push(unit.row(joints, &step, h));
+                out.push(unit.row(vec![(ankle, dl_ankle)], &step, h));
                 unit.step = Some(step);
             }
         }
@@ -215,7 +229,7 @@ impl Actuators for Ankles {
         for ((unit, row), v) in units.zip(rows.iter_mut()).zip(v_end) {
             let m = &model.muscles[unit.muscle];
             let step = unit.step.expect("rows before relinearise");
-            let reached = unit.l_start + h * v;
+            let reached = unit.l_start + h * (v + unit.v_knee);
             if (reached - step.l).abs() <= ROW_LENGTH_TOL_M
                 && unit.state.row_mismatch(model, m, &step, reached, h) <= ROW_TOL * m.f0
             {
@@ -289,39 +303,44 @@ mod tests {
     }
 
     /// M6.0's first visible step: the cat stands on its muscled hind ankles as it does on the Hill caps,
-    /// its rear half within a centimetre of the same height.
+    /// its rear half within 5 mm of the same height after 8 s (measured 2.3 mm) [E].
     #[test]
     fn the_cat_stands_on_muscled_ankles() {
-        let (fell, muscled) = stand(Caps::Ankles, 3.0);
-        let (_, capped) = stand(Caps::Hill, 3.0);
-        eprintln!("rear half at {muscled:.4} m on the muscled ankles, {capped:.4} m capped");
+        let (fell, muscled) = stand(Caps::Ankles, 8.0);
+        let (_, capped) = stand(Caps::Hill, 8.0);
         assert_eq!(fell, None);
-        assert!((muscled - capped).abs() < 0.01);
+        assert!(
+            (muscled - capped).abs() < 0.005,
+            "rear half at {muscled:.4} m on the muscled ankles, {capped:.4} m capped"
+        );
     }
 
-    /// Each hind ankle has its four units, and the gastrocnemii and plantaris pull on the knee too
-    /// (flexing it) while soleus crosses the ankle only; every unit extends the ankle.
+    /// Each hind ankle has its four units, every one extending it, and the knee lengthens the gastrocnemii
+    /// and plantaris but not soleus; the rows pull on the ankle alone.
     #[test]
     fn the_ankle_units_span_their_joints() {
         let tree = Tree::cat();
         let q = vec![0.0; tree.links.len()];
-        let ankles = Ankles::new(&tree, &q);
+        let mut ankles = Ankles::new(&tree, &q);
         assert_eq!(ankles.legs.len(), 2);
         let model = hill::model();
         for leg in &ankles.legs {
             let angles = leg.angles(&q);
             for unit in &leg.units {
                 let m = &model.muscles[unit.muscle];
-                let joints = leg.joints(m, &angles);
-                let spans_knee = joints.iter().any(|(l, _)| *l == leg.knee.0);
-                assert_eq!(spans_knee, m.id != "SOL", "{}", m.id);
-                let (_, dl) = joints
-                    .iter()
-                    .find(|(l, _)| *l == leg.ankle.0)
-                    .expect("crosses the ankle");
+                let [knee, ankle] = leg.dl_dq(m, &angles);
+                assert_eq!(knee != 0.0, m.id != "SOL", "{}", m.id);
                 // Extending the ankle shortens the unit: dl/dθ against the joint's opening.
-                assert!(dl * leg.ankle.1.slope < 0.0, "{} {dl}", m.id);
+                assert!(ankle * leg.ankle.1.slope < 0.0, "{} {ankle}", m.id);
             }
         }
+        let mut rows = Vec::new();
+        ankles.rows(&q, &q, 1e-3, &mut rows);
+        assert_eq!(rows.len(), 8);
+        let ankle_links: Vec<usize> = ankles.legs.iter().map(|l| l.ankle.0).collect();
+        assert!(
+            rows.iter()
+                .all(|r| r.joints.len() == 1 && ankle_links.contains(&r.joints[0].0))
+        );
     }
 }
