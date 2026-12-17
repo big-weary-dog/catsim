@@ -87,7 +87,18 @@
   "MinettiRuggiero2022": "Minetti AE, Ruggiero L (2022) Inertial biometry from 3D body meshes (cat mesh, compared with Hoy & Zernicke 1985) [paper not re-read here: values as recorded in src/telemetry/joints.rs MASSES]",
   "Boszczyk2001": "Boszczyk BM, Boszczyk AA, Putz R (2001) Comparative and functional anatomy of the mammalian lumbar spine. Anat Rec 264:157-168 [NOT READ: no value taken]",
   "Galis2014": "Galis F et al. (2014) Fast running restricts evolutionary change of the vertebral column in mammals. PNAS 111:11401 [NOT READ: it is about vertebral counts, not stiffness; no value taken]",
-  "WadaSpine": "Wada et al. on cat spine stiffness: the paper was not identified (Wada1994 is the tail-muscle paper) [NOT READ: no value taken]"
+  "WadaSpine": "Wada et al. on cat spine stiffness: the paper was not identified (Wada1994 is the tail-muscle paper) [NOT READ: no value taken]",
+  "Cheng2000": "Cheng EJ, Brown IE, Loeb GE (2000) Virtual muscle: a computational approach to understanding the effects of muscle properties on motor control. J Neurosci Methods 101:117-130. Table 1 and Appendices A-B read in full (https://viterbi.usc.edu/pdfs/gloeb/49128.pdf)",
+  "Spector1980": "Spector SA, Gardiner PF, Zernicke RF, Roy RR, Edgerton VR (1980) Muscle architecture and force-velocity characteristics of cat soleus and medial gastrocnemius. J Neurophysiol 44:951-960 [NOT READ: paywalled; its Vmax values are quoted by Cheng2000 App. A and its 22.5 N/cm^2 by Rahmati2024]",
+  "SacksRoy1982": "Sacks RD, Roy RR (1982) Architecture of the hind limb muscles of cats: functional significance. J Morphol 173:185-195 [NOT READ: paywalled; its pennation angles reach us only through Cui2008 Table 1]",
+  "BrownScottLoeb1996": "Brown IE, Scott SH, Loeb GE (1996) Mechanics of feline soleus: II. Design and validation of a mathematical model. J Muscle Res Cell Motil 17:221-233 [NOT READ: paywalled; its fitted curves reach us only through Cheng2000 Table 1]",
+  "Zajac1989": "Zajac FE (1989) Muscle and tendon: properties, models, scaling, and application to biomechanics and motor control. Crit Rev Biomed Eng 17:359-411 [NOT READ: no open copy; the dimensionless form is used, no value is taken from it]",
+  "RackWestbury1969": "Rack PMH, Westbury DR (1969) The effects of length and stimulus rate on tension in the isometric cat soleus muscle. J Physiol 204:443-460 [NOT READ: PMC copy captcha-blocked; abstract only, via a search snippet]",
+  "BurkholderNichols2004": "Burkholder TJ, Nichols TR (2004) Three-dimensional model of the feline hindlimb. J Morphol 261:118-129. PMC2043500, Table 6 (knee and ankle moment arms at the stance configuration) read through a summarising web fetch (raw PMC HTML blocked)",
+  "Cui2008": "Cui L, Perreault EJ, Maas H, Sandercock TG (2008) Modeling short-range stiffness of feline lower hindlimb muscles. J Biomech 41:1945-1952. PMC2488157, Table 1A (measured specimens) read through a summarising web fetch (raw PMC HTML blocked)",
+  "Millard2013": "Millard M, Uchida T, Seth A, Delp SL (2013) Flexing computational muscle: modeling and simulation of musculotendon dynamics. J Biomech Eng 135:021005 (activation and deactivation time constants 10 and 40 ms, citing Thelen 2003; human defaults)",
+  "Vaz2012": "Vaz MA, de la Rocha Freitas C, Leonard T, Herzog W (2012) The force-length relationship of the cat soleus muscle. Muscles Ligaments Tendons J 2:79-84. PMC3666510, read through a summarising web fetch; numbers in figures only",
+  "Burke1967": "Burke RE (1967) Motor unit types of cat triceps surae muscle. J Physiol 193:141-160 [abstract only: every soleus unit slow, gastrocnemius about 3 fast to 1 slow]"
  },
  "body": {
   "mass_kg": {
@@ -6436,6 +6447,1252 @@
    }
   ]
  },
+ "hill": {
+  "definition": "Hill-type muscle-tendon units for one side of the cat: a contractile element with the Brown-Cheng-Loeb force-length FL(L), force-velocity FV(V, L) and thick-filament compression FPE2, a parallel elastic FPE1 and a series elastic tendon FSE, with constant-thickness pennation and first-order activation. Fibre force = F0 * (a * (FL * FV + FPE2) + FPE1), along the tendon x cos(pennation). Joint angles are included angles (180 = straight); moment arms and torques are + where they open the joint (extension; at the shoulder, protraction).",
+  "joints": {
+   "hip": "femur to pelvic line, as rest_pose.joints_deg.hip",
+   "knee": "stifle, as rest_pose",
+   "ankle": "hock (tarsus), as rest_pose",
+   "shoulder": "scapula-humerus, as rest_pose and Rahmati2024 Fig. 1",
+   "elbow": "Rahmati2024 Fig. 1 convention (walking 78.5-113.5); rest_pose.joints_deg.elbow (DayJayne2007) reads about 15-20 deg more"
+  },
+  "curves": {
+   "slow": {
+    "omega": 1.12,
+    "beta": 2.3,
+    "rho": 1.62,
+    "vmax": -7.88,
+    "cv0": 5.88,
+    "cv1": 0.0,
+    "av0": -4.7,
+    "av1": 8.41,
+    "av2": -5.34,
+    "bv": 0.35
+   },
+   "fast": {
+    "omega": 0.75,
+    "beta": 1.55,
+    "rho": 2.12,
+    "vmax": -9.15,
+    "cv0": -5.7,
+    "cv1": 9.18,
+    "av0": -1.53,
+    "av1": 0.0,
+    "av2": 0.0,
+    "bv": 0.69
+   },
+   "passive_fpe1": {
+    "c1": 23.0,
+    "k1": 0.046,
+    "lr1": 1.17,
+    "eta": 0.001
+   },
+   "thick_filament_fpe2": {
+    "c2": -0.02,
+    "k2": -21.0,
+    "lr2": 0.7
+   },
+   "tendon_fse": {
+    "ct": 27.8,
+    "kt": 0.0047,
+    "ltr": 0.964
+   },
+   "conf": "D",
+   "src": [
+    "Cheng2000",
+    "BrownScottLoeb1996"
+   ],
+   "note": "Cheng2000 Table 1 (read in full). FSE(LT) = ct kt ln(exp((LT - ltr)/kt) + 1), LT in the tendon length at F0 (L0T); FPE1(L) = c1 k1 ln(exp((L/Lmax - lr1)/k1) + 1) + eta V; FPE2(L) = c2 (exp(k2 (L - lr2)) - 1) <= 0; FL = exp(-|(L^beta - 1)/omega|^rho); FV = (vmax - V)/(vmax + (cv0 + cv1 L) V) for V <= 0, (bv - (av0 + av1 L + av2 L^2) V)/(bv + V) for V > 0. Both sets are Cheng's human-extrapolated columns (only sarcomere length and V0.5 rescaled from the feline fits); each muscle's FV is rescaled to its own Vmax by scaling vmax and bv together (Cheng App. A). The combination rule F = a (FL FV + FPE2) + FPE1 is Virtual Muscle's form, with a in place of its frequency-driven Af [E]. The tendon slack length (measured, unloaded) is taken as ltr L0T, so the strain at F0 is 1/ltr - 1 = 3.7%"
+  },
+  "vmax_l0_per_s": {
+   "soleus": 4.8,
+   "medial_gastrocnemius": 12.8,
+   "conf": "M",
+   "src": [
+    "Spector1980",
+    "Cheng2000"
+   ],
+   "note": "quoted from Spector1980 by Cheng2000 App. A (Spector not read)"
+  },
+  "specific_tension_n_per_cm2": {
+   "value": 22.5,
+   "conf": "M",
+   "src": [
+    "Spector1980",
+    "Rahmati2024"
+   ],
+   "note": "Rahmati2024 Methods, citing Spector1980"
+  },
+  "activation": {
+   "tau_act_s": 0.01,
+   "tau_deact_s": 0.04,
+   "conf": "E",
+   "src": [
+    "Millard2013"
+   ],
+   "note": "Millard2013's defaults (from Thelen 2003, human); da/dt = (u - a)/tau with tau_act when u > a, else tau_deact [E form]; Brown & Loeb's frequency-driven rise, fall, sag and yield are not modelled; no cat time constant read (Burke1967 abstract: slow units' twitch time-to-peak >= 40 ms, fast <= 30 ms)"
+  },
+  "lmax_rule": {
+   "conf": "D",
+   "src": [
+    "Cheng2000"
+   ],
+   "note": "FPE1 is normalised to Lmax, the muscle's longest anatomical fibre length (Cheng App. A, Brown 1996a): taken as the longest fibre length (rigid tendon at slack) over the joint ranges in joint_rom"
+  },
+  "fore_walking_ranges_deg": {
+   "shoulder": [
+    86.8,
+    124.3
+   ],
+   "elbow": [
+    78.5,
+    113.5
+   ]
+  },
+  "tendon_energy_walking": {
+   "soleus_share_of_positive_work": [
+    0.21,
+    0.5
+   ],
+   "gastrocnemius": [
+    0.14,
+    0.3
+   ],
+   "plantaris": [
+    0.18,
+    0.25
+   ],
+   "conf": "M",
+   "src": [
+    "Prilutsky1996"
+   ],
+   "note": "tendon recoil share of the muscle-tendon unit's positive work in walking, falling with speed (dossier section 3); hysteresis not read"
+  },
+  "muscles": [
+   {
+    "id": "IP",
+    "name": "iliopsoas",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.021835,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.017865,
+    "f0_n": 23.81,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": -0.012,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "E",
+      "src": [
+       "Prilutsky2022"
+      ],
+      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+     },
+     "f0": {
+      "conf": "E",
+      "src": [],
+      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Prilutsky2022",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "RF",
+    "name": "rectus femoris",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.0186,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.0744,
+    "f0_n": 76.19,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": -0.012,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     },
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": 0.0105,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] constant over angle (patellar tendon over the condyles); value at stance M. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "E",
+      "src": [
+       "Prilutsky2022"
+      ],
+      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+     },
+     "f0": {
+      "conf": "E",
+      "src": [],
+      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Prilutsky2022",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "VA",
+    "name": "vasti (lateralis, medialis, intermedius)",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.025537,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.069043,
+    "f0_n": 247.42,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": 0.0097,
+      "conf": "D",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "mean of VL, VM, VI at stance; [E] constant over angle. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "E",
+      "src": [
+       "Prilutsky2022"
+      ],
+      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+     },
+     "f0": {
+      "conf": "E",
+      "src": [],
+      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Prilutsky2022",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "BFA",
+    "name": "biceps femoris anterior",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.037732,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.067078,
+    "f0_n": 252.16,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": 0.015,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "E",
+      "src": [
+       "Prilutsky2022"
+      ],
+      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+     },
+     "f0": {
+      "conf": "E",
+      "src": [],
+      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Prilutsky2022",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "HAM",
+    "name": "hamstrings: semitendinosus and biceps femoris posterior",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.058229,
+    "pennation_deg": 0,
+    "tendon_slack_m": 0.045751,
+    "f0_n": 41.18,
+    "arms": [
+     {
+      "joint": "hip",
+      "shape": "constant",
+      "r_m": 0.015,
+      "conf": "E",
+      "src": [],
+      "note": "[E]: no hip moment arm was read (Burkholder & Nichols Table 6 has none); src/physcat/muscle.rs's representative hip moment arm, itself [E]"
+     },
+     {
+      "joint": "knee",
+      "shape": "lever",
+      "r_m": -0.03215,
+      "at_deg": 100.0,
+      "conf": "D",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "mean of BFP and ST at stance. [E] shape: r = r_stance * sin(angle) / sin(stance angle), a lever in line with the distal segment pulled by a tendon parallel to the proximal one; anchored at the read stance value. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "E",
+      "src": [
+       "Prilutsky2022"
+      ],
+      "note": "[E]: Prilutsky2022 Table 4 optimal MTU length x fibre share, values the authors adjusted by hand to reproduce paw shaking (not measurements); pennation 0 and tendon = MTU - L0. SacksRoy1982, which holds the measured thigh architecture, was not read"
+     },
+     "f0": {
+      "conf": "E",
+      "src": [],
+      "note": "[E] F0 set so the joint groups' summed isometric torque at the stance configuration equals src/physcat/muscle.rs STRENGTH (an [E] estimate): one estimate matched to another, NOT a measurement"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000"
+      ],
+      "note": "fast set at medial gastrocnemius speed [E]; no thigh fibre-type data read"
+     }
+    },
+    "src": [
+     "Prilutsky2022",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "MG",
+    "name": "medial gastrocnemius",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.02157,
+    "pennation_deg": 21,
+    "tendon_slack_m": 0.09836,
+    "f0_n": 97.9,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": -0.0086,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] constant over angle; value at stance M. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     },
+     {
+      "joint": "ankle",
+      "shape": "lever",
+      "r_m": 0.0157,
+      "at_deg": 110.0,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] shape: r = r_stance * sin(angle) / sin(stance angle), a lever in line with the distal segment pulled by a tendon parallel to the proximal one; anchored at the read stance value. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Cui2008",
+       "SacksRoy1982"
+      ],
+      "note": "Cui2008 Table 1A: one measured specimen per muscle (cats 2.7-4.1 kg, not scaled to the 4.0 kg reference); F0 = Po, the specimen's maximum measured force; pennation from SacksRoy1982 via Cui2008; tendon = Cui's tendon length, taken as slack. read through a summarising web fetch; spot-check against the paper when it can be opened",
+      "mass_g": 9.9
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Cui2008"
+      ],
+      "note": "Po"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at Spector's medial gastrocnemius Vmax 12.8 L0/s (via Cheng2000 App. A); gastrocnemius is about 3 fast to 1 slow (Burke1967 abstract)"
+     }
+    },
+    "src": [
+     "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "PLA",
+    "name": "plantaris",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.02019,
+    "pennation_deg": 14,
+    "tendon_slack_m": 0.09606,
+    "f0_n": 46.2,
+    "arms": [
+     {
+      "joint": "knee",
+      "shape": "constant",
+      "r_m": -0.0094,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] constant over angle; value at stance M. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     },
+     {
+      "joint": "ankle",
+      "shape": "lever",
+      "r_m": 0.0155,
+      "at_deg": 110.0,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] shape: r = r_stance * sin(angle) / sin(stance angle), a lever in line with the distal segment pulled by a tendon parallel to the proximal one; anchored at the read stance value. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Cui2008",
+       "SacksRoy1982"
+      ],
+      "note": "Cui2008 Table 1A: one measured specimen per muscle (cats 2.7-4.1 kg, not scaled to the 4.0 kg reference); F0 = Po, the specimen's maximum measured force; pennation from SacksRoy1982 via Cui2008; tendon = Cui's tendon length, taken as slack. read through a summarising web fetch; spot-check against the paper when it can be opened",
+      "mass_g": 6.61
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Cui2008"
+      ],
+      "note": "Po"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at the medial gastrocnemius Vmax [E]"
+     }
+    },
+    "src": [
+     "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "SOL",
+    "name": "soleus",
+    "limb": "hind",
+    "fibre": "slow",
+    "vmax_l0_per_s": 4.8,
+    "l0_m": 0.03663,
+    "pennation_deg": 7,
+    "tendon_slack_m": 0.06494,
+    "f0_n": 24.4,
+    "arms": [
+     {
+      "joint": "ankle",
+      "shape": "lever",
+      "r_m": 0.0135,
+      "at_deg": 110.0,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] shape: r = r_stance * sin(angle) / sin(stance angle), a lever in line with the distal segment pulled by a tendon parallel to the proximal one; anchored at the read stance value. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Cui2008",
+       "SacksRoy1982"
+      ],
+      "note": "Cui2008 Table 1A: one measured specimen per muscle (cats 2.7-4.1 kg, not scaled to the 4.0 kg reference); F0 = Po, the specimen's maximum measured force; pennation from SacksRoy1982 via Cui2008; tendon = Cui's tendon length, taken as slack. read through a summarising web fetch; spot-check against the paper when it can be opened",
+      "mass_g": 4.3
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Cui2008"
+      ],
+      "note": "Po"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "slow set at Spector's soleus Vmax 4.8 L0/s (via Cheng2000 App. A); every soleus unit is slow (Burke1967 abstract)"
+     }
+    },
+    "src": [
+     "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "TA",
+    "name": "tibialis anterior",
+    "limb": "hind",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.8,
+    "l0_m": 0.05523,
+    "pennation_deg": 7,
+    "tendon_slack_m": 0.06878,
+    "f0_n": 31.9,
+    "arms": [
+     {
+      "joint": "ankle",
+      "shape": "constant",
+      "r_m": -0.015,
+      "conf": "M",
+      "src": [
+       "BurkholderNichols2004"
+      ],
+      "note": "[E] constant over angle (under the extensor retinaculum); value at stance M. read through a summarising web fetch; spot-check against the paper when it can be opened"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "pose",
+     "pose_deg": {
+      "hip": 90.0,
+      "knee": 100.0,
+      "ankle": 110.0
+     },
+     "fibre_over_l0": 0.95,
+     "conf": "D",
+     "src": [
+      "BurkholderNichols2004"
+     ],
+     "note": "Burkholder & Nichols place every muscle at 95% of L0 in their stance configuration; the tendon is at its slack length there"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Cui2008",
+       "SacksRoy1982"
+      ],
+      "note": "Cui2008 Table 1A: one measured specimen per muscle (cats 2.7-4.1 kg, not scaled to the 4.0 kg reference); F0 = Po, the specimen's maximum measured force; pennation from SacksRoy1982 via Cui2008; tendon = Cui's tendon length, taken as slack. read through a summarising web fetch; spot-check against the paper when it can be opened",
+      "mass_g": 7.62
+     },
+     "f0": {
+      "conf": "M",
+      "src": [
+       "Cui2008"
+      ],
+      "note": "Po"
+     },
+     "fibre": {
+      "conf": "E",
+      "src": [
+       "Spector1980",
+       "Cheng2000",
+       "Burke1967"
+      ],
+      "note": "fast set at the medial gastrocnemius Vmax [E]"
+     }
+    },
+    "src": [
+     "Cui2008",
+     "BurkholderNichols2004"
+    ]
+   },
+   {
+    "id": "SHP",
+    "name": "shoulder protractors (equivalent: acromiodeltoid, coracobrachialis, infraspinatus, supraspinatus, subscapularis, teres minor)",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 11.0,
+    "l0_m": 0.0159,
+    "pennation_deg": 15,
+    "tendon_slack_m": 0.0444,
+    "f0_n": 582.08,
+    "arms": [
+     {
+      "joint": "shoulder",
+      "shape": "wrap",
+      "a1_m": 0.0564,
+      "a2_m": 0.00795,
+      "phi1_rad": -0.277,
+      "phi2_rad": 2.392,
+      "r_wrap_m": 0.007940000000000001,
+      "side": -1,
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 7 geometry, Fig. 2B path: straight O-I at gamma = angle - phi1 + phi2 (side +1) or 2 pi - gamma (side -1) unless it wraps the circle; side picked so the walking-range moment arms match Fig. 5C"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0598,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   },
+   {
+    "id": "SHR",
+    "name": "shoulder retractors (equivalent: spinodeltoid, teres major)",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 11.0,
+    "l0_m": 0.0395,
+    "pennation_deg": 4,
+    "tendon_slack_m": 0.032,
+    "f0_n": 60.75,
+    "arms": [
+     {
+      "joint": "shoulder",
+      "shape": "wrap",
+      "a1_m": 0.0508,
+      "a2_m": 0.0167,
+      "phi1_rad": 0.128,
+      "phi2_rad": 0.595,
+      "r_wrap_m": 0.00184,
+      "side": 1,
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 7 geometry, Fig. 2B path: straight O-I at gamma = angle - phi1 + phi2 (side +1) or 2 pi - gamma (side -1) unless it wraps the circle; side picked so the walking-range moment arms match Fig. 5C"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0714,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   },
+   {
+    "id": "BB",
+    "name": "biceps brachii",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 11.9,
+    "l0_m": 0.0251,
+    "pennation_deg": 10,
+    "tendon_slack_m": 0.0458,
+    "f0_n": 51.08,
+    "arms": [
+     {
+      "joint": "shoulder",
+      "shape": "constant",
+      "r_m": 0.01,
+      "conf": "D",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Fig. 5C: flat at the wrapping radius R1 = 1.00 cm through the walking cycle (figure-read)"
+     },
+     {
+      "joint": "elbow",
+      "shape": "linear",
+      "points_deg_m": [
+       [
+        78.5,
+        -0.011
+       ],
+       [
+        113.5,
+        -0.0053
+       ]
+      ],
+      "conf": "E",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "[E] straight line between Fig. 5C's largest elbow moment arm (about 11 mm, figure-read, in swing when the elbow is most flexed) and the wrapping radius R2 = 5.3 mm at the most extended walking elbow; constant outside"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0705,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   },
+   {
+    "id": "TLONG",
+    "name": "triceps brachii long head",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 11.4,
+    "l0_m": 0.0239,
+    "pennation_deg": 13,
+    "tendon_slack_m": 0.0755,
+    "f0_n": 207.0,
+    "arms": [
+     {
+      "joint": "shoulder",
+      "shape": "constant",
+      "r_m": -0.009,
+      "conf": "D",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Fig. 5C: about -8 to -10 mm through walking (figure-read), 9 mm taken"
+     },
+     {
+      "joint": "elbow",
+      "shape": "constant",
+      "r_m": 0.0119,
+      "conf": "D",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Fig. 5C: about 12-13 mm, near flat at the wrapping radius R2 = 1.19 cm (figure-read)"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0988,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   },
+   {
+    "id": "ELE",
+    "name": "elbow extensors (equivalent: anconeus, epitrochlearis, triceps lateral and medial heads)",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 8.7,
+    "l0_m": 0.0291,
+    "pennation_deg": 10,
+    "tendon_slack_m": 0.041,
+    "f0_n": 125.55,
+    "arms": [
+     {
+      "joint": "elbow",
+      "shape": "wrap",
+      "a1_m": 0.06,
+      "a2_m": 0.005600000000000001,
+      "phi1_rad": 0.155,
+      "phi2_rad": -2.691,
+      "r_wrap_m": 0.0021,
+      "side": -1,
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 7 geometry, Fig. 2B path: straight O-I at gamma = angle - phi1 + phi2 (side +1) or 2 pi - gamma (side -1) unless it wraps the circle; side picked so the walking-range moment arms match Fig. 5C"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0697,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   },
+   {
+    "id": "ELF",
+    "name": "elbow flexors (equivalent: brachioradialis, brachialis, pronator teres)",
+    "limb": "fore",
+    "fibre": "fast",
+    "vmax_l0_per_s": 12.2,
+    "l0_m": 0.0445,
+    "pennation_deg": 10,
+    "tendon_slack_m": 0.0259,
+    "f0_n": 56.25,
+    "arms": [
+     {
+      "joint": "elbow",
+      "shape": "wrap",
+      "a1_m": 0.07150000000000001,
+      "a2_m": 0.0074,
+      "phi1_rad": -0.07,
+      "phi2_rad": 0.899,
+      "r_wrap_m": 0.0032,
+      "side": 1,
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 7 geometry, Fig. 2B path: straight O-I at gamma = angle - phi1 + phi2 (side +1) or 2 pi - gamma (side -1) unless it wraps the circle; side picked so the walking-range moment arms match Fig. 5C"
+     }
+    ],
+    "mtu_ref": {
+     "rule": "walking_max",
+     "ranges_deg": {
+      "shoulder": [
+       86.8,
+       124.3
+      ],
+      "elbow": [
+       78.5,
+       113.5
+      ]
+     },
+     "mtu_m": 0.0697,
+     "conf": "D",
+     "src": [
+      "Rahmati2024"
+     ],
+     "note": "Rahmati: the optimal MTU length is the longest the MTU gets in walking, where the fascicle is at L0 (tendon slack = MTU - L0 cos pennation, rigid tendon)"
+    },
+    "conf": {
+     "architecture": {
+      "conf": "M",
+      "src": [
+       "Rahmati2024"
+      ],
+      "note": "Table 5 equivalent-MTU row: mass and PCSA summed over the group, lengths fitted by Rahmati's optimisation (their D from M). Specimen body mass is not restated in Table 5; not scaled to 4.0 kg"
+     },
+     "f0": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Spector1980"
+      ],
+      "note": "22.5 N/cm^2 x PCSA"
+     },
+     "fibre": {
+      "conf": "D",
+      "src": [
+       "Rahmati2024",
+       "Cheng2000"
+      ],
+      "note": "fast set scaled to Rahmati's nVmax; their tendon is rigid, ours has Cheng2000's compliance [E]"
+     }
+    },
+    "src": [
+     "Rahmati2024"
+    ]
+   }
+  ],
+  "not_read": [
+   {
+    "paper": "Sacks & Roy 1982",
+    "used": "nothing directly: pennation of SOL, MG, PLA, TA via Cui2008; thigh architecture is the [E] Prilutsky2022 hand-tuned model"
+   },
+   {
+    "paper": "Spector et al. 1980",
+    "used": "Vmax 4.8 (SOL) and 12.8 (MG) L0/s as quoted by Cheng2000; 22.5 N/cm^2 as quoted by Rahmati2024"
+   },
+   {
+    "paper": "Brown, Scott & Loeb 1996",
+    "used": "its curves only through Cheng2000 Table 1 (human-extrapolated columns); no measured force-velocity point"
+   },
+   {
+    "paper": "Zajac 1989",
+    "used": "nothing: the dimensionless form (F0, L0, L0T, Vmax units) is the standard one; tendon strain at F0 comes from Cheng2000"
+   },
+   {
+    "paper": "Rack & Westbury 1969",
+    "used": "the abstract's 'maximum active tension at about 60 deg at the ankle' (angle convention unknown), only as the lower edge of an [E] band"
+   },
+   {
+    "paper": "Burkholder & Nichols 2004 Figs. 5-6",
+    "used": "moment arm against angle not digitised; stance values only (Table 6)"
+   },
+   {
+    "paper": "Lateral gastrocnemius",
+    "used": "no architecture read (absent from Cui2008): not modelled, so ankle extensor torque misses LG"
+   }
+  ]
+ },
  "checks": [
   {
    "id": "bone_ratio_brachial",
@@ -7126,6 +8383,72 @@
    "src": [
     "MacphersonYe1998"
    ]
+  },
+  {
+   "id": "hill_soleus_vmax",
+   "metric": "soleus unloaded shortening speed of the hill model, L0/s",
+   "min": 4.3,
+   "max": 5.3,
+   "src": [
+    "Spector1980",
+    "Cheng2000"
+   ],
+   "note": "NOT_SCORED; a table check, tested in physcat::hill; Spector 4.8 L0/s +-10%"
+  },
+  {
+   "id": "hill_mg_vmax",
+   "metric": "medial gastrocnemius unloaded shortening speed of the hill model, L0/s",
+   "min": 11.5,
+   "max": 14.1,
+   "src": [
+    "Spector1980",
+    "Cheng2000"
+   ],
+   "note": "NOT_SCORED; a table check, tested in physcat::hill; Spector 12.8 L0/s +-10%"
+  },
+  {
+   "id": "hill_tendon_strain_at_f0",
+   "metric": "tendon strain from slack at F0",
+   "min": 0.03,
+   "max": 0.045,
+   "conf": "D",
+   "src": [
+    "Cheng2000"
+   ],
+   "note": "NOT_SCORED; a table check, tested in physcat::hill; Cheng Table 1 gives 3.7%; Zajac1989 not read"
+  },
+  {
+   "id": "hill_ankle_extensor_peak_nm",
+   "metric": "peak isometric ankle extension torque of SOL + MG + PLA at full activation (knee 100 deg), N m",
+   "min": 2.07,
+   "max": 3.1,
+   "conf": "D",
+   "src": [
+    "Cui2008",
+    "BurkholderNichols2004"
+   ],
+   "note": "NOT_SCORED; tested in physcat::hill; sum of Po x stance moment arm = 2.58 N m, +-20%; LG not modelled"
+  },
+  {
+   "id": "hill_soleus_best_ankle_deg",
+   "metric": "ankle angle of the soleus's peak isometric torque, deg",
+   "min": 60,
+   "max": 105,
+   "conf": "E",
+   "src": [
+    "RackWestbury1969",
+    "BurkholderNichols2004"
+   ],
+   "note": "NOT_SCORED; tested in physcat::hill; [E]: Rack & Westbury 1969 (abstract only) put soleus's best length at 'about 60 deg' ankle, convention unknown, as the lower edge; Burkholder & Nichols' 95% L0 at 110 deg puts it a little more flexed than stance, the upper edge"
+  },
+  {
+   "id": "hill_ssc_tendon_return",
+   "metric": "tendon energy returned / stored over a hop-like stretch-shorten cycle of MG",
+   "min": 0.9,
+   "max": 1.01,
+   "conf": "E",
+   "src": [],
+   "note": "NOT_SCORED; tested in physcat::hill; an [E] check: the model tendon is purely elastic, so over a periodic cycle return differs from 1 only by integration error; real tendon hysteresis (about 7-10%) was not read"
   }
  ]
 }
