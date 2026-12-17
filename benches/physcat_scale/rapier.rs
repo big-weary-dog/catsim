@@ -9,7 +9,9 @@ use rapier3d::glamx;
 use rapier3d::prelude::*;
 
 use crate::model::{self, Seg};
-use crate::{CONTROL_HZ, FRICTION, Sim};
+use catsim::bench::FRICTION;
+
+use crate::{CONTROL_HZ, Sim};
 
 fn v(a: Vec3) -> Vector {
     Vector::new(a.x, a.y, a.z)
@@ -120,7 +122,7 @@ impl Sim for Rapier {
         self.world.step();
     }
 
-    fn poses(&self) -> Vec<(Vec3, Quat)> {
+    fn poses(&mut self) -> Vec<(Vec3, Quat)> {
         self.bodies
             .iter()
             .map(|h| {
@@ -147,7 +149,7 @@ impl Sim for Rapier {
         vel[2] += dv.z;
     }
 
-    fn velocities(&self) -> Vec<Vec3> {
+    fn velocities(&mut self) -> Vec<Vec3> {
         self.bodies
             .iter()
             .map(|h| {

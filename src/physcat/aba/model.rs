@@ -65,18 +65,13 @@ fn dm3(m: Mat3) -> DMat3 {
     m.as_dmat3()
 }
 
-/// The trunk halves' capsule radius and span, as physcat's harness collides them (`mod.rs`'s
-/// `TRUNK_RADIUS_M` and `trunk_span`, private there).
-pub const TRUNK_RADIUS_M: f64 = 0.035;
+/// The trunk halves' capsule radius and span, as physcat's harness collides them (`physcat::TRUNK_RADIUS_M`
+/// and `physcat::trunk_span`), in f64.
+const TRUNK_RADIUS_M: f64 = crate::physcat::TRUNK_RADIUS_M as f64;
 
-pub fn trunk_span(seg: usize) -> (DVec3, DVec3) {
-    let rest = rest_root_space();
-    let at = |b: &str| d3(rest[b].translation) - DVec3::Y * TRUNK_RADIUS_M;
-    if seg == REAR {
-        (at("pelvis"), at("thoracolumbar"))
-    } else {
-        (at("thoracolumbar"), at("chest"))
-    }
+fn trunk_span(seg: usize) -> (DVec3, DVec3) {
+    let (a, b) = crate::physcat::trunk_span(seg);
+    (d3(a), d3(b))
 }
 
 /// Rest-pose bone positions along the midline, root space: the polylines the axial shapes follow.

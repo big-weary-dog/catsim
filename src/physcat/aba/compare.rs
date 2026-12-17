@@ -9,8 +9,7 @@ use avian3d::prelude::*;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
-use super::avian;
-use super::harness::{self, Layout};
+use super::harness;
 use super::model::{Tree, d3};
 use super::solver::{Aba, Drive, Pad, Settings};
 use super::spatial::{Force, Motion};
@@ -19,16 +18,17 @@ use crate::analysis::metrics::{footfalls, slips};
 use crate::analysis::run::Slot;
 use crate::physcat::body::BODY;
 use crate::physcat::control::{SegmentState, hinge_angle};
-use crate::physcat::{self, PHYSICS_HZ, Perturbation, SUBSTEPS, Scene, gains, muscle, scene};
+use crate::physcat::gate::{
+    HEIGHT_BACK_M, HEIGHT_BACK_S, MAX_JOINT_GAP_M, STANDING_S, fit, pelvis_y, shoulder_pair,
+};
+use crate::physcat::plant::{self, AvianCat, BoxGround, Engine, Layout, Plant, Rig};
+use crate::physcat::{
+    self, DROP_M, PHYSICS_HZ, Perturbation, Run, SUBSTEPS, Scene, gains, muscle, run_on, scene,
+};
 use crate::reference::CatReference;
 use crate::telemetry::joints::{LEGS, Limb, bone_of};
 use crate::telemetry::record::{LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry};
 
-/// G1's harness measures (`gate.rs`, private there): joint gap, how far and how soon the pelvis is back.
-const MAX_JOINT_GAP_M: f32 = 0.001;
-const HEIGHT_BACK_M: f32 = 0.01;
-const HEIGHT_BACK_S: f32 = 2.0;
-const STANDING_S: f32 = 10.0;
 /// Settled: the pelvis within this of its standing height from then on, m [E].
 const SETTLED_M: f32 = 0.001;
 
@@ -57,10 +57,6 @@ fn push_scene(mps: f32) -> Scene {
         (14.0, Perturbation::Push(Vec3::NEG_Z * mps)),
     ];
     s
-}
-
-fn pelvis_y(r: &Record) -> f32 {
-    r.bones["pelvis"].at.y
 }
 
 /// What a standing scene's record shows, measured as G1 measures it.
@@ -186,6 +182,23 @@ fn clips(telemetry: &Telemetry, name: &str, t0: f32, t1: f32) {
     }
 }
 
+/// The mean share of hinges over their muscle cap in quiet standing (1 s to the standing window's end).
+fn over_cap(run: &Run) -> f32 {
+    let quiet: Vec<f32> = run
+        .trace
+        .iter()
+        .filter(|t| (1.0..STANDING_S).contains(&t.t))
+        .map(|t| {
+            t.hinges
+                .iter()
+                .filter(|(tau, cap)| *cap > 0.0 && tau.abs() > *cap)
+                .count() as f32
+                / 17.0
+        })
+        .collect();
+    quiet.iter().sum::<f32>() / quiet.len().max(1) as f32
+}
+
 /// p-stand, and the 0.15 and 0.5 m/s pushes, on both engines with physcat's controller and gains.
 #[test]
 #[ignore = "a measurement"]
@@ -195,79 +208,45 @@ fn scenes() {
          pelvis excursion (mm) | max joint gap (mm) | ms/frame (4 steps) | G1 rule | notes |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for scene in [scene("p-stand"), push_scene(0.15), push_scene(0.5)] {
-        let run = {
+        let runs = [Engine::Avian, Engine::Aba].map(|engine| {
             let _slot = Slot::take();
-            physcat::run(&scene, gains(), true)
-        };
-        let telemetry = run.telemetry.expect("recorded");
-        let a = score(&telemetry.records, &scene, run.fell_at, run.max_joint_gap);
-        let over = run
-            .trace
-            .iter()
-            .filter(|t| (1.0..STANDING_S).contains(&t.t))
-            .map(|t| {
-                t.hinges
-                    .iter()
-                    .filter(|(tau, cap)| *cap > 0.0 && tau.abs() > *cap)
-                    .count() as f32
-                    / 17.0
-            })
-            .sum::<f32>()
-            / run
-                .trace
-                .iter()
-                .filter(|t| (1.0..STANDING_S).contains(&t.t))
-                .count()
-                .max(1) as f32;
-        text += &format!(
-            "| {} {}\n",
-            scene.name,
-            row(
-                "avian 32×3",
-                &a,
-                run.step_seconds,
-                &format!("over cap {:.1}%", over * 100.0)
-            )
-        );
-        let b_run = harness::run(&scene, gains(), Settings::default(), &Layout::default());
-        let b = score(
-            &b_run.telemetry.records,
-            &scene,
-            b_run.fell_at,
-            b_run.max_joint_gap,
-        );
-        let quiet: Vec<f32> = b_run
-            .over_cap
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| (1.0..STANDING_S).contains(&(*i as f32 / PHYSICS_HZ as f32)))
-            .map(|(_, o)| *o)
-            .collect();
-        let over = quiet.iter().sum::<f32>() / quiet.len().max(1) as f32;
-        text += &format!(
-            "| {} {}\n",
-            scene.name,
-            row(
-                "ABA 2 substeps",
-                &b,
-                b_run.step_seconds,
-                &format!(
-                    "over cap {:.1}%; solver {:.3} ms/frame; deepest paw {:.1} µm",
-                    over * 100.0,
-                    b_run.solver_seconds * 4e3,
-                    b_run.max_penetration * 1e6
+            run_on(engine, &scene, gains(), DROP_M, &Layout::default(), true)
+        });
+        for run in &runs {
+            let telemetry = run.telemetry.as_ref().expect("recorded");
+            let s = score(&telemetry.records, &scene, run.fell_at, run.max_joint_gap);
+            let (engine, extra) = match run.engine {
+                Engine::Avian => ("avian 32×3", String::new()),
+                Engine::Aba => (
+                    "ABA 2 substeps",
+                    format!(
+                        "; solver {:.3} ms/frame; deepest paw {:.1} µm",
+                        run.solver_seconds * 4e3,
+                        run.max_penetration.unwrap_or(0.0) * 1e6
+                    ),
+                ),
+            };
+            text += &format!(
+                "| {} {}\n",
+                scene.name,
+                row(
+                    engine,
+                    &s,
+                    run.step_seconds,
+                    &format!("over cap {:.1}%{extra}", over_cap(run) * 100.0)
                 )
-            )
-        );
+            );
+        }
+        let [a, b] = runs.map(|r| r.telemetry.expect("recorded"));
         let (t0, t1) = match scene.perturbations.first() {
             Some((at, _)) => (at - 0.5, at + 3.5),
             None => (0.0, 4.0),
         };
-        clips(&telemetry, &format!("{}-avian", scene.name), t0, t1);
-        clips(&b_run.telemetry, &format!("{}-aba", scene.name), t0, t1);
+        clips(&a, &format!("{}-avian", scene.name), t0, t1);
+        clips(&b, &format!("{}-aba", scene.name), t0, t1);
         if scene.name == "p-stand" {
-            clips(&telemetry, "p-stand-drop-avian", 0.0, 2.0);
-            clips(&b_run.telemetry, "p-stand-drop-aba", 0.0, 2.0);
+            clips(&a, "p-stand-drop-avian", 0.0, 2.0);
+            clips(&b, "p-stand-drop-aba", 0.0, 2.0);
         }
     }
     write("scenes", &text);
@@ -329,7 +308,7 @@ fn ledge() {
             DQuat::IDENTITY,
         )
         .with_friction(Friction::new(physcat::FRICTION));
-        let boxes = vec![harness::ground(), ledge];
+        let boxes = vec![plant::ground(), ledge];
         let scene = Scene {
             name: "p-ledge",
             seconds: 6.0,
@@ -364,76 +343,47 @@ fn ledge() {
                 past,
             )
         };
-        let a = {
-            let _slot = Slot::take();
-            avian::run(&scene, gains(), &boxes, top, Vec3::ZERO)
-        };
-        let (st, slip, deep, past) = measure(&a.telemetry.records);
-        text += &format!(
-            "| {:.0} | avian 32×3 | {} | {:.1} | {:.2} | {:.2} | {:.1} | {:.3} |\n",
-            overhang * 1e3,
-            opt(a.fell_at),
-            st * 1e3,
-            slip * 1e3,
-            deep * 1e3,
-            past,
-            a.step_seconds * 4e3
-        );
         let layout = Layout {
             boxes: boxes.clone(),
             offset: Vec3::ZERO,
             floor: top,
         };
-        let mut b = harness::run(&scene, gains(), Settings::default(), &layout);
-        // The ledge does not move: the harness moves the first box with the scene's platform, here none.
-        b.telemetry.scene = format!("p-ledge-{:.0}mm-aba", overhang * 1e3);
-        let (st, slip, deep, past) = measure(&b.telemetry.records);
+        let [a, b] = [Engine::Avian, Engine::Aba].map(|engine| {
+            let _slot = Slot::take();
+            let run = run_on(engine, &scene, gains(), DROP_M, &layout, true);
+            (
+                run.step_seconds,
+                run.fell_at,
+                run.telemetry.expect("recorded"),
+            )
+        });
+        let (st, slip, deep, past) = measure(&a.2.records);
         text += &format!(
-            "| {:.0} | ABA 2 substeps | {} | {:.1} | {:.2} | {:.2} | {:.1} | {:.3} |\n",
+            "| {:.0} | avian 32×3 | {} | {:.1} | {:.2} | {:.2} | {:.1} | {:.3} |\n",
             overhang * 1e3,
-            opt(b.fell_at),
+            opt(a.1),
             st * 1e3,
             slip * 1e3,
             deep * 1e3,
             past,
-            b.step_seconds * 4e3
+            a.0 * 4e3
+        );
+        let (st, slip, deep, past) = measure(&b.2.records);
+        text += &format!(
+            "| {:.0} | ABA 2 substeps | {} | {:.1} | {:.2} | {:.2} | {:.1} | {:.3} |\n",
+            overhang * 1e3,
+            opt(b.1),
+            st * 1e3,
+            slip * 1e3,
+            deep * 1e3,
+            past,
+            b.0 * 4e3
         );
         let tag = format!("p-ledge-{:+.0}mm", overhang * 1e3);
-        clips(&a.telemetry, &format!("{tag}-avian"), 2.5, 6.0);
-        clips(&b.telemetry, &format!("{tag}-aba"), 2.5, 6.0);
+        clips(&a.2, &format!("{tag}-avian"), 2.5, 6.0);
+        clips(&b.2, &format!("{tag}-aba"), 2.5, 6.0);
     }
     write("ledge", &text);
-}
-
-/// Fits θ[n+1] = a·θ[n] + b·θ[n−1] over a free decay and maps its poles to continuous time: ω and the
-/// damping rate c/I (`gate.rs`'s `fit`, private there).
-fn fit(theta: &[f64], rate: f64) -> (f64, f64) {
-    let (mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for w in theta[2..].windows(3) {
-        let (x, y, z) = (w[1], w[0], w[2]);
-        sxx += x * x;
-        sxy += x * y;
-        syy += y * y;
-        sxz += x * z;
-        syz += y * z;
-    }
-    let det = sxx * syy - sxy * sxy;
-    let a = (sxz * syy - syz * sxy) / det;
-    let b = (sxx * syz - sxy * sxz) / det;
-    let dt = 1.0 / rate;
-    let sum_s = (-b).ln() / dt;
-    let disc = a * a + 4.0 * b;
-    let prod_s = if disc >= 0.0 {
-        let z1 = (a + disc.sqrt()) / 2.0;
-        let z2 = (a - disc.sqrt()) / 2.0;
-        (z1.ln() / dt) * (z2.ln() / dt)
-    } else {
-        let r = (-b).sqrt();
-        let arg = ((a / 2.0) / r).acos();
-        let (re, im) = (r.ln() / dt, arg / dt);
-        re * re + im * im
-    };
-    (prod_s.sqrt(), -sum_s)
 }
 
 /// The left shoulder pair (fore carrier and humerus) in zero gravity under a torque pair `torque` until
@@ -490,7 +440,7 @@ fn pair_aba(
     out
 }
 
-/// The same pair on avian with the harness's motor setting (`motor_setting`), at `hz` × `substeps`, as
+/// The same pair on avian with the harness's motor setting (`motor_setting`), at `hz` × `substeps`:
 /// `gate.rs`'s `shoulder_pair`.
 fn pair_avian(
     k: f32,
@@ -501,78 +451,20 @@ fn pair_avian(
     substeps: u32,
     steps: usize,
 ) -> Vec<f64> {
-    let (parent, child) = (BODY.index("fore_carrier_l"), BODY.index("humerus_l"));
-    let hinge = BODY.segments[child].hinge.expect("hinge");
-    let mut app = avian::app(0.0, substeps, hz);
-    let h = (1.0 / (hz * f64::from(substeps))) as f32;
-    let axis = hinge.axis;
-    let w_sum = [parent, child]
-        .map(|i| BODY.segments[i].inertia.inverse().mul_vec3(axis).dot(axis))
-        .iter()
-        .sum::<f32>();
-    let (frequency, damping_ratio) = muscle::motor_setting(k, c, w_sum, h);
-    let world = app.world_mut();
-    let spawn = |world: &mut World, i: usize, t: f32| {
-        let seg = &BODY.segments[i];
-        world
-            .spawn((
-                RigidBody::Dynamic,
-                Position(seg.origin),
-                Mass(seg.mass),
-                AngularInertia::from_mat3_unchecked(seg.inertia),
-                CenterOfMass(seg.com - seg.origin),
-                NoAutoMass,
-                NoAutoAngularInertia,
-                NoAutoCenterOfMass,
-                SleepingDisabled,
-                ConstantTorque(axis * t),
-                Transform::from_translation(seg.origin),
-            ))
-            .id()
-    };
-    let a = spawn(world, parent, -torque);
-    let b = spawn(world, child, torque);
-    world.spawn(
-        RevoluteJoint::new(a, b)
-            .with_local_anchor1(BODY.segments[child].origin - BODY.segments[parent].origin)
-            .with_local_anchor2(Vec3::ZERO)
-            .with_hinge_axis(axis)
-            .with_position_iterations(physcat::JOINT_ITERATIONS)
-            .with_motor(
-                AngularMotor::new(MotorModel::SpringDamper {
-                    frequency,
-                    damping_ratio,
-                })
-                .with_target_position(0.0)
-                .with_max_torque(1e6),
-            ),
-    );
-    let mut out = Vec::with_capacity(steps);
-    for n in 0..steps {
-        if n == release {
-            for e in [a, b] {
-                app.world_mut()
-                    .get_mut::<ConstantTorque>(e)
-                    .expect("torque")
-                    .0 = Vec3::ZERO;
-            }
-        }
-        app.update();
-        let w = app.world();
-        let mut s: Vec<SegmentState> = BODY
-            .segments
-            .iter()
-            .map(|seg| SegmentState {
-                pos: seg.origin,
-                ..default()
-            })
-            .collect();
-        for (i, e) in [(parent, a), (child, b)] {
-            s[i] = avian::states(w, &[e])[0];
-        }
-        out.push(f64::from(hinge_angle(&BODY, &s, child).0));
-    }
-    out
+    shoulder_pair(
+        k,
+        c,
+        0.0,
+        torque,
+        release,
+        hz,
+        substeps,
+        steps,
+        muscle::motor_setting,
+    )
+    .into_iter()
+    .map(f64::from)
+    .collect()
 }
 
 /// The slow decay rate of an overdamped release, 1/s: a log-linear fit over the samples (the fast pole,
@@ -699,6 +591,26 @@ fn motor() {
     write("motor", &text);
 }
 
+/// One step of a run: the segments after it, the commands it ran and the ground's mean force on each paw
+/// over it.
+struct Step {
+    segments: Vec<SegmentState>,
+    commands: Vec<Option<muscle::Command>>,
+    grf: [Vec3; 4],
+}
+
+/// A recorded run's steps, from its trace: each row's commands, with the next row's segments and forces.
+fn log(run: &Run) -> Vec<Step> {
+    run.trace
+        .windows(2)
+        .map(|w| Step {
+            segments: w[1].segments.clone(),
+            commands: w[0].commands.clone(),
+            grf: w[1].grf,
+        })
+        .collect()
+}
+
 /// The static torque segment `j`'s hinge carries (Featherstone 2008 §5.3's backward pass, with no inertial
 /// terms): minus the moment about its pivot, along its axis, of its subtree's weight and the ground's
 /// force on the paws below it.
@@ -735,11 +647,17 @@ fn in_situ() {
     let body = &*BODY;
     let mut s = scene("p-stand");
     s.seconds = STANDING_S;
-    let a = {
+    let [a, b] = [Engine::Avian, Engine::Aba].map(|engine| {
         let _slot = Slot::take();
-        avian::run(&s, gains(), &[harness::ground()], 0.0, Vec3::ZERO).log
-    };
-    let b = harness::run(&s, gains(), Settings::default(), &Layout::default()).log;
+        log(&run_on(
+            engine,
+            &s,
+            gains(),
+            DROP_M,
+            &Layout::default(),
+            true,
+        ))
+    });
     let groups = [
         muscle::Group::Lumbar,
         muscle::Group::Scapula,
@@ -755,7 +673,7 @@ fn in_situ() {
         "Quiet standing, 2–10 s of p-stand, mean over the group's hinges and steps (N·m); the ratio is carried over asked.\n\n\
          | hinge group | avian asked | avian carried | avian ratio | avian past a limit | ABA asked | ABA carried | ABA ratio | ABA at a limit |\n|---|---|---|---|---|---|---|---|---|\n",
     );
-    let mean = |log: &[harness::Step], group: muscle::Group| {
+    let mean = |log: &[Step], group: muscle::Group| {
         let (mut asked, mut held, mut n, mut limited) = (0.0f32, 0.0f32, 0, 0);
         for (k, step) in log.iter().enumerate() {
             if !(2.0..STANDING_S).contains(&(k as f32 / PHYSICS_HZ as f32)) {
@@ -793,8 +711,8 @@ fn in_situ() {
             bl * 100.0
         );
     }
-    let support = |log: &[harness::Step]| {
-        let quiet: Vec<&harness::Step> = log
+    let support = |log: &[Step]| {
+        let quiet: Vec<&Step> = log
             .iter()
             .enumerate()
             .filter(|(k, _)| (2.0..STANDING_S).contains(&(*k as f32 / PHYSICS_HZ as f32)))
@@ -932,15 +850,26 @@ fn energy() {
             }
         }
     }
-    let mut app = avian::app(0.0, SUBSTEPS, PHYSICS_HZ);
     let pose: Vec<(Vec3, Quat)> = start_vel.iter().map(|s| (s.pos, s.rot)).collect();
-    let cat = avian::spawn_cat(app.world_mut(), &pose, Some(&start_vel), false, false);
-    let e0 = avian_energy(&avian::states(app.world(), &cat.bodies));
+    let mut cat = AvianCat::new(
+        &BODY,
+        &pose,
+        Some(&start_vel),
+        &[],
+        Rig {
+            gravity: Some(0.0),
+            paws: false,
+            trunk: false,
+            limits: false,
+            ..Rig::default()
+        },
+    );
+    let e0 = avian_energy(&cat.states());
     let (mut at1, mut worst, mut gap) = (0.0, 0.0f64, 0.0f32);
     let t = Instant::now();
     for s in 0..steps {
-        app.update();
-        let st = avian::states(app.world(), &cat.bodies);
+        cat.step();
+        let st = cat.states();
         let e = avian_energy(&st) / e0;
         worst = worst.max((e - 1.0).abs());
         if s + 1 == PHYSICS_HZ as usize {
@@ -956,7 +885,7 @@ fn energy() {
         }
     }
     let ms = t.elapsed().as_secs_f64() / steps as f64 * 4e3;
-    let e = avian_energy(&avian::states(app.world(), &cat.bodies)) / e0;
+    let e = avian_energy(&cat.states()) / e0;
     text += &format!(
         "| avian | 240 Hz × {SUBSTEPS} × {} passes | {at1:.4} | {e:.4} | {worst:.4} | {:.3} | {ms:.3} |\n",
         physcat::JOINT_ITERATIONS,
@@ -984,7 +913,7 @@ fn cost() {
                     ..Settings::default()
                 };
                 let mut aba =
-                    harness::stance(tree.clone(), settings, vec![harness::ground()], Vec3::ZERO);
+                    harness::stance(tree.clone(), settings, vec![plant::ground()], Vec3::ZERO);
                 let y0 = aba.root_at.y;
                 let t = Instant::now();
                 let steps = (4.0 * PHYSICS_HZ) as usize;
@@ -1007,31 +936,6 @@ fn cost() {
         }
     }
     write("cost", &text);
-}
-
-/// The avian rig against `physcat::run` on 4 s of p-stand: the same cat on the same ground should stand
-/// at the same height, so the ledge's avian numbers are the harness's.
-#[test]
-#[ignore = "a measurement"]
-fn rig_matches_harness() {
-    let mut s = scene("p-stand");
-    s.seconds = 4.0;
-    let a = avian::run(&s, gains(), &[harness::ground()], 0.0, Vec3::ZERO);
-    let b = physcat::run(&s, gains(), true);
-    let pelvis = |r: &[Record]| pelvis_y(r.last().expect("records"));
-    let (pa, pb) = (
-        pelvis(&a.telemetry.records),
-        pelvis(&b.telemetry.expect("recorded").records),
-    );
-    write(
-        "rig",
-        &format!(
-            "avian rig pelvis at 4 s {:.2} mm, physcat::run {:.2} mm",
-            pa * 1e3,
-            pb * 1e3
-        ),
-    );
-    assert!((pa - pb).abs() < 1e-3, "{pa} vs {pb}");
 }
 
 /// Drop landings: the cat held by the stance law (no controller, no reflexes) falls 30–90 cm onto the
@@ -1059,7 +963,7 @@ fn landing() {
                     let mut aba = harness::stance(
                         tree.clone(),
                         settings,
-                        vec![harness::ground()],
+                        vec![plant::ground()],
                         Vec3::Y * cm as f32 / 100.0,
                     );
                     let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * settings.gravity;
@@ -1105,7 +1009,7 @@ fn landing() {
 /// limb chains.
 fn limp_drop(tree: Tree, settings: Settings) -> Aba {
     let obstacles = vec![
-        harness::ground(),
+        plant::ground(),
         Obstacle::cuboid(
             DVec3::new(0.0, 0.05, -0.6),
             DVec3::new(1.0, 0.1, 1.0),
@@ -1193,7 +1097,7 @@ fn sweeps() {
                     let mut aba = if limp {
                         limp_drop(tree.clone(), settings)
                     } else {
-                        harness::stance(tree.clone(), settings, vec![harness::ground()], Vec3::ZERO)
+                        harness::stance(tree.clone(), settings, vec![plant::ground()], Vec3::ZERO)
                     };
                     let (mut res, mut rows, mut sweeps, mut solves) =
                         (Vec::new(), 0, 0usize, 0usize);
@@ -1292,7 +1196,7 @@ fn limp_clips() {
                 &bones,
                 root,
                 None,
-                &harness::BoxGround(&aba.obstacles),
+                &BoxGround(&aba.obstacles),
                 &mut last,
             );
             record.state = "Physcat".into();

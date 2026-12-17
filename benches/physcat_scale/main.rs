@@ -8,12 +8,12 @@
 //! `--quick` runs the 18-body cat only; `--only avian|rapier|ABA` one engine. `PHYSCAT_SCALE_TRACE=1` prints
 //! each run's root height, trunk tilt, gap and sink every quarter second. With `--out` it writes `results.md`, `results.csv` and `scale.png` there.
 //!
-//! Engines: avian3d as physcat uses it (`avian`), rapier3d multibodies (`rapier`), and a minimal own
-//! articulated-body solver (`aba`). Reported in `benches/physcat_scale/REPORT.md`.
+//! Engines: physcat's own two, stepped through its plant seam (`physcat`): avian3d as physcat runs it and
+//! physcat's articulated-body solver (ABA); and rapier3d multibodies (`rapier`) as a reference. Reported
+//! in `benches/physcat_scale/REPORT.md`.
 
-mod aba;
-mod avian;
 mod model;
+mod physcat;
 mod rapier;
 
 use std::fmt::Write as _;
@@ -31,8 +31,6 @@ pub const STEPS_PER_FRAME: usize = 4;
 const SCENE_S: f32 = 4.0;
 const PUSH_S: f32 = 1.0;
 const PUSH_MPS: f32 = 0.15;
-/// Paw and ground friction (physcat `FRICTION`).
-pub const FRICTION: f32 = 1.0;
 /// physcat's G1 joint gap limit, m (design §8, `gate.rs` `MAX_JOINT_GAP_M`).
 const MAX_JOINT_GAP_M: f32 = 0.001;
 /// The game's physics budget per 60 Hz frame, ms (the brief).
@@ -45,11 +43,11 @@ pub trait Sim {
     /// One 240 Hz control step: set the hinge targets for time `t`, then step the physics.
     fn step(&mut self, t: f32);
     /// Each body's frame (its hinge) in world space.
-    fn poses(&self) -> Vec<(Vec3, Quat)>;
+    fn poses(&mut self) -> Vec<(Vec3, Quat)>;
     /// Adds `dv` to every body's velocity.
     fn push(&mut self, dv: Vec3);
     /// Each body's centre of mass velocity.
-    fn velocities(&self) -> Vec<Vec3>;
+    fn velocities(&mut self) -> Vec<Vec3>;
 }
 
 /// One run's measures.
@@ -252,7 +250,7 @@ fn main() {
             }
             let setting = format!("{substeps} substeps × {iterations} joint passes");
             results.push(run("avian", setting, &segs, push_mps, || {
-                avian::Avian::new(&segs, substeps, iterations)
+                physcat::avian(&segs, substeps, iterations)
             }));
         }
         for (iterations, pgs) in [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2)] {
@@ -269,8 +267,8 @@ fn main() {
                 break;
             }
             let setting = format!("{substeps} substeps");
-            results.push(run("own ABA", setting, &segs, push_mps, || {
-                aba::Aba::new(&segs, substeps)
+            results.push(run("physcat ABA", setting, &segs, push_mps, || {
+                physcat::aba(&segs, substeps)
             }));
         }
     }
@@ -281,7 +279,7 @@ fn main() {
     if wanted("avian") {
         let _ = writeln!(md);
         for substeps in [4, 32] {
-            let ms = avian::empty_ms_per_frame(substeps, 240, REPEATS);
+            let ms = physcat::empty_avian_ms_per_frame(substeps, 240, REPEATS);
             let line = format!(
                 "avian with an empty world (ground only), {substeps} substeps: {ms:.3} ms/frame"
             );
@@ -333,7 +331,7 @@ fn plot(results: &[Outcome], path: &std::path::Path) {
     let engines = [
         ("avian", RGBColor(31, 100, 200)),
         ("rapier multibody", RGBColor(220, 90, 40)),
-        ("own ABA", RGBColor(40, 150, 70)),
+        ("physcat ABA", RGBColor(40, 150, 70)),
     ];
     let (w, h) = (1600u32, 700u32);
     let mut rgb = vec![255u8; (w * h * 3) as usize];

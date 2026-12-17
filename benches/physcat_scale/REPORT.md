@@ -5,6 +5,34 @@ both through `heavy`, at commit da4bba3 plus this bench. Measured 17 Dec 2026 on
 load average 14-15 while it ran), so the costs are the quietest of three runs and still noisy. Whole-run
 repeats of the same setting differed by up to ±30%.
 
+## Since the plant seam (17 Dec 2026)
+
+The bench no longer carries its own avian rig or its own ABA. Its `avian` and `physcat ABA` engines are
+physcat's own, stepped through physcat's `Plant` (`physcat.rs`, via the `catsim` library), so the bench
+measures the code the game runs. rapier stays as the reference. Same scenes and cats; the shots folder holds
+`bench/quiet` and `bench/push` (`results.md`, `results.csv`, `scale.png`).
+
+Cheapest stable setting, ms per 60 Hz frame (median), quiet scene, against the numbers the ABA report
+quotes (`src/physcat/aba/REPORT.md`, avian 32 × 3):
+
+| bodies | avian 32 × 3, then | avian 32 × 3, now | physcat ABA, 2 substeps | physcat ABA, 16 substeps |
+|---|---|---|---|---|
+| 18 | 2.69 | 2.23 (gap 0.041 mm) | 0.071 (gap 0, sink 0.02 mm) | 0.57 |
+| 24 | | 2.78 (gap 0.037 mm) | 0.084 | 0.67 |
+| 31 | 4.22 | 3.30 (gap 0.047 mm) | 0.103 | 0.83 |
+
+- avian through `AvianCat` lands where the bench's copy did: gap 0.041 mm against 0.042, sink 1.84 mm, root
+  drop 28.9 mm against 28.8. Below 32 substeps it still folds at every size. The cost is lower than the old
+  rows on a quieter machine, not from the change; the empty world cost 0.78-0.88 ms/frame this run.
+- physcat's ABA (rigid contact through avian's narrowphase, PGS) costs 2-3× the old penalty-spring copy
+  (0.024-0.053 ms) and is still 20-30× under the budget. It stands at every setting in both scenes, its paws
+  sink 0.02 mm (2.6-2.8 mm with the penalty springs), and the root drop is 26.0 mm at every size.
+- Push scene: avian still falls at every setting (at 32 × 3 the gap stays 0.16-0.20 mm, the cat tips);
+  physcat's ABA stands at every setting and size.
+
+The sections below are the original measurements and engines (the `own ABA` rows are the deleted
+penalty-contact copy).
+
 ## What it runs
 
 - **Cats** (`model.rs`). 18 bodies is physcat's `BODY`, copied number for number. The 24- and 31-body cats
@@ -29,7 +57,7 @@ repeats of the same setting differed by up to ±30%.
   - Whether it stood (finite, trunk up, root within 30% of its start height).
   - "Stable" = stood and gap under physcat's G1 limit of 1 mm (design §8, `MAX_JOINT_GAP_M`).
 - **Engines:**
-  - `avian`: catsim's patched avian3d as physcat uses it. One body per segment, XPBD revolute joints with
+  - `avian`: catsim's patched avian3d as physcat uses it (now physcat's own `AvianCat`). One body per segment, XPBD revolute joints with
     spring-damper motors mapped by physcat's `motor_setting`, and `position_iterations` passes per substep
     (the "more solver iterations" knob).
   - `rapier multibody`: rapier3d 0.36 multibody joints, reduced coordinates with force-based motors. It forms
