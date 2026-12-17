@@ -76,6 +76,42 @@ pub const NOT_SCORED: &[(&str, &str)] = &[
     ("walk_trot_transition", "needs a speed sweep"),
     ("trot_gallop_transition", "needs a speed sweep"),
     ("halfbound_hind_sep", "no half-bound scene"),
+    (
+        "jump_takeoff_angle_ledge",
+        "no scene measures the take-off angle yet",
+    ),
+    (
+        "jump_apex_matches_takeoff",
+        "no scene measures the apex against take-off velocity yet",
+    ),
+    (
+        "landing_peak_vgrf_fore_30cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_hind_30cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_fore_90cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_peak_vgrf_hind_90cm",
+        "no scene measures per-limb ground force yet",
+    ),
+    (
+        "landing_elbow_rom_1m",
+        "no 1 m drop scene measures the elbow range yet",
+    ),
+    (
+        "landing_preactivation_lead",
+        "no model of muscle activation before touchdown",
+    ),
+    (
+        "righting_front_turn_before_rear",
+        "no scene measures per-half rotation yet",
+    ),
 ];
 
 const G: f64 = 9.81;

@@ -69,9 +69,11 @@
   "McKinley1983": "McKinley PA, Smith JL, Gregor RJ (1983) Responses of elbow extensors to landing forces during jump downs in cats. Exp Brain Res 49:218-228",
   "KaneScher1969": "Kane TR, Scher MP (1969) A dynamical explanation of the falling cat phenomenon. Int J Solids Struct 5:663-670",
   "Jusufi2011": "Jusufi A, Zeng Y, Full RJ, Dudley R (2011) Aerial righting reflexes in flightless animals. Integr Comp Biol 51:937",
+  "Marey1894": "Marey EJ (1894) Des mouvements que certains animaux ex\u00e9cutent pour retomber sur leurs pieds, lorsqu'ils sont pr\u00e9cipit\u00e9s d'un lieu \u00e9lev\u00e9. Comptes Rendus Acad Sci 119:714-717 (read in full, Internet Archive OCR of vol. 119)",
+  "Vnuk2004": "Vnuk D, Pirki\u0107 B et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312. PMC10822212 (read in full; clinical, not a righting study)",
+  "Maxwell1894": "Maxwell JC, letter quoted by Campbell & Garnett (1999) p.499, via en.wikipedia.org/wiki/Falling_cat_problem (secondary; anecdote)",
   "Higurashi2026": "Higurashi Y et al. (2025/2026) torsional flexibility of the cat thoracic spine and falling-cat righting, Anat Rec doi:10.1002/ar.70165 (timings via press coverage)",
   "WhitneyMehlhaff1987": "Whitney WO, Mehlhaff CJ (1987) High-rise syndrome in cats. JAVMA 191:1399-1403",
-  "Vnuk2004": "Vnuk D et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312",
   "Rivers2014": "Rivers TJ et al. (2014) Gaze shifts and fixations dominate gaze behavior of walking cats. Neuroscience 275:477. PMC4169884",
   "Ruhland2013": "Ruhland JL, Yin TCT, Tollin DJ (2013) Gaze shifts to auditory and visual stimuli in cats. JARO 14:731. PMC3767881",
   "Walker1998": "Walker C, Vierck CJ, Ritz LA (1998) Balance in the cat: role of the tail and effects of sacrocaudal transection. Behav Brain Res 91:41-47",
@@ -2830,6 +2832,66 @@
    "conf": "E",
    "note": "secondary summary of Zomlefer/Zajac; ankle dips ~20 deg early in launch then extends"
   },
+  "takeoff_speed_vs_com_rise": {
+   "rise_m": [
+    0.3,
+    0.45,
+    0.6,
+    0.75,
+    0.86
+   ],
+   "speed_mps": [
+    2.43,
+    2.97,
+    3.43,
+    3.84,
+    4.11
+   ],
+   "conf": "D",
+   "src": [
+    "physics",
+    "HarrisSteudel2002"
+   ],
+   "note": "v = sqrt(2 g h), ballistic; 0.86 m is the best cat's rise in HarrisSteudel2002 (v 4.11 m/s)"
+  },
+  "propulsion_epochs": {
+   "epochs": [
+    "preparatory",
+    "launching"
+   ],
+   "launch_s": 0.15,
+   "hind_force_profile": "identical stereotyped profile in both hind limbs during launch; preparatory phase (crouch) varies",
+   "hind_extensors_fully_activated": true,
+   "conf": "M",
+   "src": [
+    "Zajac1981"
+   ],
+   "note": "abstract only; full text paywalled"
+  },
+  "determinants_of_takeoff_speed": {
+   "n_cats": 18,
+   "explained_by": [
+    "hind limb length (+)",
+    "fat mass relative to lean mass (-)"
+   ],
+   "not_explained_by": [
+    "extensor muscle mass relative to lean mass",
+    "fast-twitch fibre content"
+   ],
+   "conf": "M",
+   "src": [
+    "HarrisSteudel2002"
+   ],
+   "note": "summary only; full text paywalled"
+  },
+  "not_read": {
+   "items": [
+    "Zajac1981 full text: crouch depth, take-off angle, peak GRF in BW, EMG onset times",
+    "HarrisSteudel2002 full text: mass, crouch, take-off angle",
+    "Zomlefer/Zajac 1984 and Zajac 1993: joint angle series"
+   ],
+   "note": "paywalled, only abstracts read; joint_angles_deg, takeoff_angle_deg and peak GRF below remain [E]/[D] and have no measured replacement"
+  },
   "forelimbs": "leave the ground first in a vertical jump, trunk pitches nose-up; no measured forelimb push",
   "crouch_prep_s": {
    "value": 0.4,
@@ -2980,6 +3042,407 @@
     "Wu2019"
    ]
   },
+  "wu2019_design": {
+   "n_cats": 5,
+   "mass_kg": [
+    3.6,
+    0.35
+   ],
+   "heights_m": [
+    1.0,
+    1.2,
+    1.4,
+    1.6,
+    1.8,
+    2.0
+   ],
+   "protocol": "self-initiated jump-downs from platform onto pressure mat",
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ]
+  },
+  "wu2019_peak_vgrf_n_per_kg": {
+   "fore": {
+    "1.0": 29.44,
+    "1.2": 30.13,
+    "1.4": 32.53,
+    "1.6": 36.05,
+    "1.8": 39.58,
+    "2.0": 45.94
+   },
+   "hind": {
+    "1.0": 4.27,
+    "1.2": 7.77,
+    "1.4": 8.72,
+    "1.6": 13.04,
+    "1.8": 20.43,
+    "2.0": 26.64
+   },
+   "sd_fore": {
+    "1.0": 8.39,
+    "2.0": 11.34
+   },
+   "sd_hind": {
+    "1.0": 1.64,
+    "2.0": 7.41
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ],
+   "note": "Wu Table 1, one fore (RF) and one hind (RH) limb; header is N/kg although methods say multiples of BW, so BW = value/9.81 is [D] and is far above Wang2019 values at lower drops; unit ambiguity unresolved, do not use as a band"
+  },
+  "wang2019_design": {
+   "n_cats": 7,
+   "mass_kg": [
+    4.0,
+    0.8
+   ],
+   "heights_m": [
+    0.3,
+    0.5,
+    0.7,
+    0.9
+   ],
+   "protocol": "passive drop from flip board, 5 trials per height",
+   "conf": "M",
+   "src": [
+    "Wang2019"
+   ]
+  },
+  "wang2019_peak_vgrf_pct_bw_mean_sd": {
+   "fore_right": {
+    "30cm": [
+     76.51,
+     5.12
+    ],
+    "50cm": [
+     104.51,
+     9.23
+    ],
+    "70cm": [
+     117.47,
+     8.95
+    ],
+    "90cm": [
+     149.74,
+     9.57
+    ]
+   },
+   "fore_left": {
+    "30cm": [
+     75.47,
+     7.83
+    ],
+    "50cm": [
+     94.64,
+     9.05
+    ],
+    "70cm": [
+     106.11,
+     7.04
+    ],
+    "90cm": [
+     125.77,
+     8.09
+    ]
+   },
+   "hind_right": {
+    "30cm": [
+     60.79,
+     1.7
+    ],
+    "50cm": [
+     82.56,
+     2.5
+    ],
+    "70cm": [
+     98.81,
+     9.11
+    ],
+    "90cm": [
+     120.21,
+     7.66
+    ]
+   },
+   "hind_left": {
+    "30cm": [
+     62.18,
+     1.53
+    ],
+    "50cm": [
+     83.77,
+     2.54
+    ],
+    "70cm": [
+     103.57,
+     8.64
+    ],
+    "90cm": [
+     117.92,
+     2.54
+    ]
+   },
+   "conf": "M",
+   "src": [
+    "Wang2019"
+   ],
+   "note": "Wang Table 2; fore > hind at every height; the fore_right/left asymmetry grows with height"
+  },
+  "wang2019_contact_area_cm2": {
+   "fore": {
+    "30cm": 5.71,
+    "50cm": 6.11,
+    "70cm": 6.65,
+    "90cm": 7.3
+   },
+   "hind": {
+    "30cm": 7.67,
+    "50cm": 8.25,
+    "70cm": 9.97,
+    "90cm": 9.64
+   },
+   "conf": "M",
+   "src": [
+    "Wang2019"
+   ]
+  },
+  "wu2019_buffer_and_gap_ms_mean_sd": {
+   "1.0": {
+    "fore": [
+     47.29,
+     1.56
+    ],
+    "hind": [
+     33.67,
+     4.27
+    ],
+    "fore_to_hind": [
+     60.0,
+     8.22
+    ]
+   },
+   "1.2": {
+    "fore": [
+     46.18,
+     2.28
+    ],
+    "hind": [
+     40.33,
+     3.62
+    ],
+    "fore_to_hind": [
+     30.26,
+     6.31
+    ]
+   },
+   "1.4": {
+    "fore": [
+     48.67,
+     1.09
+    ],
+    "hind": [
+     42.28,
+     1.91
+    ],
+    "fore_to_hind": [
+     27.57,
+     5.24
+    ]
+   },
+   "1.6": {
+    "fore": [
+     47.33,
+     3.62
+    ],
+    "hind": [
+     53.67,
+     2.13
+    ],
+    "fore_to_hind": [
+     23.33,
+     7.1
+    ]
+   },
+   "1.8": {
+    "fore": [
+     46.96,
+     1.33
+    ],
+    "hind": [
+     57.0,
+     5.84
+    ],
+    "fore_to_hind": [
+     17.42,
+     8.99
+    ]
+   },
+   "2.0": {
+    "fore": [
+     48.21,
+     2.77
+    ],
+    "hind": [
+     59.19,
+     4.38
+    ],
+    "fore_to_hind": [
+     -10.0,
+     10.57
+    ]
+   },
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ],
+   "note": "Wu Table 2"
+  },
+  "wu2019_rom_deg_by_height": {
+   "order": [
+    "fore_paw_to_ground",
+    "wrist",
+    "elbow",
+    "hind_paw_to_ground",
+    "ankle",
+    "knee"
+   ],
+   "1.0": [
+    52.03,
+    49.86,
+    68.25,
+    15.84,
+    30.64,
+    37.13
+   ],
+   "1.2": [
+    47.83,
+    34.16,
+    78.49,
+    20.51,
+    41.22,
+    56.75
+   ],
+   "1.4": [
+    45.82,
+    31.35,
+    80.93,
+    26.51,
+    42.52,
+    61.7
+   ],
+   "1.6": [
+    39.99,
+    30.41,
+    88.9,
+    32.61,
+    43.4,
+    73.9
+   ],
+   "1.8": [
+    37.18,
+    32.97,
+    90.12,
+    34.29,
+    43.62,
+    74.07
+   ],
+   "2.0": [
+    36.08,
+    46.08,
+    97.76,
+    46.7,
+    70.89,
+    120.26
+   ],
+   "elbow_sd_1.0": 11.93,
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ],
+   "note": "Wu Table 3, range of motion during buffering, not touchdown or peak angles; touchdown/peak flexion angles are graphs only (Fig. 4) and shoulder/hip ROM are not reported"
+  },
+  "wu2019_joint_work_j_per_kg": {
+   "order": [
+    "wrist",
+    "elbow",
+    "shoulder",
+    "ankle",
+    "knee",
+    "hip"
+   ],
+   "1.0": [
+    2.1696,
+    7.7547,
+    1.3223,
+    0.2714,
+    0.1552,
+    0.61
+   ],
+   "1.2": [
+    2.6243,
+    9.661,
+    1.0907,
+    0.6408,
+    0.1184,
+    1.0944
+   ],
+   "1.4": [
+    1.7404,
+    9.4252,
+    0.7686,
+    1.0496,
+    0.2508,
+    1.9049
+   ],
+   "1.6": [
+    2.1053,
+    9.6083,
+    1.2798,
+    1.9996,
+    1.9437,
+    4.6483
+   ],
+   "1.8": [
+    1.8471,
+    8.7272,
+    1.8247,
+    3.3068,
+    0.5844,
+    5.7561
+   ],
+   "2.0": [
+    2.524,
+    11.352,
+    1.2378,
+    4.7424,
+    1.4591,
+    6.9656
+   ],
+   "conf": "M",
+   "src": [
+    "Wu2019"
+   ],
+   "note": "Wu Table 4; elbow is the main fore-limb absorber, hip and knee grow with height"
+  },
+  "spine_in_landing": {
+   "text": "Wu2019 suspects the second peak of the fore VGRF comes from spinal rotation; no spine angle is reported",
+   "conf": "E",
+   "src": [
+    "Wu2019"
+   ],
+   "note": "Zhang2014 (back flexion and energy numbers) not read"
+  },
+  "not_read": {
+   "items": [
+    "Zhang2014: back flexion angle and energy share",
+    "McKinley1983: elbow extensor EMG onset relative to touchdown",
+    "Prochazka1977: ankle EMG timing and 16-19 ms reflex latency",
+    "touchdown joint angles by height (graphs only in Wu2019)"
+   ],
+   "note": "paywalled or not located; pre_activation_ms below is a tag [E] and the dossier's 16-19 ms reflex latency is unverified"
+  },
   "back": "back flexes and stores energy elastically during landing (Zhang2014, M qualitative)",
   "pre_activation_ms": {
    "value": -60,
@@ -2991,7 +3454,7 @@
    "src": [
     "Prochazka1977"
    ],
-   "note": "extensor EMG starts before contact; ankle stretch reflex 16-19 ms after contact (M)"
+   "note": "extensor EMG starts before contact [E]: Prochazka1977 and McKinley1983 were not read, so the -60 ms (range -100 to -50) is an estimate; the 16-19 ms ankle reflex latency is unverified"
   },
   "fore_paw_to_ground_deg": {
    "1.0m": 52,
@@ -3054,6 +3517,58 @@
    "conf": "E",
    "src": [],
    "note": "commonly quoted; no accessible primary measurement"
+  },
+  "marey1894": {
+   "sequence": "rotation acts first almost only on the forepart; when it has turned about 180 deg the hindpart turns",
+   "forepart_turn_before_rear_deg": 180,
+   "initial_state": "no rotation in the first instants of the fall",
+   "mechanism": "forelegs tucked (small inertia), hindlegs extended; forepart then acts as fulcrum for the hindpart",
+   "frame_rate_hz": 60,
+   "conf": "M",
+   "src": [
+    "Marey1894"
+   ],
+   "note": "read in full; the 180 deg is Marey's 'environ 180', not a measurement; no drop height or total time stated"
+  },
+  "front_rear_rotation_asymmetry": {
+   "front_deg": 90,
+   "rear_counter_deg": 10,
+   "conf": "E",
+   "src": [
+    "KaneScher1969"
+   ],
+   "note": "up to 90 front and as little as 10 back, from a secondary summary; Kane & Scher not read; McDonald 1955 (front angle larger than rear) not read"
+  },
+  "min_height_evidence": {
+   "anecdote": "Maxwell: a cat dropped from about two inches onto a table or bed still lands on its feet",
+   "unsourced_claim_m": 0.9,
+   "conf": "E",
+   "src": [
+    "Maxwell1894"
+   ],
+   "note": "no primary study of minimum righting height was found; 0.3 m (min_height_m) and 0.9 m (an uncited encyclopaedia line) are both unverified"
+  },
+  "high_fall_survival": {
+   "n": 119,
+   "survival": 0.965,
+   "mean_fall_storeys": 4,
+   "terminal_speed_note": "about 100 km/h after five storeys for a 4 kg cat in horizontal posture",
+   "conf": "M",
+   "src": [
+    "Vnuk2004"
+   ]
+  },
+  "not_read": {
+   "items": [
+    "KaneScher1969",
+    "Nguyen2022",
+    "Higurashi2026 primary (timings via press coverage)",
+    "McDonald1955/1960",
+    "Magnus1922 head-righting latency",
+    "Fredrickson1989",
+    "Whitney & Mehlhaff 1987"
+   ],
+   "note": "no righting duration, total rotation per half or minimum height from a read primary source"
   },
   "spine": "thoracic segment twists (ROM ~3x lumbar, low stiffness); lumbar stiff, follows",
   "tail_required": false,
@@ -3685,6 +4200,95 @@
    "src": [
     "Higurashi2026"
    ]
+  },
+  {
+   "id": "jump_takeoff_angle_ledge",
+   "metric": "take-off velocity angle above horizontal for a high-ledge jump, deg",
+   "min": 70,
+   "max": 85,
+   "conf": "E",
+   "src": [],
+   "note": "NOT_SCORED; [E] physics, no read measurement"
+  },
+  {
+   "id": "jump_apex_matches_takeoff",
+   "metric": "|apex rise of the centre of mass - v_vertical^2/2g|, m",
+   "min": 0.0,
+   "max": 0.03,
+   "src": [
+    "physics"
+   ],
+   "note": "NOT_SCORED; ballistic consistency"
+  },
+  {
+   "id": "landing_peak_vgrf_fore_30cm",
+   "metric": "peak vertical GRF of one fore limb after a 0.3 m drop, BW",
+   "min": 0.67,
+   "max": 0.82,
+   "src": [
+    "Wang2019"
+   ],
+   "note": "NOT_SCORED; union of left/right mean +- SD, 7 cats"
+  },
+  {
+   "id": "landing_peak_vgrf_hind_30cm",
+   "metric": "peak vertical GRF of one hind limb after a 0.3 m drop, BW",
+   "min": 0.59,
+   "max": 0.64,
+   "src": [
+    "Wang2019"
+   ],
+   "note": "NOT_SCORED; union of left/right mean +- SD"
+  },
+  {
+   "id": "landing_peak_vgrf_fore_90cm",
+   "metric": "peak vertical GRF of one fore limb after a 0.9 m drop, BW",
+   "min": 1.17,
+   "max": 1.59,
+   "src": [
+    "Wang2019"
+   ],
+   "note": "NOT_SCORED; union of left/right mean +- SD"
+  },
+  {
+   "id": "landing_peak_vgrf_hind_90cm",
+   "metric": "peak vertical GRF of one hind limb after a 0.9 m drop, BW",
+   "min": 1.15,
+   "max": 1.28,
+   "src": [
+    "Wang2019"
+   ],
+   "note": "NOT_SCORED; union of left/right mean +- SD"
+  },
+  {
+   "id": "landing_elbow_rom_1m",
+   "metric": "elbow range of motion during fore buffering after a 1.0 m drop, deg",
+   "min": 56,
+   "max": 80,
+   "src": [
+    "Wu2019"
+   ],
+   "note": "NOT_SCORED; mean 68.25 +- SD 11.93, 5 cats"
+  },
+  {
+   "id": "landing_preactivation_lead",
+   "metric": "extensor activation lead before touchdown, s",
+   "min": 0.05,
+   "max": 0.1,
+   "conf": "E",
+   "src": [],
+   "note": "NOT_SCORED; [E]: McKinley1983 and Prochazka1977 not read"
+  },
+  {
+   "id": "righting_front_turn_before_rear",
+   "metric": "front-half rotation when the rear half starts to turn, deg",
+   "min": 150,
+   "max": 210,
+   "conf": "E",
+   "src": [
+    "Marey1894"
+   ],
+   "note": "NOT_SCORED; Marey's 'about 180' read as a band, tagged [E]"
   },
   {
    "id": "turn_lean",
