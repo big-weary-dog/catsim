@@ -87,6 +87,7 @@ fn tune() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(150);
+    let keep_momentum = std::env::var("RIGHTING_KEEP_MOMENTUM").as_deref() != Ok("0");
     let mut cma = Cma::new(encode(&Plan::tuned()), 0.25, 24, seed);
     let threads = 6;
     for g in 0..gens {
@@ -100,7 +101,11 @@ fn tune() {
                             .iter()
                             .map(|x| {
                                 let plan = decode(x);
-                                score(&plan, &drop(&plan, Run::flight(FLIGHT_S)))
+                                let run = Run {
+                                    keep_momentum,
+                                    ..Run::flight(FLIGHT_S)
+                                };
+                                score(&plan, &drop(&plan, run))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -123,7 +128,13 @@ fn tune() {
     }
     let (x, best) = cma.best.clone().expect("a best");
     let plan = decode(&x);
-    let trace = drop(&plan, Run::flight(FLIGHT_S));
+    let trace = drop(
+        &plan,
+        Run {
+            keep_momentum,
+            ..Run::flight(FLIGHT_S)
+        },
+    );
     println!(
         "best: {best:?}, righted at {:?}, front {:?} rear {:?}",
         trace.righted_at(),
