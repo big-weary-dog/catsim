@@ -145,6 +145,10 @@ pub const WALK_MPS: f32 = 0.6;
 
 /// When `p-start`'s v* leaves 0, s.
 pub const START_S: f32 = 3.0;
+/// How long after v* first asks for travel the start may take to release, s [E]: about one walk stride
+/// period, the time a cat at rest takes to start walking on the cue. G-start fails a later release, and P1
+/// scores one as a fall at the ask.
+pub const START_DEADLINE_S: f32 = 1.0;
 
 /// The ground's long axis, +X, as a yaw (0 faces −Z, as the game's): a scene that travels heads this way,
 /// its ψ* = 0 (design §6), and the cat starts facing it.

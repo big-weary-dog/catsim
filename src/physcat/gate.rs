@@ -728,7 +728,8 @@ struct Started {
 /// end; the lead's first lift-off is the first lift-off, with its n̂ under standing − `RELEASE_BW` and the
 /// extrapolated centre of mass (Hof 2005: COM + v_rel/ω₀, v_rel against the contacts' mean velocity, ω₀ =
 /// √(g/l) at the standing COM height) inside the triangle of the other three contacts; no trunk touchdown;
-/// never both paws of one girdle out of contact in the first `START_STRIDES` strides of the lead.
+/// never both paws of one girdle out of contact in the first `START_STRIDES` strides of the lead; the release
+/// within `START_DEADLINE_S` of v*'s ask (deviation from §8, which set no deadline).
 fn g_start(run: &Run) -> Started {
     use super::control::{RELEASE_BW, centre_of_mass, triangle_margin};
     let mut failed = Vec::new();
@@ -778,6 +779,17 @@ fn g_start(run: &Run) -> Started {
         failed.push("no release".into());
         return Started { failed, report };
     };
+    // A release later than the deadline isn't a start (a run that only stands passes the rest vacuously).
+    let release_t = trace
+        .iter()
+        .find(|t| t.released.is_some())
+        .map_or(f32::INFINITY, |t| t.t);
+    if release_t > super::START_S + super::START_DEADLINE_S {
+        failed.push(format!(
+            "released at {release_t:.2} s, past the {:.1} s deadline from the ask",
+            super::START_DEADLINE_S
+        ));
+    }
     let Some(&(t0, first)) = lifts.first() else {
         failed.push("no lift-off".into());
         return Started { failed, report };

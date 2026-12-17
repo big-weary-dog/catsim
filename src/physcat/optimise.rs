@@ -62,9 +62,6 @@ const STEP: f64 = 0.4;
 const SEED: u64 = 1;
 /// The start's height and pitch loops' slowest decay, 1/s [E]: `TRUNK_DECAY_MIN` with a quarter's margin.
 const START_TRUNK_DECAY: f32 = 2.5;
-/// How long after v* first asks for travel the start may take to release, s [E]: about one walk stride
-/// period, the time a cat at rest takes to start walking on the cue.
-const START_DEADLINE_S: f32 = 1.0;
 /// The number of gains (measured-gait design §7): main's 22 less the oscillator's three (σ̂, ω_min, ω_D)
 /// plus the gallop's two epaxial torques.
 const DIMENSIONS: usize = 21;
@@ -270,7 +267,7 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
     // starting is a failure, scored as a fall at the onset (deviation from coupling §V, which scored it as only
     // short).
     let released = run.trace.iter().find(|s| s.released.is_some()).map(|s| s.t);
-    let late = onset.filter(|t| released.is_none_or(|r| r > t + START_DEADLINE_S));
+    let late = onset.filter(|t| released.is_none_or(|r| r > t + super::START_DEADLINE_S));
     let fall = if let Some(onset) = late {
         (big_t - onset).max(0.0) / big_t
     } else {
