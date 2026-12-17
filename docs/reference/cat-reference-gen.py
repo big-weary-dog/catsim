@@ -71,7 +71,6 @@ SOURCES = {
  "Maxwell1894": "Maxwell JC, letter quoted by Campbell & Garnett (1999) p.499, via en.wikipedia.org/wiki/Falling_cat_problem (secondary; anecdote)",
  "Higurashi2026": "Higurashi Y et al. (2025/2026) torsional flexibility of the cat thoracic spine and falling-cat righting, Anat Rec doi:10.1002/ar.70165 (timings via press coverage)",
  "WhitneyMehlhaff1987": "Whitney WO, Mehlhaff CJ (1987) High-rise syndrome in cats. JAVMA 191:1399-1403",
- "Vnuk2004": "Vnuk D et al. (2004) Feline high-rise syndrome: 119 cases. J Feline Med Surg 6:305-312",
  "Rivers2014": "Rivers TJ et al. (2014) Gaze shifts and fixations dominate gaze behavior of walking cats. Neuroscience 275:477. PMC4169884",
  "Ruhland2013": "Ruhland JL, Yin TCT, Tollin DJ (2013) Gaze shifts to auditory and visual stimuli in cats. JARO 14:731. PMC3767881",
  "Walker1998": "Walker C, Vierck CJ, Ritz LA (1998) Balance in the cat: role of the tail and effects of sacrocaudal transection. Behav Brain Res 91:41-47",
