@@ -44,7 +44,7 @@ explicit torque of s × cap.
 From s = 2.5 up the torques are bang-bang and the cat tumbles: no ledge landing was found at s = 3 or 4. So
 this is not a substitute for real muscle data.
 
-## Why: the hind extensors are too weak, in both the caps and the Hill model
+## Why: the hind extensors are too weak, on the caps and on #79's Hill table
 
 **Torque per leg, N·m (cap / Hill #79).** Every hind unit that opens the joint is fully active.
 
@@ -74,11 +74,40 @@ hamstrings, the gastrocnemius and the plantaris is included. A longer push (0.4 
 Even with no force–velocity loss, the hind units' F0 × moment arm × excursion gives 41% of the need. The gap
 is in the muscle data (F0 and arms), not in the controller and not only in the cap's shape.
 
-## Muscle data
+## Muscle data (#88) and the whole budget
 
-The thigh units' F0 in #79 (rectus femoris, hamstrings, vasti, iliopsoas) were set [E] to match the old
-strength table, so Hill's hip and knee inherit that guess. The comparison with published cat PCSA and F0 is
-pending (see the PR).
+#88 cites the thigh units from Karabulut 2020 Table 2. It adds the lateral gastrocnemius, the flexors hallucis
+and digitorum longus, the adductor magnus and both semimembranosus heads, and makes the Hill equilibrium
+continuous through Vmax.
+
+**Muscle mass.** The modelled hind units come to 196 g per leg. That is derived as F0 / 22.5 N/cm² × fibre
+length × 1.056 g/cm³. Sacks & Roy give 232 g for all of a hind limb's muscle, as quoted by Rahmati 2025. So
+about 85% of the hind limb's muscle is now modelled.
+
+**Mass check.** Harris & Steudel's own data were read from the CatJumping set in Pruim's ISIwithR package;
+the units are inferred. Their 18 cats average 4.20 kg (SD 1.35, range 2.66–7.93), with 11–48% fat, and take
+off at 3.43 m/s. The reference's 4.0 kg stands. At 4.2 kg the need would be 35.3 J.
+
+| Both legs, reference extension | 0.15 s | No force–velocity loss (ceiling) |
+|---|---|---|
+| Hind, equilibrium | 8.6 J (26%) | 17.3 J (51%) |
+| Hind, countermovement | 9.7 J (29%) | – |
+| Fore push [E range: elbow 70→160°, shoulder 90→125°] | 4.8 J | 7.3 J |
+| **Hind + fore** | **14.5 J (43%)** | **24.6 J (73%)** |
+
+The ceiling comes to 44 J/kg of modelled hind muscle. The frog-jump literature gives 36–60 J/kg, but that was
+read from search snippets only. Even all 464 g of hind muscle at 60 J/kg would give 28 J, under the 33.6 J
+needed. The reference's fore limbs push nothing measurable (`jump.forelimbs`), so even the fore row is
+generous.
+
+**Epaxial term [E, circular, not evidence].** No cat epaxial mass, PCSA, fascicle length or lumbar moment arm
+could be read. Cuff 2016 Table S1 is behind PMC's browser check. So the spine is only the residual:
+- At the ceilings, 33.6 − 24.6 = 9.0 J. At 36–60 J/kg that is 150–250 g of epaxial muscle (3.7–6.2% of body
+  mass).
+- At 0.15 s, 33.6 − 14.5 = 19.1 J. That is 320–530 g (8–13%).
+
+These numbers only say what the spine would have to supply. Whether a cat's epaxials can supply it is open
+until a cited mass is read.
 
 ## Hill caps (#86) and the independent review
 

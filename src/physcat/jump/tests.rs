@@ -470,8 +470,16 @@ fn hill_fore_work_budget() {
     let mid = 0.5 * (sh.0 + sh.1);
     for (name, from, to) in [
         ("elbow extension", [mid, el.0], [mid, el.1]),
-        ("elbow ext + shoulder retraction", [sh.1, el.0], [sh.0, el.1]),
-        ("elbow ext + shoulder protraction", [sh.0, el.0], [sh.1, el.1]),
+        (
+            "elbow ext + shoulder retraction",
+            [sh.1, el.0],
+            [sh.0, el.1],
+        ),
+        (
+            "elbow ext + shoulder protraction",
+            [sh.0, el.0],
+            [sh.1, el.1],
+        ),
         // A push's range [E]: the elbow 70° to 160°, the shoulder opening 90° to 125°.
         (
             "push: elbow 70-160, shoulder 90-125",
@@ -499,7 +507,9 @@ fn hill_fore_work_budget() {
                     let rate = if t.is_finite() { n as f64 / t } else { 0.0 };
                     let qd = std::array::from_fn::<f64, 5, _>(|j| (qb[j] - qa[j]) * rate);
                     let (la, lb) = (m.length(&qa), m.length(&qb));
-                    let f = m.equilibrium(&model.passive, la, m.speed(&qa, &qd), u).force;
+                    let f = m
+                        .equilibrium(&model.passive, la, m.speed(&qa, &qd), u)
+                        .force;
                     total += f * (la - lb);
                 }
             }
