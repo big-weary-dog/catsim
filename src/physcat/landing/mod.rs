@@ -95,29 +95,29 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             reach: Pose {
-                scapula: -0.3,
-                shoulder: 0.79,
+                scapula: -0.35,
+                shoulder: 0.85,
                 elbow: -0.62,
                 hip: -0.1,
-                knee: 0.45,
-                ankle: -0.45,
+                knee: 0.56,
+                ankle: -0.52,
             },
             crouch: Pose {
-                scapula: -0.1,
-                shoulder: 0.0,
-                elbow: 1.15,
-                hip: 0.6,
-                knee: -0.7,
-                ankle: 0.7,
+                scapula: -0.25,
+                shoulder: 0.12,
+                elbow: 0.70,
+                hip: 0.38,
+                knee: -0.35,
+                ankle: 0.38,
             },
             hold: 7.9,
             hold_damping_s: 0.15,
             reach_share: 0.5,
-            preactive_share: 1.5,
-            absorb: 2.0,
-            absorb_damping_s: 0.03,
-            sternum_low_m: 0.06,
-            pelvis_low_m: 0.12,
+            preactive_share: 0.85,
+            absorb: 2.65,
+            absorb_damping_s: 0.020,
+            sternum_low_m: 0.068,
+            pelvis_low_m: 0.141,
             recover_s: 0.3,
             recover_hz: 3.0,
             roll_hz: 11.0,
@@ -493,9 +493,9 @@ impl Landing {
                 None => {
                     // Constant deceleration to a stop at the low mark: a = v²/(2·Δy),
                     // capped so nearing the floor does not ask the QP for an unbounded force.
-                    let left = (y - gd.low_m).max(0.02);
+                    let left = (y - gd.low_m).max(0.01);
                     let a = if vy < 0.0 {
-                        (vy * vy / (2.0 * left)).min(15.0 * g)
+                        (vy * vy / (2.0 * left)).min(20.0 * g)
                     } else {
                         0.0
                     };
@@ -600,17 +600,13 @@ impl Landing {
                     let axis = rot * aba.tree.links[i].axis;
                     let lever = -axis.cross(contact - at);
                     let s = muscle::strength(group);
-                    // Pass the true Hill caps for sagittal hinges; leave abduction unbounded in the
-                    // QP because during rolled landings it rests on its passive joint stop and its
-                    // small muscle cap would otherwise throttle the entire leg's vertical force.
-                    // Pass the true Hill caps for sagittal hinges; leave abduction unbounded in the
-                    // QP because during rolled landings it rests on its passive joint stop and its
-                    // small muscle cap would otherwise throttle the entire leg's vertical force.
+                    // Bound sagittal hinges by the Katz lengthening plateau (1.5× isometric;
+                    // `aba.drives` enforces the exact instantaneous Hill cap per substep). Leave
+                    // abduction open because it rests on its passive stop during rolled landings.
                     let (bound_plus, bound_minus) = if role == Role::Abduction {
                         (1e3, 1e3)
                     } else {
-                        let [down, up] = aba.caps.caps(i, group, aba.q[i], aba.qd[i], 1.0);
-                        qp::bounds(up as f32, down as f32, 0.0)
+                        qp::bounds(1.31 * s.plus.tau_max, 1.31 * s.minus.tau_max, 0.0)
                     };
                     qp::Hinge {
                         lever: lever.as_vec3(),
@@ -644,8 +640,8 @@ impl Landing {
         // epaxial / neck extensor strengths (felid epaxial and neck extensor PCSA data are paywalled,
         // Cuff et al. 2016 I) so the anterior thorax and head–neck do not fold under 0.7–1.0 m landing
         // loads; the remaining axial hinges (lumbar, thorax_1, tail) stay capped by `Group::Lumbar`.
-        const THORAX_HOLD_NM: f64 = 6.0;
-        const NECK_HOLD_NM: f64 = 4.0;
+        const THORAX_HOLD_NM: f64 = 6.2;
+        const NECK_HOLD_NM: f64 = 4.2;
         for i in 1..aba.n() {
             if self.groups[i].is_none() {
                 let name = aba.tree.links[i].name.as_str();
