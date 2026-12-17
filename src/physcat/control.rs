@@ -52,10 +52,11 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 const LEAD_WINDOW_S: f32 = 0.100;
 /// An exact tie in the lead's load breaks hind before fore, then left before right (§4.2 step 1, [E]).
 const LEAD_ORDER: [usize; 4] = [2, 3, 0, 1];
-/// The girdles' standing load shares, fore and hind, measured in `p-stand` on avian
-/// (`gate::standing_shares_are_measured`): the plan's w_f, w_h (design §6.1). The body's statics give
-/// 0.551/0.449; the stance carries more on the fore legs.
-pub const STANDING_SHARES: [f32; 2] = [0.591, 0.409];
+/// The girdles' standing load shares, fore and hind: the plan's w_f, w_h (design §6.1). The body's statics
+/// (`Body::standing_loads`, the centre of mass between the girdles from the measured segment masses) give
+/// 0.551/0.449, and a quiet stand carries them (`gate::standing_shares_are_measured`). The walking peak
+/// vertical forces' 58/42 split (Verdugo 2013) is a gait's, not the stand's.
+pub const STANDING_SHARES: [f32; 2] = [0.551, 0.449];
 /// The epaxial burst in the gallop (design §5): it starts `EPAXIAL_LEAD_S` before vastus onset, which is
 /// `VASTUS_LEAD_S` before the trailing hind's touchdown [E], and lasts `EPAXIAL_S` (Zomlefer et al. 1984,
 /// via the dossier).
@@ -70,6 +71,10 @@ const PLAN_SAMPLES: usize = 240;
 /// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
 /// full strength over 0.1 rad. More is a rigid statue, not a muscle.
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
+/// The slowest a hinge's damper may be, c/k, s [E]: no cat value is read. Far past the shipped gains'
+/// (0.001–0.04 s) and still settling well inside the motor gates' 2 s holds; P0 on the ABA otherwise
+/// reached 0.95 s, a stance held by a damper too slow to be the spring design §5 asks for.
+pub const MAX_DAMPING_S: f32 = 0.1;
 /// The slowest decay rate the height and pitch loops may have, 1/s (design §7, [E]): a 0.5 s time constant,
 /// chosen, not derived.
 pub const TRUNK_DECAY_MIN: f32 = 2.0;
@@ -151,11 +156,13 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, and height and
-    /// pitch loops no slower than `TRUNK_DECAY_MIN`.
+    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, dampers no
+    /// slower than `MAX_DAMPING_S`, and height and pitch loops no slower than `TRUNK_DECAY_MIN`.
     pub fn feasible(&self) -> bool {
         self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
+            && self.stance_damping_s <= MAX_DAMPING_S
+            && self.swing_damping_s <= MAX_DAMPING_S
             && slowest_decay(self.height_hz, self.height_zeta) >= TRUNK_DECAY_MIN
             && slowest_decay(self.pitch_hz, self.pitch_zeta) >= TRUNK_DECAY_MIN
     }
@@ -375,8 +382,11 @@ pub struct Controller {
     /// The trunk's state and the scheduler's phase Φ, `POSTURAL_DELAY_S` of each (oldest first).
     trunks: VecDeque<Trunk>,
     phases: VecDeque<f64>,
-    /// The speed error's integral, m: frozen while no paw is in contact Stance.
+    /// The speed error's integral, m: frozen while no paw is in contact Stance, and tracking what the
+    /// stance can deliver (back-calculation, `Controller::step`).
     pub drive_integral: f32,
+    /// Last step's F_x* (BW) and the part of it the effort QP delivered (its forces along the heading, BW).
+    drive_delivered: f32,
     /// The lateral offset's integral, m·s: frozen the same way.
     pub lateral_integral: f32,
     /// Each paw's debounced contact state (contact Stance), and how many steps running its load has
@@ -520,6 +530,7 @@ impl Controller {
             trunks: VecDeque::new(),
             phases: VecDeque::new(),
             drive_integral: 0.0,
+            drive_delivered: 0.0,
             lateral_integral: 0.0,
             standing_height,
             standing_angles: BODY.standing_angles(),
@@ -671,11 +682,36 @@ impl Controller {
 
         // F_x* (coupling amendment §3.1).
         let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
-        let speed = trunk.com_vel.dot(heading);
+        // Speeds are the body's over its stance paws: the cat's early response to a moving support is
+        // somatosensory, read at the limbs, not vestibular (Inglis & Macpherson, J Neurophysiol 73:1181, 1995,
+        // labyrinthectomised cats respond to platform translation as before). The paws are read undelayed, as
+        // the support's place is below [E]. On still ground the stance paws stand still and nothing changes.
+        let support_vel = {
+            let on: Vec<usize> = (0..4)
+                .filter(|l| matches!(legs[*l], Leg::Stance { .. }) && self.contact[*l])
+                .collect();
+            if on.is_empty() {
+                Vec3::ZERO
+            } else {
+                on.iter().map(|l| paw_vel(*l)).sum::<Vec3>().with_y(0.0) / on.len() as f32
+            }
+        };
+        let body_vel = trunk.com_vel - support_vel;
+        let speed = body_vel.dot(heading);
         let error = intent.speed - speed;
-        // Anti-windup: nothing to push with while no paw is on the ground.
+        // Anti-windup. Nothing to push with while no paw is on the ground: the integral is frozen. On the
+        // ground it tracks what the stance delivered (back-calculation, Åström & Hägglund, *Advanced PID
+        // Control*, ISA 2006, §3.5): the gap between last step's F_x* and the QP's delivered force along
+        // the heading feeds back at 1/T_t, with the tracking time T_t = T_i = K_v/K_x, their PI rule. A
+        // force the paws can't give then winds nothing up to throw the cat when the load goes.
         if self.contact.iter().any(|c| *c) {
-            self.drive_integral += error * dt;
+            let tracking = if g.drive_i > 0.0 && g.drive_p > 0.0 {
+                let t_t = g.drive_p / g.drive_i;
+                (self.drive_delivered - self.drive) / (g.drive_i * t_t)
+            } else {
+                0.0
+            };
+            self.drive_integral += (error + tracking) * dt;
         }
         let drive = g.drive_p * error + g.drive_i * self.drive_integral;
         self.drive = drive;
@@ -785,7 +821,7 @@ impl Controller {
         let wl = TAU * g.lateral_hz;
         let lateral = m
             * (wl * wl * (offset + g.lateral_i * self.lateral_integral)
-                - 2.0 * g.lateral_zeta * wl * trunk.com_vel.dot(right));
+                - 2.0 * g.lateral_zeta * wl * body_vel.dot(right));
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
         let wr = TAU * g.roll_hz;
@@ -861,6 +897,7 @@ impl Controller {
             paws: paws.clone(),
         });
         self.gravity_limited = gravity_limited;
+        self.drive_delivered = self.forces.forces.iter().sum::<Vec3>().dot(heading) / (m * G);
         // What the QP asked of each of its hinges with the limb's weight, against the cap that way.
         self.held = vec![(0.0, 0.0); body.segments.len()];
         for (leg, paw) in paws.iter().enumerate() {
@@ -1112,6 +1149,14 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3) -> Vec<f32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standing_shares_are_the_body_statics() {
+        let loads = BODY.standing_loads();
+        let fore = loads[0] + loads[1];
+        assert!((fore - STANDING_SHARES[0]).abs() < 0.0005, "{fore}");
+        assert!((STANDING_SHARES[0] + STANDING_SHARES[1] - 1.0).abs() < 1e-6);
+    }
 
     fn rest_state() -> Vec<SegmentState> {
         BODY.segments

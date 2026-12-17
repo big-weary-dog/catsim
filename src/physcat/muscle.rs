@@ -10,9 +10,15 @@
 //! the hinge statically stiff by 1/(1 − ω²h²), so it is left out. A hinge needs c ≥ k·h: the solver cannot
 //! damp less than that (`motor_setting` asserts it).
 //!
-//! **Strength.** τmax per group and direction is Σ σ·PCSA·r over its muscles (`STRENGTH`); avian clamps
-//! the motor torque symmetrically, so `max_torque` is set each step from the direction the command pulls:
-//! τmax · f_L(θ) · f_V(θ̇).
+//! **Strength.** `cap` is physcat's one source of what a hinge's muscles can pull, used by the controller,
+//! the effort QP and both plants. The shoulder, elbow, hip, knee and ankle hinges take it from the Hill
+//! muscle–tendon units (`physcat::hill`, through `aba::caps::hill_cap`), whose force–length and moment
+//! arms follow the joint's angle (the elbow extensors are strongest flexed, as landing needs). The scapula,
+//! ab/adduction and lumbar hinges, which have no Hill units, take `lumped_cap`: τmax per group and
+//! direction, Σ σ·PCSA·r over its muscles (`STRENGTH`), times Hill's force–velocity f_V(θ̇), with no
+//! force–length term (the rest-peaked Gaussian it had was an estimate with no source, and made the elbow
+//! extensors 10× too weak flexed). avian clamps the motor torque symmetrically, so `max_torque` is set each
+//! step from the direction the command pulls.
 
 /// What one hinge drives (design §2), named by its anatomical motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,9 +131,6 @@ const V_MAX_FIBRES_PER_S: f32 = 10.0;
 const LENGTHENING_PLATEAU: f32 = 1.5;
 /// How much steeper the force rises lengthening than it falls shortening, at zero speed (Katz 1939) [E].
 const LENGTHENING_SLOPE: f32 = 6.0;
-/// Width of the force–length curve, in fibre lengths [E, the usual 0.45 L0 Gaussian]; its peak is at the
-/// rest pose [E].
-const FORCE_LENGTH_WIDTH: f32 = 0.45;
 
 pub fn strength(group: Group) -> &'static Strength {
     STRENGTH
@@ -140,12 +143,6 @@ impl Muscles {
     /// Joint angular speed at which these muscles stop pulling, rad/s.
     pub fn omega_max(&self) -> f32 {
         V_MAX_FIBRES_PER_S * self.fibre_m / self.moment_arm_m
-    }
-
-    /// Force–length factor at hinge angle `theta` from rest.
-    pub fn f_l(&self, theta: f32) -> f32 {
-        let width = FORCE_LENGTH_WIDTH * self.fibre_m / self.moment_arm_m;
-        (-(theta / width).powi(2)).exp()
     }
 
     /// Force–velocity factor at `shortening` rad/s (negative when the muscle lengthens).
@@ -196,15 +193,25 @@ pub fn torque(cmd: Command, theta: f32, theta_dot: f32) -> f32 {
     cmd.k * (cmd.theta_eq - theta) - cmd.c * (theta_dot - cmd.theta_dot_ref)
 }
 
-/// The motor's torque cap for `group` pulling with `tau` at `theta`, `theta_dot`.
+/// The most `group`'s muscles can pull the way `tau` points (+ up, − down) at `theta` from rest and rate
+/// `theta_dot`, N·m (≥ 0): the Hill units' net torque where the group has them, `lumped_cap` elsewhere.
 pub fn cap(group: Group, tau: f32, theta: f32, theta_dot: f32) -> f32 {
+    let up = tau >= 0.0;
+    match super::aba::caps::hill_cap(group, f64::from(theta), f64::from(theta_dot)) {
+        Some([down, plus]) => (if up { plus } else { down }) as f32,
+        None => lumped_cap(group, tau, theta_dot),
+    }
+}
+
+/// `group`'s lumped strength the way `tau` points, τmax · f_V(θ̇): no force–length term.
+pub fn lumped_cap(group: Group, tau: f32, theta_dot: f32) -> f32 {
     let s = strength(group);
     let (m, shortening) = if tau >= 0.0 {
         (s.plus, theta_dot)
     } else {
         (s.minus, -theta_dot)
     };
-    m.tau_max * m.f_l(theta) * m.f_v(shortening)
+    m.tau_max * m.f_v(shortening)
 }
 
 #[cfg(test)]
@@ -233,8 +240,6 @@ mod tests {
         assert!(m.f_v(m.omega_max()) < 1e-6);
         assert!(m.f_v(-1e-3) > 1.0);
         assert!((m.f_v(-1e3) - LENGTHENING_PLATEAU).abs() < 1e-3);
-        assert!((m.f_l(0.0) - 1.0).abs() < 1e-6);
-        assert!(m.f_l(1.0) < m.f_l(0.2));
     }
 
     #[test]

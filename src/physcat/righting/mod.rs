@@ -551,12 +551,13 @@ pub fn drop(plan: &Plan, run: Run) -> Trace {
             break;
         }
         // The torque each drive gave (the solver's, one substep a step), against its muscles' cap that way
-        // at the step's starting angle and rate.
+        // at the step's starting angle and rate: the solver's own cap model, which it clamped with.
         for i in 1..n {
             if let Drive::Law { group, .. } = aba.drives[i] {
                 let tau = aba.drive_torque[i];
                 let cap_now = group.map_or(f64::INFINITY, |g| {
-                    f64::from(muscle::cap(g, tau as f32, q0[i] as f32, qd0[i] as f32))
+                    let [down, up] = aba.caps.caps(i, g, q0[i], qd0[i], 1.0);
+                    if tau >= 0.0 { up } else { down }
                 });
                 trace.torque[i] = trace.torque[i].max(tau.abs());
                 if cap_now.is_finite() {
@@ -702,7 +703,7 @@ mod tests {
             &Plan::tuned(),
             Run {
                 step_s: ENGINE_STEP_S,
-                ..Run::flight(0.4)
+                ..Run::flight(tune::FLIGHT_S)
             },
         );
         assert!(!trace.blew_up);
@@ -713,9 +714,8 @@ mod tests {
         let l = trace.samples.iter().map(|s| s.momentum).fold(0.0, f64::max);
         assert!(l < 1e-9, "angular momentum reached {l:e} N·m·s");
         for (i, over) in trace.torque_over_cap.iter().enumerate() {
-            // The cap is f32 arithmetic in `muscle::cap`.
             assert!(
-                *over <= 1.0 + 1e-4,
+                *over <= 1.0 + 1e-9,
                 "{}: torque {over} × its cap",
                 trace.names[i]
             );

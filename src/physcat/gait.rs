@@ -784,9 +784,21 @@ impl Scheduler {
     }
 }
 
-/// v_ξ = ω₀ · the distance of the XcoM outside the four-paw support, with the COM's velocity taken
-/// relative to the mean velocity of the paws in contact (§4). 0 inside. The scheduler reads it only while
-/// idle; G1 measures it every step.
+/// The base of support's reach beyond the paw points, m. Hof, Gazendam & Sinke 2005 (J Biomech 38:1–8)
+/// put the margin of stability b = u_max − XcoM against the base of support: the feet's outline, as far as
+/// the centre of pressure can go. The paw points (each pad's lowest point) sit mid-paw, so the outline lies
+/// half a paw's width beyond them; the hind paw is the narrower (`body_shape.measures.hind_paw_width_m`,
+/// 0.027 m [E: scaled photos]), so the margin is never more than the paw gives.
+pub fn support_margin_m() -> f64 {
+    static MARGIN: LazyLock<f64> = LazyLock::new(|| {
+        crate::reference::CatReference::get().value("body_shape.measures.hind_paw_width_m") / 2.0
+    });
+    *MARGIN
+}
+
+/// v_ξ = ω₀ · the distance of the XcoM outside the base of support (the four-paw support grown by
+/// `support_margin_m`, Hof's b < 0), with the COM's velocity taken relative to the mean velocity of the
+/// paws in contact (§4). 0 inside. The scheduler reads it only while idle; G1 measures it every step.
 pub fn capture_speed(body: &Body, sensed: &Sensed) -> f64 {
     let omega = (G / body.com_height_m).sqrt();
     let down = sensed.contact.iter().filter(|&&c| c).count().max(1) as f64;
@@ -799,7 +811,7 @@ pub fn capture_speed(body: &Body, sensed: &Sensed) -> f64 {
         sensed.com[0] + (sensed.com_vel[0] - ground[0]) / omega,
         sensed.com[1] + (sensed.com_vel[1] - ground[1]) / omega,
     ];
-    omega * outside(xcom, &sensed.paws)
+    omega * (outside(xcom, &sensed.paws) - support_margin_m()).max(0.0)
 }
 
 /// How far `p` lies outside the convex hull of `points`, m; 0 inside.
@@ -1449,7 +1461,8 @@ mod tests {
         assert_eq!(planned_from, last_td);
     }
 
-    /// From idle, an XcoM outside the support starts a recovery with the least-loaded leg; at v_ξ = 2 m/s
+    /// From idle, an XcoM outside the base of support (`support_margin_m` past the paws) starts a recovery
+    /// with the least-loaded leg, and one past the paws but within the margin does not; at v_ξ = 2 m/s
     /// it runs the walk row at v_g = 1.10 for the first stride. While walking, an XcoM outside changes
     /// nothing (§4).
     #[test]
@@ -1458,8 +1471,18 @@ mod tests {
         let mut sim = Sim::new(Loads::Plan);
         sim.step(0.0, 0.0);
         assert!(sim.s.idle());
-        // XcoM = COM + v/ω₀, 2/ω₀ beyond the fore girdle at 0.16 m.
-        let push = 2.0 + 0.16 * omega;
+        // XcoM = COM + v/ω₀, 2/ω₀ beyond the base of support: the fore paws at 0.16 m, plus Hof's margin.
+        let edge = 0.16 + support_margin_m();
+        // Past the paw points but inside the margin: no step.
+        let mut near = Sim::new(Loads::Plan);
+        near.step(0.0, 0.0);
+        near.sensed.com_vel = [(edge - 0.5 * support_margin_m()) * omega, 0.0];
+        near.s.step(DT, &near.sensed);
+        assert!(
+            near.s.idle() && near.s.events().is_empty(),
+            "stepped inside the margin"
+        );
+        let push = 2.0 + edge * omega;
         sim.sensed.load = [0.27, 0.2, 0.22, 0.23];
         sim.sensed.com_vel = [push, 0.0];
         sim.s.step(DT, &sim.sensed);

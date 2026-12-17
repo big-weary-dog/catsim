@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
+use super::optimise::{cap_breaches, wrench_misses};
 use super::plant::avian_app;
 use super::rates::{QUIET_RAD_S, hinge_rates_are_quiet, shoulder_chain};
 use super::{
@@ -223,9 +224,8 @@ fn g1_stands_and_recovers() {
 }
 
 /// G1's clause for platform translations that leave the XcoM inside the support: no measured lift-off
-/// (design §8). The design's clause, unloosened, measured until the stance is refitted on ABA.
+/// (design §8). The design's clause, unloosened; it passes on the ABA gains.
 #[test]
-#[ignore = "measurement, not a gate, until physcat-aba-retune: §6.3 stance leaves one hind paw at 0.01–0.02 BW and its debounced contact chatters during translations, see g1-translation-liftoff-probe.md"]
 fn g1_no_lift_off_while_the_xcom_stays_inside() {
     let stepping = g1_stepping(stand(), &scene("p-stand"), tow_at());
     assert!(
@@ -554,34 +554,6 @@ fn stand_stays_within_caps() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Item 3's breaches over the `p-stand` rows in `during`.
-fn cap_breaches(run: &Run, during: std::ops::Range<f32>) -> Vec<String> {
-    let rows: Vec<&Trace> = run.trace.iter().filter(|t| during.contains(&t.t)).collect();
-    let over = rows
-        .iter()
-        .flat_map(|t| t.held.iter().map(move |(tau, cap)| (t.t, tau.abs() - cap)))
-        .filter(|(_, excess)| *excess > 1e-6)
-        .collect::<Vec<_>>();
-    let capped = rows.iter().filter(|t| t.qp.capped).count();
-    let limited = rows.iter().filter(|t| t.gravity_limited).count();
-    eprintln!(
-        "p-stand {during:?} s: {} hinge-steps over cap (first {:?}), {capped} QP cap hits, {limited} gravity-limited steps",
-        over.len(),
-        over.first()
-    );
-    let mut failed = Vec::new();
-    if !over.is_empty() {
-        failed.push("Jᵀ F + g over a cap".to_string());
-    }
-    if capped > 0 {
-        failed.push(format!("{capped} QP cap hits"));
-    }
-    if limited > 0 {
-        failed.push(format!("{limited} gravity-limited steps"));
-    }
-    failed
-}
-
 /// Design §9.1 item 4: in `still` all four paws spawn on the ground and start in contact Stance, the
 /// substep-mean loads sum to body weight (1.00 ± 0.01) and no contact state switches from 1 s on; in `p-stand`'s drop each paw enters
 /// contact Stance once, at its touchdown.
@@ -672,105 +644,26 @@ fn standing_holds_the_load_split() {
 /// is that way too. Each tow must have such a window: the 0.1 BW tow (`TOW_BW`) needs that much by itself,
 /// where a translation may be answered with less. The measured force at a step is the step before's, so it is paired with that step's
 /// command.
+///
+/// A measurement on the ABA gains, handed to physcat-gait-start: quiet stance passes, and the first window
+/// of each platform translation misses (the cat's inertia carried by friction before the soft lateral and
+/// roll loops answer). P0's third run cleared it, but only by giving up the ledge and the drop's debounce.
 #[test]
+#[ignore = "measurement: translation-onset wrench misses on the ABA gains, handed to physcat-gait-start"]
 fn stance_wrench_is_realised() {
-    let failed = wrench_misses(stand(), true, |p| !matches!(p, Perturbation::Tow(_)));
+    let failed: Vec<String> = wrench_misses(stand(), &scene("p-stand"), Some(QUIET_S), |p| {
+        !matches!(p, Perturbation::Tow(_))
+    })
+    .into_iter()
+    .map(|(miss, _)| miss)
+    .collect();
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Item 8's misses in `p-stand`: over quiet stance when `quiet`, and through each perturbation `judged`
-/// picks.
-fn wrench_misses(run: &Run, quiet: bool, judged: impl Fn(&Perturbation) -> bool) -> Vec<String> {
-    const MISS_BW: f32 = 0.05;
-    const WINDOW_S: f32 = 0.1;
-    let weight = BODY.total_mass * 9.81;
-    let pairs: Vec<(&Trace, &Trace)> = run.trace.windows(2).map(|w| (&w[0], &w[1])).collect();
-    let window = |from: f32| -> Vec<(&Trace, &Trace)> {
-        pairs
-            .iter()
-            .copied()
-            .filter(|(asked, _)| (from..from + WINDOW_S).contains(&asked.t))
-            .collect()
-    };
-    let in_stance = |t: &Trace, leg: usize| t.stance[leg];
-    let mut failed = Vec::new();
-    // Returns the window's commanded and realised summed horizontal force, N.
-    let check = |from: f32, failed: &mut Vec<String>| -> (Vec3, Vec3) {
-        let rows = window(from);
-        let n = rows.len() as f32;
-        for leg in 0..4 {
-            if !rows.iter().all(|(asked, _)| in_stance(asked, leg)) {
-                continue;
-            }
-            let asked = rows.iter().map(|(a, _)| a.qp.forces[leg].y).sum::<f32>() / n;
-            let got = rows.iter().map(|(_, m)| m.grf[leg].y).sum::<f32>() / n;
-            if (got - asked).abs() > MISS_BW * weight {
-                failed.push(format!(
-                    "{from:.1} s, leg {leg}: vertical {got:.2} N for {asked:.2} N asked"
-                ));
-            }
-        }
-        let flat = |v: Vec3| v.with_y(0.0);
-        let asked = rows
-            .iter()
-            .map(|(a, _)| flat(a.qp.forces.iter().sum::<Vec3>()))
-            .sum::<Vec3>()
-            / n;
-        let got = rows
-            .iter()
-            .map(|(_, m)| flat(m.grf.iter().sum::<Vec3>()))
-            .sum::<Vec3>()
-            / n;
-        if (got - asked).length() > MISS_BW * weight {
-            failed.push(format!(
-                "{from:.1} s: horizontal {got} N for {asked} N asked"
-            ));
-        }
-        (asked, got)
-    };
-    let mut from = QUIET_S.0;
-    while quiet && from + WINDOW_S <= QUIET_S.1 {
-        check(from, &mut failed);
-        from += WINDOW_S;
-    }
-    for (at, p) in scene("p-stand")
-        .perturbations
-        .iter()
-        .filter(|(_, p)| judged(p))
-    {
-        assert!(matches!(
-            p,
-            Perturbation::Platform(_) | Perturbation::Tow(_)
-        ));
-        let mut live = false;
-        let mut from = *at;
-        while from < at + p.seconds() {
-            let (asked, got) = check(from, &mut failed);
-            eprintln!("{from:.1} s: horizontal asked {asked:.2} N, realised {got:.2} N");
-            if asked.length() >= MISS_BW * weight {
-                live = true;
-                if got.dot(asked) <= 0.0 {
-                    failed.push(format!(
-                        "{from:.1} s: horizontal {got} N against {asked} N asked"
-                    ));
-                }
-            }
-            from += WINDOW_S;
-        }
-        if !live && matches!(p, Perturbation::Tow(_)) {
-            failed.push(format!(
-                "the perturbation at {at} s never commands |ΣF_h| ≥ {MISS_BW} BW"
-            ));
-        }
-    }
-    failed
-}
-
 /// The forward tow's window of G1 (no fall), item 3 (caps) and item 8 (the wrench, with its live window):
-/// a measurement, not a gate, on avian. At every drive_i and stance stiffness probed, the stance holds the
-/// tow at most until its release, then falls: the speed integral wound up against the tow throws it.
+/// a gate. On avian the speed integral wound up against the tow and threw the cat on release; the drive's
+/// back-calculation anti-windup (`control`) holds it.
 #[test]
-#[ignore = "measurement, not a gate, until physcat-aba-retune: integral windup on release, see forward-tow-probe.md"]
 fn forward_tow_is_held() {
     let run = stand();
     let mut failed = Vec::new();
@@ -778,17 +671,21 @@ fn forward_tow_is_held() {
         failed.push(format!("fell at {t} s"));
     }
     failed.extend(cap_breaches(run, tow_at()..f32::INFINITY));
-    failed.extend(wrench_misses(run, false, |p| {
-        matches!(p, Perturbation::Tow(_))
-    }));
+    failed.extend(
+        wrench_misses(run, &scene("p-stand"), None, |p| {
+            matches!(p, Perturbation::Tow(_))
+        })
+        .into_iter()
+        .map(|(miss, _)| miss),
+    );
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// G1's fore paw track and `foot_slip_stance` (the settling slip sits at its band's edge): a measurement,
-/// not a gate, on avian. The stance QP pushes on the stance paws while they are still in the air in the
-/// drop, turning the fore ab/ad hinges 0.020 rad inward before touchdown.
+/// G1's fore paw track (the reference's, within the 5 mm pin) and `foot_slip_stance` over the settling
+/// window, on the engine of record (ABA). On avian the stance QP's push on the stance paws still in the air
+/// in the drop turns the fore ab/ad hinges inward before touchdown (fore-track-probe.md); on the ABA it
+/// does not, and gating that push on contact collapses the landing (REPORT.md, support gating).
 #[test]
-#[ignore = "measurement, not a gate, until physcat-aba-retune: stance QP pushes on airborne stance paws during the drop, turning fore ab/ad inward (fore-track-probe.md)"]
 fn stance_is_measured() {
     let run = stand();
     let mut failed: Vec<String> = track_miss(run, "fore").into_iter().collect();

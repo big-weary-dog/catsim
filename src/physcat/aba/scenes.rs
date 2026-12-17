@@ -142,33 +142,54 @@ fn standing_scene(seconds: f32, push: Option<(f32, Vec3)>) -> Scene {
     }
 }
 
-/// physcat's controller holds the cat on a 0.1 m ledge with its fore paws' centres 3 mm past the edge,
-/// through a push towards it, with nothing sinking into the ledge's edge.
+/// physcat's controller holds the cat on a 0.1 m ledge with its fore paws' centres at or just past the edge,
+/// through a push towards it, with nothing sinking into the ledge's edge: at every edge offset and seed.
 ///
-/// A measurement for now, not a gate: main itself falls off the ledge when the height force is scaled by
-/// 1 ± 1e-7 (the gait wiring's evidence, `shots/m5-1-physcat-gait-wire/ledge-recovery-probe.md`), so one
-/// seed passing or failing says nothing. The physcat ABA retune replaces it with a multi-seed ledge gate.
+/// One run on one ledge is chaotic (main fell off it with the height force scaled by 1 ± 1e-7, the gait
+/// wiring's evidence `shots/m5-1-physcat-gait-wire/ledge-recovery-probe.md`), so passing once says
+/// nothing. The gate is every combination of three overhangs of the fore paw centres past the edge (0, 3
+/// and 6 mm [E]: up to half the fore paw's radius, so the paw still bears on the edge) and three seeds,
+/// each moving the ledge by a sub-millimetre amount across and in height [E], far below anything a cat
+/// could see.
 #[test]
-#[ignore = "a measurement, not a gate, until physcat-aba-retune"]
 fn stands_on_a_ledge() {
-    let top = 0.10;
-    let edge = f64::from(BODY.standing_paws()[0].z) + 0.003;
-    let ledge = Obstacle::cuboid(
-        DVec3::new(0.0, top / 2.0, edge + 1.0),
-        DVec3::new(1.0, top, 2.0),
-        DQuat::IDENTITY,
-    )
-    .with_friction(Friction::new(FRICTION));
-    let layout = Layout {
-        boxes: vec![ground(), ledge],
-        offset: Vec3::Y * top as f32,
-        floor: top as f32,
-    };
-    let scene = standing_scene(5.0, Some((3.0, Vec3::NEG_Z * 0.15)));
-    let run = aba_run(&scene, &layout);
-    assert_eq!(run.fell_at, None);
-    let sunk = run.max_penetration.expect("the ABA measures it");
-    assert!(sunk < 0.0005, "sunk {sunk}");
+    const OFFSETS_M: [f64; 3] = [0.0, 0.003, 0.006];
+    /// Per seed: the ledge's shift across (x) and of its top, m.
+    const SEEDS: [(f64, f64); 3] = [(0.0, 0.0), (0.0007, 0.0002), (-0.0011, -0.0003)];
+    let mut failed = Vec::new();
+    for offset in OFFSETS_M {
+        for (seed, (across, rise)) in SEEDS.iter().enumerate() {
+            let top = 0.10 + rise;
+            let edge = f64::from(BODY.standing_paws()[0].z) + offset;
+            let ledge = Obstacle::cuboid(
+                DVec3::new(*across, top / 2.0, edge + 1.0),
+                DVec3::new(1.0, top, 2.0),
+                DQuat::IDENTITY,
+            )
+            .with_friction(Friction::new(FRICTION));
+            let layout = Layout {
+                boxes: vec![ground(), ledge],
+                offset: Vec3::Y * top as f32,
+                floor: top as f32,
+            };
+            let scene = standing_scene(5.0, Some((3.0, Vec3::NEG_Z * 0.15)));
+            let run = aba_run(&scene, &layout);
+            let sunk = run.max_penetration.expect("the ABA measures it");
+            println!(
+                "ledge offset {:.0} mm seed {seed}: fell {:?}, sunk {:.2} mm",
+                offset * 1e3,
+                run.fell_at,
+                sunk * 1e3
+            );
+            if run.fell_at.is_some() || sunk >= 0.0005 {
+                failed.push((offset, seed, run.fell_at, sunk));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "failed (offset, seed, fell, sunk): {failed:?}"
+    );
 }
 
 /// The ground under the cat as a platform turned 35° about y and tilted 6° about its x axis: the controller
