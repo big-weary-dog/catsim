@@ -1,6 +1,6 @@
 //! physcat: the physical cat prototype (`docs/design/physcat-prototype.md`, the one owner of its
-//! decisions). A reduced articulated cat (`body`) on muscle-like hinges (`muscle`), driven by load-fed
-//! oscillators, virtual forces and foot placement (`control`), in its own headless app on its own ground.
+//! decisions). A reduced articulated cat (`body`) on muscle-like hinges (`muscle`), its rhythm from measured
+//! cat gait timing (`gait`), driven by virtual forces and foot placement (`control`), on its own ground.
 //!
 //! `run(scene, gains, record)` runs the harness (design §6) on a `plant::Plant`: avian in its own headless
 //! app, or the reduced-coordinate solver (`aba`), picked by `--physcat-engine avian|aba` (`plant::Engine`).
@@ -32,7 +32,6 @@ pub mod plant;
 pub mod qp;
 pub mod rates;
 pub mod righting;
-pub mod spinal;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -49,6 +48,7 @@ use plant::{AvianCat, Engine, Layout, Plant, Probe, Rig};
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::telemetry::joints::LEGS;
+use crate::telemetry::record::GaitRecord;
 use crate::telemetry::record::{
     BodyRecord, Bones, LastPaws, Record, RecordKind, SCHEMA_VERSION, Telemetry,
 };
@@ -313,7 +313,7 @@ impl Cost {
 #[cfg_attr(not(test), expect(dead_code, reason = "read by the gate"))]
 pub struct Run {
     pub telemetry: Option<Telemetry>,
-    /// When a trunk half first tipped past `UPRIGHT_DEG`, s.
+    /// When the whole trunk first tipped past `UPRIGHT_DEG` (`trunk_tilted`), or left the world, s.
     pub fell_at: Option<f32>,
     /// The objective.
     pub objective: f32,
@@ -331,7 +331,7 @@ pub struct Run {
     pub spawned_in_contact: [bool; 4],
 }
 
-/// The controller's side of one step, for measurement: what it sensed, its phases and balance state, and
+/// The controller's side of one step, for measurement: what it sensed, its legs and balance state, and
 /// each hinge's commanded torque against its strength cap (by segment; zero for the rear half).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(
@@ -341,7 +341,8 @@ pub struct Run {
 pub struct Trace {
     pub t: f32,
     pub load: [f32; 4],
-    pub phase: [f32; 4],
+    /// Each leg in the scheduler's stance (planted or touched down).
+    pub stance: [bool; 4],
     pub balance: Balance,
     /// The trunk halves' (rear, front) dorsal axes, and the centre of mass.
     pub up: [Vec3; 2],
@@ -486,7 +487,7 @@ impl Live {
         self.0.plant.states()
     }
 
-    /// When a trunk half first tipped past `UPRIGHT_DEG`, s.
+    /// When the whole trunk first tipped past `UPRIGHT_DEG`, s.
     pub fn fell_at(&self) -> Option<f32> {
         self.0.fell_at
     }
@@ -715,7 +716,7 @@ impl Harness {
         trace.push(Trace {
             t,
             load: self.load,
-            phase: c.phase,
+            stance: std::array::from_fn(|leg| c.in_stance(leg)),
             balance: c.balance,
             up: [REAR, FRONT].map(|i| segments[i].rot * Vec3::Y),
             com: control::centre_of_mass(body, &segments).0,
@@ -766,10 +767,8 @@ impl Harness {
         self.step += 1;
         let t = self.step as f32 / PHYSICS_HZ as f32;
 
-        // Fall: a trunk half tipped past `UPRIGHT_DEG`, or off the world.
-        let tipped = [REAR, FRONT]
-            .iter()
-            .any(|i| (s[*i].rot * Vec3::Y).y < UPRIGHT_DEG.to_radians().cos());
+        // Fall: the whole trunk tipped past `UPRIGHT_DEG`, or off the world.
+        let tipped = trunk_tilted(&s);
         let off = s[REAR].pos.z.abs() > GROUND_WIDTH_M / 2.0
             || !(GROUND_X.0..GROUND_X.1).contains(&s[REAR].pos.x)
             || s[REAR].pos.y < self.floor - 0.5;
@@ -846,6 +845,7 @@ impl Harness {
         });
         let mut record = record.expect("the plant probes the ground");
         record.state = "Physcat".into();
+        record.gait = gait_record(&self.controller, intent.speed);
         for (leg, (name, ..)) in LEGS.iter().enumerate() {
             if let Some(paw) = record.paws.get_mut(*name) {
                 paw.in_contact = Some(self.load[leg] > LOADED);
@@ -912,15 +912,12 @@ pub struct StanceRange {
     pub margin: f32,
 }
 
-/// Each leg hinge's angle range over the rows where its leg's phase is in stance.
+/// Each leg hinge's angle range over the rows where the scheduler has its leg in stance.
 pub fn stance_ranges(rows: &[&Trace]) -> Vec<StanceRange> {
     let body = &*body::BODY;
     let mut out = Vec::new();
     for (leg, segs) in body.legs.iter().enumerate() {
-        let stance: Vec<&&Trace> = rows
-            .iter()
-            .filter(|t| t.phase[leg] >= std::f32::consts::PI)
-            .collect();
+        let stance: Vec<&&Trace> = rows.iter().filter(|t| t.stance[leg]).collect();
         for &seg in segs {
             let h = body.segments[seg].hinge.expect("leg hinge");
             let (lo, hi) = stance
@@ -978,10 +975,11 @@ pub fn hip_height(r: &Record) -> f32 {
     (r.bones["femur_l"].at.y + r.bones["femur_r"].at.y) / 2.0
 }
 
-/// The fall rule on a recording: a trunk half's dorsal axis more than `UPRIGHT_DEG` from vertical.
+/// The fall rule on a recording (design §8, Fall): the whole trunk's dorsal axis, the mass-weighted mean
+/// of its halves', more than `UPRIGHT_DEG` from vertical. A bent spine is not a fall.
 #[cfg(test)]
 pub fn fell(records: &[Record]) -> bool {
-    use crate::analysis::metrics::upright;
+    use crate::analysis::metrics::trunk_upright;
     use crate::telemetry::joints::Skeleton;
     records.iter().any(|r| {
         let map: BTreeMap<String, Transform> = r
@@ -995,8 +993,41 @@ pub fn fell(records: &[Record]) -> bool {
             })
             .collect();
         let sk = Skeleton(&map);
-        [true, false]
-            .iter()
-            .any(|front| upright(&sk, *front) != Some(true))
+        trunk_upright(&sk) != Some(true)
+    })
+}
+
+/// The harness's fall rule (design §8, Fall): the mass-weighted mean of the trunk halves' dorsal axes more
+/// than `UPRIGHT_DEG` from vertical.
+pub fn trunk_tilted(s: &[SegmentState]) -> bool {
+    let body = &*BODY;
+    let up = [REAR, FRONT]
+        .iter()
+        .map(|&i| s[i].rot * Vec3::Y * body.segments[i].mass)
+        .sum::<Vec3>()
+        .normalize_or_zero();
+    up.y < UPRIGHT_DEG.to_radians().cos()
+}
+
+/// What the scheduler commands now, for the record (design §8): the graph's touchdown phases (lead's
+/// offset and mirror included), each girdle's duty, the stride frequency, v*, and each leg's load-gate
+/// wait so far. `None` while idle.
+pub fn gait_record(c: &Controller, v_star: f32) -> Option<GaitRecord> {
+    if c.gait.idle() {
+        return None;
+    }
+    let timing = c.gait.timing();
+    Some(GaitRecord {
+        touchdown_phase: std::array::from_fn(|leg| c.gait.target(leg)),
+        duty: [timing.duty(0), timing.duty(2)],
+        frequency_hz: 1.0 / timing.period_s,
+        speed_mps: f64::from(v_star),
+        graph: format!("{:?}", c.gait.graph()).to_lowercase(),
+        load_wait_s: std::array::from_fn(|leg| match c.gait.leg(leg) {
+            gait::Leg::Stance { t_st, s_st } if t_st.is_finite() => {
+                ((s_st - 1.0) * t_st).max(0.0) as f32
+            }
+            _ => 0.0,
+        }),
     })
 }
