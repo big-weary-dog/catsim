@@ -112,6 +112,34 @@ fn name(gait: Gait) -> &'static str {
     }
 }
 
+// Belongs in mod.rs, next to `Live::new`: it sits here only while physcat-aba-retune and the gait work own
+// mod.rs, and moves there once the retune lands. Then `Live::new`, and the game's avian fallback that is its
+// only caller (`physview`'s `--physcat-engine avian`, avian on its own flat ground), can go.
+impl super::Live {
+    /// `Live::new` on `engine` and `layout`: the game's physcat body on the game level's colliders.
+    pub fn on(
+        engine: super::plant::Engine,
+        gains: super::Gains,
+        layout: &super::plant::Layout,
+    ) -> Self {
+        let scene = super::Scene {
+            name: "live",
+            seconds: f32::INFINITY,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        Self(super::Harness::new(
+            engine,
+            &scene,
+            gains,
+            super::DROP_M,
+            layout,
+            false,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

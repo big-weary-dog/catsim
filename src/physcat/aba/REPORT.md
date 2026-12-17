@@ -263,7 +263,8 @@ height loop were artefacts of that shortfall, not of the cat.
 - Support gating keeps the existing contact gating (variant a); airborne stance legs' QP torques read as
   extensor pre-activation [E] (McKinley, Smith & Gregor 1983 measured that pre-activation).
 - The recovery trigger has a Hof (2005) margin of stability; the ledge is a gate over 3 overhangs × 3 seeds.
-- Righting's plan was re-searched on the Hill caps: 0.208 s (0.381 s with the old plan on them).
+- Righting's plan on the Hill caps is #85's (landing), which re-searched it there: it rights within the
+  reference's 0.3 s (the plan before it took 0.381 s on these caps).
 
 **Support gating, by variant** (ABA, the shipped gains of the time; raw lines in `variants.log` with the
 clips):
@@ -296,7 +297,7 @@ drop's debounce, with its lateral loop at 0.07 Hz, so it is not shipped.
 | quiet stance posture | pass | fails: scapula on its limit |
 | contact debounce | pass | fails: load sum 0.52 BW |
 | ledge 9/9 | pass | pass |
-| righting ≤ 0.3 s | pass: 0.208 s | (ABA only) |
+| righting ≤ 0.3 s | pass (#85's plan) | (ABA only) |
 | p-push-strong (reported) | falls 10.39 s | holds |
 | p-stand-tow-lateral (reported) | falls 10.89 s, drift 183 mm | holds, drift 9.9 mm |
 

@@ -13,31 +13,21 @@ pub const KEYS: usize = 6;
 const PARAMS: usize = KEYS * (1 + CHANNELS.len()) + 1;
 const KEY_MIN_S: f64 = 0.015;
 const KEY_SPAN_S: f64 = 0.08;
-/// How long a candidate falls, s: past the latest it may right, to see it stay righted; the gate test's
-/// flight, so a plan that tips back out of righted before the test's end scores as it is judged.
-pub const FLIGHT_S: f64 = 0.40;
+/// How long a candidate falls, s: past the latest it may right, to see it stay righted.
+const FLIGHT_S: f64 = 0.38;
 /// The latest it may right, s: `righting.righting_complete_s`'s upper bound.
 pub const DEADLINE_S: f64 = 0.30;
-
-/// `x` to `Plan::code`'s four decimals, so the plan scored is the plan written: righting is chaotic enough
-/// that the 5e-5 a printed constant moves can turn a righted drop into one that doesn't right.
-fn written(x: f64) -> f64 {
-    (x * 1e4).round() / 1e4
-}
 
 pub fn decode(x: &[f64]) -> Plan {
     let mut t = 0.0;
     let keys = (0..KEYS)
         .map(|k| {
             let row = &x[k * (1 + CHANNELS.len())..(k + 1) * (1 + CHANNELS.len())];
-            t = written(t + KEY_MIN_S + KEY_SPAN_S * row[0].clamp(0.0, 1.0));
-            (
-                t,
-                std::array::from_fn(|c| written(row[1 + c].clamp(-1.0, 1.0))),
-            )
+            t += KEY_MIN_S + KEY_SPAN_S * row[0].clamp(0.0, 1.0);
+            (t, std::array::from_fn(|c| row[1 + c].clamp(-1.0, 1.0)))
         })
         .collect();
-    let reach_s = written(KEY_MIN_S + KEY_SPAN_S * x[PARAMS - 1].clamp(0.0, 1.0));
+    let reach_s = KEY_MIN_S + KEY_SPAN_S * x[PARAMS - 1].clamp(0.0, 1.0);
     Plan {
         keys,
         reach_s,
@@ -97,6 +87,7 @@ fn tune() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(150);
+    let keep_momentum = std::env::var("RIGHTING_KEEP_MOMENTUM").as_deref() != Ok("0");
     let mut cma = Cma::new(encode(&Plan::tuned()), 0.25, 24, seed);
     let threads = 6;
     for g in 0..gens {
@@ -110,7 +101,11 @@ fn tune() {
                             .iter()
                             .map(|x| {
                                 let plan = decode(x);
-                                score(&plan, &drop(&plan, Run::flight(FLIGHT_S)))
+                                let run = Run {
+                                    keep_momentum,
+                                    ..Run::flight(FLIGHT_S)
+                                };
+                                score(&plan, &drop(&plan, run))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -133,7 +128,13 @@ fn tune() {
     }
     let (x, best) = cma.best.clone().expect("a best");
     let plan = decode(&x);
-    let trace = drop(&plan, Run::flight(FLIGHT_S));
+    let trace = drop(
+        &plan,
+        Run {
+            keep_momentum,
+            ..Run::flight(FLIGHT_S)
+        },
+    );
     println!(
         "best: {best:?}, righted at {:?}, front {:?} rear {:?}",
         trace.righted_at(),
