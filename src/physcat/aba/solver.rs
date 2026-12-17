@@ -493,6 +493,11 @@ pub struct Aba {
     pub q: Vec<f64>,
     pub qd: Vec<f64>,
     pub drives: Vec<Drive>,
+    /// Per hinge, the rate a `Drive::Law`'s damper works against, rad/s (the command's θ̇_ref, design §6.3):
+    /// the law is τ = k·(θ_eq − θ) − c·(θ̇ − θ̇_ref). Zero by default, which is the plain −c·θ̇; only the
+    /// physcat harness sets it, from each command. It lives beside `drives`, not in `Drive::Law`, so the
+    /// many other law builders keep their damper unchanged.
+    pub theta_dot_ref: Vec<f64>,
     /// Springs between links, closing loops in the tree (none by default).
     pub springs: Vec<Spring>,
     /// What each muscle-driven hinge can pull each way: `Settings::caps`' model for this tree.
@@ -620,6 +625,7 @@ impl Aba {
             q: angles.to_vec(),
             qd: vec![0.0; n],
             drives: vec![Drive::Free; n],
+            theta_dot_ref: vec![0.0; n],
             springs: Vec::new(),
             obstacles: Vec::new(),
             applied: vec![Force::ZERO; n],
@@ -1191,7 +1197,8 @@ impl Aba {
             match self.drives[i] {
                 _ if boxed[i] => {}
                 Drive::Law { k, c, theta_eq, .. } => {
-                    self.drive_torque[i] = k * (theta_eq - self.q[i]) - (c + h * k) * self.qd[i];
+                    self.drive_torque[i] =
+                        self.law_pull(i, k, c, theta_eq, self.q[i]) - (c + h * k) * self.qd[i];
                 }
                 Drive::Free => self.drive_torque[i] = 0.0,
             }
@@ -1237,7 +1244,7 @@ impl Aba {
                 && !boxed[i]
             {
                 let th = self.q[i];
-                let end = k * (theta_eq - th) - (c + h * k) * self.qd[i];
+                let end = self.law_pull(i, k, c, theta_eq, th) - (c + h * k) * self.qd[i];
                 let [down, up] = self
                     .caps
                     .caps_moving(i, g, th, self.qd[i], 1.0, &self.cap_rates);
@@ -1248,6 +1255,12 @@ impl Aba {
             }
         }
         crossed
+    }
+
+    /// A law's explicit part at `th`: the spring k·(θ_eq − θ) and the damper's pull toward `theta_dot_ref`,
+    /// c·θ̇_ref. The rest, −(c + h·k)·θ̇⁺, is implicit.
+    fn law_pull(&self, i: usize, k: f64, c: f64, theta_eq: f64, th: f64) -> f64 {
+        k * (theta_eq - th) + c * self.theta_dot_ref.get(i).copied().unwrap_or(0.0)
     }
 
     /// The free motion from the substep's start (`root_start`, `qd_start`), the drives acting implicitly
@@ -1276,16 +1289,17 @@ impl Aba {
                 };
                 let (th, w) = (self.q[i], qd_start[i]);
                 let damping = c + h * k;
+                let pull = self.law_pull(i, k, c, theta_eq, th);
                 match group {
                     // The usual max-force motor: the implicit law as a soft joint row, its impulse boxed by
-                    // the cap each way. With τ = λ/h, k·(θ_eq − θ) − (c + h·k)·θ̇⁺ = τ is the row
-                    // θ̇⁺ + γ·λ = k·(θ_eq − θ)/(c + h·k), γ = 1/(h·(c + h·k)) (Catto, *Soft Constraints*,
+                    // the cap each way. With τ = λ/h, pull − (c + h·k)·θ̇⁺ = τ is the row
+                    // θ̇⁺ + γ·λ = pull/(c + h·k), γ = 1/(h·(c + h·k)) (Catto, *Soft Constraints*,
                     // GDC 2011). Inside the box it is the implicit drive, at the box the cap, so a light
                     // hinge cannot bang between ± the cap as a constant torque would.
                     Some(g) if boxed[i] => {
                         motors.push(Motor {
                             joint: i,
-                            rate: k * (theta_eq - th) / damping,
+                            rate: pull / damping,
                             gamma: 1.0 / (h * damping),
                             caps: FvBox {
                                 h,
@@ -1296,7 +1310,7 @@ impl Aba {
                         });
                     }
                     _ => {
-                        tau[i] = k * (theta_eq - th) - damping * w;
+                        tau[i] = pull - damping * w;
                         armature[i] = h * damping;
                     }
                 }
@@ -2403,6 +2417,63 @@ mod tests {
         for (i, q) in aba.q.iter().enumerate().skip(1) {
             assert!((q - 0.2).abs() < 0.01, "hinge {i} at {q}");
         }
+    }
+
+    /// The damper works against `theta_dot_ref`: one substep from rest at θ = 0, a hinge's applied torque is
+    /// k·θ_eq + c·θ̇_ref − (c + h·k)·θ̇⁺ with it set, and the plain law with it zero.
+    #[test]
+    fn the_damper_works_against_theta_dot_ref() {
+        use super::super::model::Link;
+        let link = |name: &str, parent, mass: f64, inertia: f64| Link {
+            name: name.into(),
+            parent,
+            origin: DVec3::ZERO,
+            mass,
+            com: DVec3::new(0.0, 0.0, if parent.is_some() { 0.02 } else { 0.0 }),
+            inertia: DMat3::IDENTITY * inertia,
+            axis: DVec3::Z,
+            lo: 0.0,
+            hi: 0.0,
+            shapes: Vec::new(),
+            slide: false,
+        };
+        let (k, c, h) = (2.0, 0.5, 1.0 / 240.0);
+        let torque = |reference: f64| {
+            let tree = Tree {
+                links: vec![
+                    link("trunk", None, 4.0, 0.02),
+                    link("limb", Some(0), 0.1, 1e-3),
+                ],
+            };
+            let settings = Settings {
+                gravity: 0.0,
+                substeps: 1,
+                ..Settings::default()
+            };
+            let mut aba = Aba::new(tree, settings, DVec3::ZERO, DQuat::IDENTITY, &[0.0, 0.0]);
+            aba.drives[1] = Drive::Law {
+                k,
+                c,
+                theta_eq: 0.1,
+                group: None,
+            };
+            aba.theta_dot_ref[1] = reference;
+            aba.step(h);
+            let want = k * 0.1 + c * reference - (c + h * k) * aba.qd[1];
+            (aba.drive_torque[1], want, aba.qd[1])
+        };
+        let (plain, want_plain, rate_plain) = torque(0.0);
+        let (pulled, want_pulled, rate_pulled) = torque(3.0);
+        assert!((plain - want_plain).abs() < 1e-9, "{plain} vs {want_plain}");
+        assert!(
+            (pulled - want_pulled).abs() < 1e-9,
+            "{pulled} vs {want_pulled}"
+        );
+        // The damper's pull toward a positive θ̇_ref turns the hinge faster that way.
+        assert!(
+            rate_pulled > rate_plain + 1e-3,
+            "{rate_pulled} vs {rate_plain}"
+        );
     }
 
     /// A light link (I ≈ 3e-5 kg·m² about its hinge, as a thorax or neck roll's) on a heavy root, driven far past its muscle

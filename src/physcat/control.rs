@@ -1215,10 +1215,16 @@ impl Controller {
                     let contact = contact_of(leg);
                     // The paw's velocity per hinge rate.
                     let columns: Vec<Vec3> = segs.iter().map(|&seg| -lever(seg, contact)).collect();
-                    let girdle = body.segments[segs[0]].parent.expect("leg parent");
-                    let girdle_com = world(body, s, girdle, body.segments[girdle].com);
-                    let v_girdle = s[girdle].vel + s[girdle].ang.cross(contact - girdle_com);
-                    let rates = reference_rates(&columns, v_girdle);
+                    // θ̇_ref: the hinge rates that carry the body at its planned motion over the planted paw
+                    // (design §6.3), so the damper resists only the departure from the plan. Walking, the
+                    // plan is v_ref along the heading and the sway's rate across it; standing and through the
+                    // start's shift it is at rest, so the damper holds the body still as before.
+                    let planned = if walking {
+                        heading * self.v_ref + right * sway_vel
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let rates = reference_rates(&columns, planned);
                     let pull: Vec<f32> = segs
                         .iter()
                         .map(|&seg| {

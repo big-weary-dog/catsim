@@ -106,6 +106,8 @@ impl Plant for AbaCat {
                 self.aba.drives[i] = Drive::Free;
                 continue;
             }
+            // The damper's reference rate rides beside the law (`Aba::theta_dot_ref`); zero with no command.
+            self.aba.theta_dot_ref[i] = cmd.as_ref().map_or(0.0, |c| f64::from(c.theta_dot_ref));
             self.aba.drives[i] = match cmd {
                 Some(c) if self.aba.tree.links[i].parent.is_some() => Drive::Law {
                     k: f64::from(c.k),
