@@ -161,7 +161,7 @@ impl Role {
             Group::Hip => Role::Hip,
             Group::Knee => Role::Knee,
             Group::Ankle => Role::Ankle,
-            Group::Lumbar => unreachable!("not a limb hinge"),
+            Group::Lumbar | Group::AxialRollYaw => unreachable!("not a limb hinge"),
         }
     }
 
