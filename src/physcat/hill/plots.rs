@@ -244,7 +244,12 @@ fn hill_plots() {
             "knee (deg)",
             30.0..165.0,
             -4.0..5.0,
-            one(&["RF", "VA", "HAM", "MG", "PLA"], Joint::Knee, 30.0, 165.0),
+            one(
+                &["RF", "VL", "VM", "VI", "HAM", "SMP", "MG", "LG", "PLA"],
+                Joint::Knee,
+                30.0,
+                165.0,
+            ),
         );
         chart(
             &panels[2],
@@ -252,7 +257,12 @@ fn hill_plots() {
             "hip (deg)",
             35.0..165.0,
             -3.0..6.0,
-            one(&["IP", "RF", "BFA", "HAM"], Joint::Hip, 35.0, 165.0),
+            one(
+                &["IP", "RF", "BFA", "HAM", "AM", "SMA", "SMP"],
+                Joint::Hip,
+                35.0,
+                165.0,
+            ),
         );
         let mut fore = one(&["SHP", "SHR", "BB", "TLONG"], Joint::Shoulder, 40.0, 160.0);
         fore.extend(
