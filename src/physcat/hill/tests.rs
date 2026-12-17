@@ -2,7 +2,7 @@
 //! not against a measurement; their reference checks are NOT_SCORED.
 
 use super::geometry::Joint;
-use super::mtu::{FORCE_THETA, MtuState, ROW_LENGTH_TOL_M, ROW_TOL};
+use super::mtu::{A_MIN, FORCE_THETA, MtuState, ROW_LENGTH_TOL_M, ROW_TOL};
 use super::params::Muscle;
 use super::{MUSCLES, joint_torques, model};
 use crate::reference::CatReference;
@@ -807,4 +807,66 @@ fn measure_m6_schemes() {
     }
     let te = t0.elapsed().as_secs_f64() * 1e6 / (reps * states.len()) as f64;
     eprintln!("implicit {ti:.2} us, commit {tc:.2} us, one residual {te:.3} us ({acc:.1})");
+}
+
+/// Where the equilibrium's fixed point sits on a jump of its balance, the most the two sides' forces may
+/// differ by, in F0 [E: the largest such jump in the sampled tables, 1.7e-3 F0, with margin].
+pub(crate) const TAIL_JUMP: f64 = 5e-3;
+
+/// The equilibrium's false-position solve lands where the bisection it replaced did, for every unit, over
+/// its joints' range, shortening to lengthening at up to 1.5 Vmax, at low to full activation: within 1e-9
+/// relative, except where the fibre shortens too fast to keep the tendon taut. There the balance has two
+/// fibre lengths, the fixed point sits on the jump between them, and bisection lands on either side by
+/// round-off (inputs 1e-9 apart flip it), so the two need only agree to within the jump: one side's force
+/// under 1e-3 F0, the other within `TAIL_JUMP` F0 of it.
+#[test]
+fn equilibrium_matches_the_bisected_reference() {
+    let m = model();
+    let p = &m.passive;
+    let (mut worst, mut tail, mut cases) = ((0.0_f64, String::new()), 0, 0);
+    for mu in &m.muscles {
+        let (lo, hi) = (0..=36)
+            .map(|k| {
+                let mut q = mu.q_ref;
+                for (j, qj) in q.iter_mut().enumerate() {
+                    if mu.arm(Joint::ALL[j], &mu.q_ref) != 0.0 {
+                        *qj = (10.0 + 160.0 * k as f64 / 36.0).to_radians();
+                    }
+                }
+                mu.length(&q)
+            })
+            .fold((f64::INFINITY, 0.0_f64), |(a, b), l| (a.min(l), b.max(l)));
+        for i in 0..=12 {
+            let l = lo + (hi - lo) * i as f64 / 12.0;
+            for s in -8..=8 {
+                // Up to 1.5 Vmax either way, denser near still.
+                let v = mu.vmax * mu.l0 * (s as f64 / 8.0).powi(3) * 1.5;
+                for a in [A_MIN, 0.05, 0.3, 1.0] {
+                    cases += 1;
+                    let new = mu.equilibrium(p, l, v, a).force;
+                    let old = mu.equilibrium_bisected(p, l, v, a).force;
+                    let err = (new - old).abs() / old.abs().max(1e-6 * mu.f0);
+                    if err <= 1e-9 {
+                        continue;
+                    }
+                    let at = format!("{} l {l:.5} v {v:.4} a {a}: {new} vs {old}", mu.id);
+                    assert!(
+                        v < 0.0
+                            && new.min(old) < 1e-3 * mu.f0
+                            && (new - old).abs() < TAIL_JUMP * mu.f0,
+                        "off by {err:.2e} outside the slack tail at {at}"
+                    );
+                    tail += 1;
+                    if err > worst.0 {
+                        worst = (err, at);
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{tail} of {cases} on a balance jump, worst {:.2e} at {}",
+        worst.0, worst.1
+    );
+    assert!(tail * 100 < cases, "{tail} of {cases} on a balance jump");
 }
