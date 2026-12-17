@@ -9,19 +9,29 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
+use bevy::math::DVec3;
 use bevy::prelude::Vec3;
 
+use super::aba::caps::{CapModel, Caps, HillCaps};
+#[cfg(test)]
 use super::aba::harness::AbaCat;
-use super::aba::solver::Settings;
+use super::aba::harness::tree_bones;
+use super::aba::model::{Tree, d3};
+use super::aba::solver::{Aba, Drive, Pad, Settings};
+use super::aba::spatial::Force;
 use super::aba::world::Obstacle;
+use super::anatomy31::Table;
+use super::body::{BODY, FRONT, REAR};
 use super::control::SegmentState;
-use super::muscle::Command;
-use super::plant::Plant;
-use super::{gains, run, scene};
+use super::getup::{self, DownState, Getup, Phase, Status};
+use super::muscle::{Command, Group};
+use super::plant::{BoxGround, Plant};
+use super::{PHYSICS_HZ, gains, run, scene};
 use crate::analysis::metrics::{self, Gait};
 use crate::analysis::sheet::clips::{self as draw, Clip, FRAME_H, FRAME_W};
-use crate::telemetry::record::{GroundProbe, Record, Telemetry};
+use crate::telemetry::record::{Bones, GroundProbe, Record, Telemetry};
 
 /// Frames per second of clip: a divisor of 100 (GIF delays are centiseconds) and of the physics rate.
 pub const FPS: u32 = 20;
@@ -126,9 +136,10 @@ fn name(gait: Gait) -> &'static str {
 // mod.rs, and moves there once the retune lands. Then `Live::new`, and the game's avian fallback that is its
 // only caller (`physview`'s `--physcat-engine avian`, avian on its own flat ground), can go.
 impl super::Live {
-    /// `Live::new` on the reduced-coordinate solver, on `layout`: the game's physcat body on the game level's
+    /// `Live::new` on the reduced-coordinate solver, on `layout`: the 18-body cat on the game level's
     /// colliders. The returned `NextLevel` swaps the solver's obstacles for another list before its next
     /// step, so the game can give it only the colliders near the cat.
+    #[cfg(test)]
     pub fn on(gains: super::Gains, layout: &super::plant::Layout) -> (Self, NextLevel) {
         let scene = super::Scene {
             name: "live",
@@ -163,6 +174,437 @@ impl super::Live {
         });
         (Self(harness), next)
     }
+
+    /// `Live::on` on the 31-body cat (`Tree::anatomy31`), with cached `HillCaps`, compliant paw pads
+    /// (`Pad::cat`), the `NextLevel` cull swap, and `physcat::getup` hand-off.
+    pub fn on31(
+        gains: super::Gains,
+        layout: &super::plant::Layout,
+    ) -> (Self, NextLevel, GetupHandle) {
+        let scene = super::Scene {
+            name: "live",
+            seconds: f32::INFINITY,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        let bare = super::plant::Layout {
+            boxes: Vec::new(),
+            ..layout.clone()
+        };
+        let mut harness = super::Harness::new(
+            super::plant::Engine::Aba,
+            &scene,
+            gains,
+            super::DROP_M,
+            &bare,
+            false,
+        );
+        let st = super::standing(scene.yaw, super::DROP_M, layout.floor, layout.offset);
+        let next = NextLevel::default();
+        let report = GetupHandle::default();
+        harness.plant = Box::new(AbaCat31::new(
+            Settings {
+                pad: Some(Pad::cat()),
+                caps: Caps::Hill,
+                ..Settings::default()
+            },
+            st.pose[REAR],
+            &st.angles,
+            layout.boxes.clone(),
+            next.clone(),
+            true,
+            Some(report.clone()),
+        ));
+        (Self(harness), next, report)
+    }
+
+    /// A pure torque impulse (N·m·s, body world) applied across the trunk over the next physics step,
+    /// through the plant's external-force path.
+    pub fn torque_impulse(&mut self, impulse: Vec3) {
+        self.0.plant.torque_impulse(&[REAR, FRONT], impulse);
+    }
+
+    /// The skeleton's bone transforms in body world space when the plant has more links than `BODY`.
+    pub fn bones(&mut self) -> Option<Bones> {
+        self.0.plant.bones()
+    }
+}
+
+/// Snapshot of get-up's state for game logging and scene measurements.
+#[derive(Debug, Clone, Copy)]
+pub struct GetupReport {
+    pub active: bool,
+    pub phase: Phase,
+    pub standing: bool,
+    pub down: Option<DownState>,
+    pub engaged_count: u32,
+    pub handed_off_count: u32,
+    pub solver_rows: usize,
+}
+
+impl Default for GetupReport {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: Phase::Standing,
+            standing: false,
+            down: None,
+            engaged_count: 0,
+            handed_off_count: 0,
+            solver_rows: 0,
+        }
+    }
+}
+
+/// Shared handle to a `Live::on31` body's latest `GetupReport`.
+#[derive(Clone, Default)]
+pub struct GetupHandle(Rc<RefCell<GetupReport>>);
+
+impl GetupHandle {
+    pub fn get(&self) -> GetupReport {
+        *self.0.borrow()
+    }
+}
+
+/// Cached Hill muscle cap model for `Tree::anatomy31()` so spawning doesn't rebuild bilinear tables.
+fn hill_caps31(tree: &Tree) -> Arc<dyn CapModel> {
+    static CAPS: OnceLock<Arc<dyn CapModel>> = OnceLock::new();
+    Arc::clone(CAPS.get_or_init(|| Arc::new(HillCaps::new(tree))))
+}
+
+/// The 31-body cat (`Tree::anatomy31`) behind the 18-segment `Plant` seam, with `NextLevel` obstacle
+/// swapping and optional `physcat::getup` hand-off. Limb segments map 1-to-1 by name; `REAR` maps to
+/// `pelvis` and `FRONT` to `thorax_2` (where the forelimbs attach), offset-corrected to `BODY`'s trunk
+/// origins.
+///
+/// **Named deviation (axial hold):** `control::Controller` outputs only 1 axial command (`commands[FRONT]`,
+/// sagittal lumbar pitch) and none for the 42 axial hinges of `Tree::anatomy31` (`lumbar_1..3`,
+/// `thorax_1..2`, `neck_1..2`, `head`, `tail_1..6` × pitch/yaw/roll). While standing (`hold_axial = true`),
+/// those 42 axial hinges are held at rest (`theta_eq = 0`) with the production `FRONT` command's `(k, c)`
+/// capped by `Group::Lumbar`. This is a deviation, not a controller; the cited fix is a spine/neck/tail
+/// controller (queued after). When `physcat-getup`'s symmetric axial roll/yaw muscle group lands, cap
+/// roll/yaw with it instead of `Group::Lumbar`.
+/// Duration over which a `torque_impulse` is spread across `aba.applied`, s (smooth enough to tip the
+/// cat cleanly onto its side or back without shocking individual spine/limb joints).
+const TORQUE_PULSE_STEPS: u32 = 29; // ~0.12 s at 240 Hz
+
+pub(crate) struct AbaCat31 {
+    aba: Aba,
+    body_to_link: Vec<usize>,
+    rear_offset: DVec3,
+    front_offset: DVec3,
+    rear_lump: Vec<(usize, f64)>,
+    front_lump: Vec<(usize, f64)>,
+    trunk_core: Vec<(usize, f64)>,
+    limb_groups: Vec<Option<Group>>,
+    axial_links: Vec<usize>,
+    weight: f64,
+    next: NextLevel,
+    hold_axial: bool,
+    pending_torque: Vec<(usize, DVec3, u32)>,
+    getup: Option<Getup>,
+    getup_active: bool,
+    report: Option<GetupHandle>,
+}
+
+impl AbaCat31 {
+    pub(crate) fn new(
+        settings: Settings,
+        root: (Vec3, bevy::prelude::Quat),
+        angles18: &[f32],
+        obstacles: Vec<Obstacle>,
+        next: NextLevel,
+        hold_axial: bool,
+        report: Option<GetupHandle>,
+    ) -> Self {
+        let tree = Tree::anatomy31();
+        let caps = hill_caps31(&tree);
+        let body = &*BODY;
+        let pelvis = tree.index("pelvis").expect("pelvis");
+        let thorax = tree.index("thorax_2").expect("thorax_2");
+        let mut body_to_link = vec![0usize; body.segments.len()];
+        body_to_link[REAR] = pelvis;
+        body_to_link[FRONT] = thorax;
+        let mut is_limb = vec![false; tree.links.len()];
+        let mut limb_groups = vec![None; tree.links.len()];
+        let mut angles = vec![0.0f64; tree.links.len()];
+        for (seg, s) in body.segments.iter().enumerate().skip(2) {
+            let link = tree
+                .index(s.name)
+                .unwrap_or_else(|| panic!("no anatomy31 link {}", s.name));
+            body_to_link[seg] = link;
+            is_limb[link] = true;
+            limb_groups[link] = s.hinge.map(|h| h.group);
+            angles[link] = f64::from(angles18[seg]);
+        }
+        let axial_links: Vec<usize> = (1..tree.links.len()).filter(|&i| !is_limb[i]).collect();
+        let table = Table::get();
+        let lump_of = |key: &str| -> Vec<(usize, f64)> {
+            let ids = &table.lumps[key];
+            let links: Vec<(usize, f64)> = ids
+                .iter()
+                .map(|&id| {
+                    let link = tree
+                        .index(&table.segments[id].id)
+                        .unwrap_or_else(|| panic!("no lump link {}", table.segments[id].id));
+                    (link, tree.links[link].mass)
+                })
+                .collect();
+            let total: f64 = links.iter().map(|(_, m)| *m).sum();
+            links.into_iter().map(|(l, m)| (l, m / total)).collect()
+        };
+        let rear_lump = lump_of("rear");
+        let front_lump = lump_of("front");
+        let core_links: Vec<(usize, f64)> = [
+            "pelvis", "lumbar_1", "lumbar_2", "lumbar_3", "thorax_1", "thorax_2",
+        ]
+        .iter()
+        .map(|name| {
+            let link = tree
+                .index(name)
+                .unwrap_or_else(|| panic!("no core link {name}"));
+            (link, tree.links[link].mass)
+        })
+        .collect();
+        let core_mass: f64 = core_links.iter().map(|(_, m)| *m).sum();
+        let trunk_core: Vec<(usize, f64)> = core_links
+            .into_iter()
+            .map(|(l, m)| (l, m / core_mass))
+            .collect();
+        let rear_offset = d3(body.segments[REAR].origin) - tree.links[pelvis].origin;
+        let front_offset = d3(body.segments[FRONT].origin) - tree.links[thorax].origin;
+        let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * settings.gravity;
+        let mut aba = Aba::new(
+            tree,
+            settings,
+            d3(root.0),
+            root.1.as_dquat().normalize(),
+            &angles,
+        );
+        aba.caps = caps;
+        aba.obstacles = obstacles;
+        let getup = report.as_ref().map(|_| {
+            let mut standing_ref = aba.clone();
+            Getup::new(&aba, &mut standing_ref, getup::Tuning::default())
+        });
+        Self {
+            aba,
+            body_to_link,
+            rear_offset,
+            front_offset,
+            rear_lump,
+            front_lump,
+            trunk_core,
+            limb_groups,
+            axial_links,
+            weight,
+            next,
+            hold_axial,
+            pending_torque: Vec::new(),
+            getup,
+            getup_active: false,
+            report,
+        }
+    }
+
+    fn update_report(&mut self) {
+        let (Some(getup), Some(handle)) = (self.getup.as_ref(), self.report.as_ref()) else {
+            return;
+        };
+        let states = self.aba.states();
+        let down = getup.sense_down(&self.aba, &states);
+        let standing = getup.is_standing(&self.aba, &states);
+        let mut r = handle.0.borrow_mut();
+        r.active = self.getup_active;
+        r.phase = if self.getup_active {
+            getup.phase()
+        } else {
+            Phase::Standing
+        };
+        r.standing = standing;
+        r.down = Some(down);
+        r.solver_rows = self.aba.rows;
+    }
+}
+
+impl Plant for AbaCat31 {
+    fn states(&mut self) -> Vec<SegmentState> {
+        let st = self.aba.states();
+        self.body_to_link
+            .iter()
+            .enumerate()
+            .map(|(seg, &link)| {
+                let (p, r, v, w) = st[link];
+                let pos = match seg {
+                    REAR => p + r * self.rear_offset,
+                    FRONT => p + r * self.front_offset,
+                    _ => p,
+                };
+                SegmentState {
+                    pos: pos.as_vec3(),
+                    rot: r.as_quat(),
+                    vel: v.as_vec3(),
+                    ang: w.as_vec3(),
+                }
+            })
+            .collect()
+    }
+
+    fn drive(&mut self, commands: &[Option<Command>]) {
+        if let Some(getup) = self.getup.as_mut() {
+            if !self.getup_active && getup.is_down(&mut self.aba) {
+                getup.engage(&mut self.aba);
+                self.getup_active = true;
+                if let Some(handle) = self.report.as_ref() {
+                    handle.0.borrow_mut().engaged_count += 1;
+                }
+            }
+            if self.getup_active {
+                let status = getup.step(&mut self.aba, 1.0 / PHYSICS_HZ);
+                if status == Status::HandOffToStance {
+                    self.getup_active = false;
+                    if let Some(handle) = self.report.as_ref() {
+                        handle.0.borrow_mut().handed_off_count += 1;
+                    }
+                }
+                self.update_report();
+                return;
+            }
+        }
+        for (seg, cmd) in commands.iter().enumerate().skip(2) {
+            let link = self.body_to_link[seg];
+            self.aba.drives[link] = match cmd {
+                Some(c) => Drive::Law {
+                    k: f64::from(c.k),
+                    c: f64::from(c.c),
+                    theta_eq: f64::from(c.theta_eq),
+                    group: self.limb_groups[link],
+                },
+                None => Drive::Free,
+            };
+        }
+        let axial_drive = if self.hold_axial {
+            match commands[FRONT] {
+                Some(c) => Drive::Law {
+                    k: f64::from(c.k),
+                    c: f64::from(c.c),
+                    theta_eq: 0.0,
+                    group: Some(Group::Lumbar),
+                },
+                None => Drive::Free,
+            }
+        } else {
+            Drive::Free
+        };
+        for &link in &self.axial_links {
+            self.aba.drives[link] = axial_drive;
+        }
+        self.update_report();
+    }
+
+    fn push(&mut self, bodies: &[usize], dv: Vec3) {
+        let mut links = Vec::new();
+        for &b in bodies {
+            match b {
+                REAR => links.extend(self.rear_lump.iter().map(|&(l, _)| l)),
+                FRONT => links.extend(self.front_lump.iter().map(|&(l, _)| l)),
+                other => links.push(self.body_to_link[other]),
+            }
+        }
+        self.aba.push(&links, d3(dv));
+    }
+
+    fn torque_impulse(&mut self, bodies: &[usize], impulse: Vec3) {
+        let tau = d3(impulse) * (PHYSICS_HZ / f64::from(TORQUE_PULSE_STEPS));
+        if bodies.contains(&REAR) && bodies.contains(&FRONT) {
+            for &(link, share) in &self.trunk_core {
+                self.pending_torque
+                    .push((link, tau * share, TORQUE_PULSE_STEPS));
+            }
+            return;
+        }
+        let mut links = Vec::new();
+        for &b in bodies {
+            match b {
+                REAR => links.extend(self.rear_lump.iter().map(|&(l, _)| l)),
+                FRONT => links.extend(self.front_lump.iter().map(|&(l, _)| l)),
+                other => links.push(self.body_to_link[other]),
+            }
+        }
+        let total_mass: f64 = links.iter().map(|&l| self.aba.tree.links[l].mass).sum();
+        if total_mass <= 0.0 {
+            return;
+        }
+        for link in links {
+            let share = self.aba.tree.links[link].mass / total_mass;
+            self.pending_torque
+                .push((link, tau * share, TORQUE_PULSE_STEPS));
+        }
+    }
+
+    fn set_force(&mut self, body: usize, force: Vec3) {
+        let st = self.aba.states();
+        let f = d3(force);
+        let apply = |aba: &mut Aba, lump: &[(usize, f64)]| {
+            for &(link, share) in lump {
+                let (at, rot, ..) = st[link];
+                let l = &aba.tree.links[link];
+                aba.applied[link] = Force::at(at + rot * (l.com - l.origin), f * share);
+            }
+        };
+        match body {
+            REAR => apply(&mut self.aba, &self.rear_lump),
+            FRONT => apply(&mut self.aba, &self.front_lump),
+            other => {
+                let link = self.body_to_link[other];
+                let (at, rot, ..) = st[link];
+                let l = &self.aba.tree.links[link];
+                self.aba.applied[link] = Force::at(at + rot * (l.com - l.origin), f);
+            }
+        }
+    }
+
+    fn bones(&mut self) -> Option<Bones> {
+        Some(tree_bones(&mut self.aba).0)
+    }
+
+    fn set_platform_velocity(&mut self, v: Vec3) {
+        if let Some(platform) = self.aba.obstacles.first_mut() {
+            platform.vel = d3(v);
+        }
+    }
+
+    fn step(&mut self) {
+        if let Some(obstacles) = self.next.0.borrow_mut().take() {
+            self.aba.obstacles = obstacles;
+        }
+        for entry in &mut self.pending_torque {
+            self.aba.applied[entry.0].n += entry.1;
+            entry.2 -= 1;
+        }
+        self.pending_torque.retain(|entry| entry.2 > 0);
+        self.aba.step(1.0 / PHYSICS_HZ);
+        if let Some(platform) = self.aba.obstacles.first_mut() {
+            platform.at += platform.vel / PHYSICS_HZ;
+        }
+    }
+
+    fn paws(&self) -> ([f32; 4], [Vec3; 4]) {
+        let f = self.aba.paw_forces;
+        (
+            std::array::from_fn(|leg| (f[leg].y.max(0.0) / self.weight) as f32),
+            f.map(|f| f.as_vec3()),
+        )
+    }
+
+    fn ground(&mut self, f: &mut dyn FnMut(&dyn GroundProbe)) {
+        f(&BoxGround(&self.aba.obstacles));
+    }
+
+    fn max_penetration(&self) -> Option<f32> {
+        Some(self.aba.max_penetration as f32)
+    }
 }
 
 /// An obstacle list waiting to replace a `Live::on` body's, before its next step.
@@ -176,11 +618,13 @@ impl NextLevel {
 }
 
 /// The ABA's cat, its obstacles swapped by a `NextLevel`.
+#[cfg(test)]
 struct Swapped {
     cat: AbaCat,
     next: NextLevel,
 }
 
+#[cfg(test)]
 impl Plant for Swapped {
     fn states(&mut self) -> Vec<SegmentState> {
         self.cat.states()
@@ -248,5 +692,36 @@ mod tests {
         let first = draw::png_size(&dir.join("0000.png")).expect("frame");
         assert_eq!(first, (FRAME_W, FRAME_H));
         std::fs::remove_dir_all(&out).expect("clean up");
+    }
+
+    /// `Live::on31` stands cleanly on the 31-body tree, exposes `tree_bones`, and engages `Getup`
+    /// when tipped by `torque_impulse`.
+    #[test]
+    fn live31_stands_tips_and_engages_getup() {
+        use crate::cat::skeleton::BONES;
+        use crate::physcat::Live;
+        use crate::physcat::control::Intent;
+        use crate::physcat::plant::Layout;
+
+        let (mut live, _next, getup) = Live::on31(gains(), &Layout::default());
+        for _ in 0..(0.6 * PHYSICS_HZ) as usize {
+            live.step(Intent::default());
+        }
+        assert!(live.fell_at().is_none(), "fell while standing");
+        let r = getup.get();
+        assert_eq!(r.engaged_count, 0, "getup engaged during quiet stand");
+        let bones = live.bones().expect("31-body bones");
+        assert_eq!(bones.world.len(), BONES.len());
+
+        // A roll torque impulse tips the cat over and engages get-up through its down detector.
+        live.torque_impulse(Vec3::Z * 0.62);
+        for _ in 0..(1.2 * PHYSICS_HZ) as usize {
+            live.step(Intent::default());
+        }
+        let r = getup.get();
+        assert!(
+            r.engaged_count >= 1,
+            "getup did not engage after tip: {r:?}"
+        );
     }
 }
