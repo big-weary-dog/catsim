@@ -10,9 +10,11 @@ use bevy::time::TimeUpdateStrategy;
 
 use super::body::BODY;
 use super::control::{Gains, SegmentState, hinge_angle};
+use super::rates::{QUIET_RAD_S, hinge_rates_are_quiet, shoulder_chain};
 use super::{
-    LIMIT_MARGIN_DEG, Perturbation, Run, SPLIT_BAND, Scene, TRACK_PIN_M, Trace, fore_shares, gains,
-    hip_height, muscle, paw_track, run, run_from, scene, stance_ranges,
+    DRIFT_DEG, LIMIT_MARGIN_DEG, LOAD_SUM_BW, Perturbation, Run, SPLIT_BAND, TRACK_PIN_M, Trace,
+    fore_shares, gains, hip_height, muscle, paw_track, run, run_still, scene, stance_ranges,
+    worst_load_sum,
 };
 use crate::analysis::metrics::{footfalls, label_gaits, slips};
 use crate::analysis::run::Slot;
@@ -336,21 +338,12 @@ fn g1_stance_forces(run: &Run) {
     assert!(failed.is_empty(), "G1 stance clauses: {failed:#?}");
 }
 
-/// 30 s of quiet standing from contact: `p-stand` without its perturbations, every paw spawned on the
-/// ground.
+/// `run_still` at the shipped gains.
 fn still() -> &'static Run {
     static RUN: OnceLock<Run> = OnceLock::new();
     RUN.get_or_init(|| {
         let _slot = Slot::take();
-        let stand = scene("p-stand");
-        let scene = Scene {
-            name: "p-stand-still",
-            seconds: 30.0,
-            perturbations: Vec::new(),
-            speed: Vec::new(),
-            yaw: stand.yaw,
-        };
-        run_from(&scene, gains(), 0.0, true)
+        run_still(gains())
     })
 }
 
@@ -358,7 +351,6 @@ fn still() -> &'static Run {
 /// drifting more than 5° from 1 s to 30 s [E].
 #[test]
 fn quiet_stand_holds_posture() {
-    const DRIFT_DEG: f32 = 5.0;
     let run = still();
     assert_eq!(run.fell_at, None, "fell");
     let rows: Vec<&Trace> = run.trace.iter().filter(|t| t.t >= 1.0).collect();
@@ -414,30 +406,19 @@ fn stand_stays_within_caps() {
 /// contact Stance once, at its touchdown.
 #[test]
 fn contact_is_averaged_and_debounced() {
-    const SUM_BW: f32 = 0.01;
     let quiet = still();
     assert_eq!(quiet.spawned_in_contact, [true; 4], "spawned on the ground");
     assert_eq!(
         quiet.trace[0].contact, quiet.spawned_in_contact,
         "step 0 from the spawn"
     );
-    let sums: Vec<(f32, f32)> = quiet
-        .trace
-        .iter()
-        .filter(|t| t.t >= 1.0)
-        .map(|t| (t.t, t.load.iter().sum::<f32>()))
-        .collect();
-    let worst = sums
-        .iter()
-        .copied()
-        .max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()))
-        .expect("rows");
+    let quiet_rows: Vec<&Trace> = quiet.trace.iter().filter(|t| t.t >= 1.0).collect();
+    let worst = worst_load_sum(&quiet_rows);
     let switches = |rows: &[&Trace], leg: usize| {
         rows.windows(2)
             .filter(|w| w[0].contact[leg] != w[1].contact[leg])
             .count()
     };
-    let quiet_rows: Vec<&Trace> = quiet.trace.iter().filter(|t| t.t >= 1.0).collect();
     let quiet_switches: Vec<usize> = (0..4).map(|leg| switches(&quiet_rows, leg)).collect();
     let drop: Vec<&Trace> = stand().trace.iter().filter(|t| t.t < STANDING_S).collect();
     let entries: Vec<usize> = (0..4)
@@ -454,7 +435,7 @@ fn contact_is_averaged_and_debounced() {
         stand().trace[0].contact
     );
     assert!(
-        (worst.1 - 1.0).abs() <= SUM_BW,
+        (worst.1 - 1.0).abs() <= LOAD_SUM_BW,
         "load sum {} BW at {} s",
         worst.1,
         worst.0
@@ -1563,145 +1544,20 @@ fn push_plot() {
     eprintln!("wrote {path}");
 }
 
-/// INVESTIGATION (§5.2 step 1): each ab/ad hinge's command decomposed over quiet standing (1–10 s).
-/// The left shoulder chain hanging from a static scapula: the fore carrier (ab/adduction) and the humerus
-/// (flexion) both hinged at the shoulder, the forearm at the elbow, each motor at the stance setting holding
-/// rest under gravity, its hinge solved in `iterations` passes per substep. Returns, per hinge (carrier,
-/// humerus, forearm), the rms over the third second of the hinge rate avian reports and of the angle's
-/// finite difference over each step, rad/s.
-fn shoulder_chain(substeps: u32, iterations: usize) -> [(f32, f32); 3] {
-    let hz = super::PHYSICS_HZ;
-    let idx = ["scapula_l", "fore_carrier_l", "humerus_l", "forearm_l"].map(|n| BODY.index(n));
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
-    ))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / hz,
-    )))
-    .insert_resource(Time::<Fixed>::from_hz(hz))
-    .insert_resource(SubstepCount(substeps));
-    while app.plugins_state() == PluginsState::Adding {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
-    let h = (1.0 / (hz * f64::from(substeps))) as f32;
-    let g = gains();
-    let world = app.world_mut();
-    let ents: Vec<Entity> = idx
-        .iter()
-        .enumerate()
-        .map(|(n, &i)| {
-            let seg = &BODY.segments[i];
-            let body = if n == 0 {
-                RigidBody::Static
-            } else {
-                RigidBody::Dynamic
-            };
-            world
-                .spawn((
-                    body,
-                    Position(seg.origin),
-                    Mass(seg.mass),
-                    AngularInertia::from_mat3_unchecked(seg.inertia),
-                    CenterOfMass(seg.com - seg.origin),
-                    NoAutoMass,
-                    NoAutoAngularInertia,
-                    NoAutoCenterOfMass,
-                    SleepingDisabled,
-                    Transform::from_translation(seg.origin),
-                ))
-                .id()
-        })
-        .collect();
-    let inv = |i: usize, axis: Vec3| BODY.segments[i].inertia.inverse().mul_vec3(axis).dot(axis);
-    for n in 1..idx.len() {
-        let (p, c) = (idx[n - 1], idx[n]);
-        let hinge = BODY.segments[c].hinge.expect("leg hinge");
-        let st = muscle::strength(hinge.group);
-        let k = g.stance_stiffness * 0.5 * (st.plus.tau_max + st.minus.tau_max);
-        let w_sum = if n == 1 { 0.0 } else { inv(p, hinge.axis) } + inv(c, hinge.axis);
-        let (frequency, damping_ratio) = muscle::motor_setting(k, k * g.stance_damping_s, w_sum, h);
-        world.spawn(
-            RevoluteJoint::new(ents[n - 1], ents[n])
-                .with_local_anchor1(BODY.segments[c].origin - BODY.segments[p].origin)
-                .with_local_anchor2(Vec3::ZERO)
-                .with_hinge_axis(hinge.axis)
-                .with_angle_limits(hinge.lo, hinge.hi)
-                .with_position_iterations(iterations)
-                .with_motor(
-                    AngularMotor::new(MotorModel::SpringDamper {
-                        frequency,
-                        damping_ratio,
-                    })
-                    .with_max_torque(st.plus.tau_max.max(st.minus.tau_max)),
-                ),
-        );
-    }
-    let steps = 3 * hz as usize;
-    let from = steps - hz as usize;
-    let mut sums = [(0.0f32, 0.0f32); 3];
-    let mut last = [0.0f32; 3];
-    for step in 0..steps {
-        app.update();
-        let w = app.world();
-        let mut s: Vec<SegmentState> = BODY
-            .segments
-            .iter()
-            .map(|seg| SegmentState {
-                pos: seg.origin,
-                ..default()
-            })
-            .collect();
-        for (&i, &e) in idx.iter().zip(&ents) {
-            s[i] = SegmentState {
-                pos: w.get::<Position>(e).expect("position").0,
-                rot: w.get::<Rotation>(e).expect("rotation").0,
-                vel: w.get::<LinearVelocity>(e).expect("velocity").0,
-                ang: w.get::<AngularVelocity>(e).expect("angular velocity").0,
-            };
-        }
-        for (j, &i) in idx[1..].iter().enumerate() {
-            let (angle, rate) = hinge_angle(&BODY, &s, i);
-            if step >= from {
-                let fd = (angle - last[j]) * hz as f32;
-                sums[j].0 += rate * rate;
-                sums[j].1 += fd * fd;
-            }
-            last[j] = angle;
-        }
-    }
-    let n = (steps - from) as f32;
-    sums.map(|(a, b)| ((a / n).sqrt(), (b / n).sqrt()))
-}
-
 /// Hinge rates at rest are rest: with one pass per substep the reported rates ring at about g·h over the
 /// lever, many times what the angle moves; the shipped passes take that out at any substep count.
 #[test]
 fn hinge_rates_follow_the_angle() {
-    const QUIET_RAD_S: f32 = 0.01;
+    let g = gains();
     for substeps in [super::SUBSTEPS, super::SUBSTEPS + 1] {
-        let one = shoulder_chain(substeps, 1);
-        let shipped = shoulder_chain(substeps, super::JOINT_ITERATIONS);
+        let one = shoulder_chain(substeps, 1, &g);
         eprintln!(
-            "{substeps} substeps, (reported, finite-difference) rms rad/s for carrier, humerus, forearm: \
-             one pass {one:.4?}, {} passes {shipped:.4?}",
-            super::JOINT_ITERATIONS
+            "{substeps} substeps, one pass (reported, finite-difference) rms rad/s: {one:.4?}"
         );
         assert!(
             one.iter().any(|&(r, _)| r > 4.0 * QUIET_RAD_S),
             "one pass no longer rings: {one:?}"
         );
-        for (r, fd) in shipped {
-            assert!(
-                r < QUIET_RAD_S && fd < QUIET_RAD_S,
-                "{substeps} substeps: {shipped:?}"
-            );
-        }
     }
+    hinge_rates_are_quiet(&g).unwrap();
 }

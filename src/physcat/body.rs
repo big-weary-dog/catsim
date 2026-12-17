@@ -47,7 +47,6 @@ const LUMBAR_EXTEND_DEG: f32 = 25.0;
 /// One body of the reduced cat.
 #[derive(Debug, Clone)]
 pub struct Segment {
-    #[cfg_attr(not(test), expect(dead_code, reason = "tests find segments by name"))]
     pub name: &'static str,
     pub parent: Option<usize>,
     /// Its hinge (proximal joint) in rest root space; the body's origin.
@@ -95,7 +94,6 @@ pub const FRONT: usize = 1;
 pub static BODY: LazyLock<Body> = LazyLock::new(build);
 
 impl Body {
-    #[cfg(test)]
     pub fn index(&self, name: &str) -> usize {
         self.segments
             .iter()

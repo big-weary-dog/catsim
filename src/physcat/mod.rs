@@ -22,6 +22,7 @@ mod gate;
 pub mod muscle;
 pub mod optimise;
 pub mod qp;
+pub mod rates;
 pub mod spinal;
 
 use std::collections::BTreeMap;
@@ -233,6 +234,38 @@ pub fn scene(name: &str) -> Scene {
         },
         other => panic!("no physcat scene `{other}`"),
     }
+}
+
+/// Quiet standing from contact (design §9.1 items 2, 4 and 7): `p-stand` without its perturbations, for
+/// `STILL_S`, every paw spawned on the ground.
+pub const STILL_S: f32 = 30.0;
+
+pub fn still_scene() -> Scene {
+    Scene {
+        name: "p-stand-still",
+        seconds: STILL_S,
+        perturbations: Vec::new(),
+        speed: Vec::new(),
+        yaw: scene("p-stand").yaw,
+    }
+}
+
+/// `still_scene`, recorded.
+pub fn run_still(gains: Gains) -> Run {
+    run_from(&still_scene(), gains, 0.0, true)
+}
+
+/// How far a stance hinge may drift in quiet standing from 1 s on (item 2) [E].
+pub const DRIFT_DEG: f32 = 5.0;
+/// How far the substep-mean loads' sum may sit from body weight (item 4), BW.
+pub const LOAD_SUM_BW: f32 = 0.01;
+
+/// The row of `rows` whose loads sum furthest from body weight: (t, sum in BW).
+pub fn worst_load_sum(rows: &[&Trace]) -> (f32, f32) {
+    rows.iter()
+        .map(|t| (t.t, t.load.iter().sum::<f32>()))
+        .max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()))
+        .unwrap_or((0.0, 1.0))
 }
 
 /// The shipped gains: `GAINS_PATH`, or the optimiser's starting point before its first run.
@@ -936,9 +969,7 @@ pub const LIMIT_MARGIN_DEG: f32 = 5.0;
 pub struct StanceRange {
     #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
     pub seg: usize,
-    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
     pub lo: f32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
     pub hi: f32,
     /// To the nearer joint limit (infinite with no stance row).
     pub margin: f32,

@@ -289,7 +289,13 @@ constraint, so a later re-tune cannot break G1.
 - **P0:** `p-stand` only. Its standing V also holds the stand gates' clauses, measured as they measure them, so
   no optimum sits outside them: the hips' height against `stance_hip_height`, the paw track's 5 mm pin, the stance
   hinges' 5° limit margin and the load split's ±0.05. (Without them P0 found a crouch on the joint limits: a
-  limit's reaction costs no work or activation.)
+  limit's reaction costs no work or activation.) It also scores the 30 s stand from contact that the quiet-stand
+  gates measure: a fall, the limit margin, the stance hinges' 5° drift, the loads' sum within 0.01 BW and the
+  split. The hinge-rate gate's check at the candidate's stance setting is a precondition: a candidate that fails
+  it is unscorable. The optimiser's log prints each new best's V terms.
+- **Margin (§6.2):** the ±45° rollouts turn the pushes and platform translations but not the tows. A tow turned
+  45° has a 0.07 BW side part, the same side load moved to `p-stand-tow-lateral`, which a feet-in-place stance
+  isn't asked to hold.
 - **P1:** plus `p-walk`. The terms are velocity and heading tracking, falls, mechanical cost of transport, head
   angular speed and slip.
 - **P2:** plus `p-sweep` and a 40 s hold at 0.6 m/s, so a re-tune cannot break G2. One gain set covers all of it.
