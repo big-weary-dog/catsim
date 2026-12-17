@@ -1,7 +1,4 @@
 (
-    sigma: 67.30616,
-    omega_min: 0.72664404,
-    omega_drive: 0.4420831,
     drive_p: 0.23274447,
     drive_i: 0.55490637,
     stance_stiffness: 2.759945,
@@ -21,4 +18,6 @@
     heading: 0.20681632,
     clearance_m: 0.06239104,
     posture: 2.7229657,
+    tau_ext: 0.0,
+    tau_flex: 0.0,
 )
