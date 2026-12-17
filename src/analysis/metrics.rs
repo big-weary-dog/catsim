@@ -112,6 +112,18 @@ pub const NOT_SCORED: &[(&str, &str)] = &[
         "righting_front_turn_before_rear",
         "no scene measures per-half rotation yet",
     ),
+    (
+        "anatomy31_mass_sum",
+        "a table check, tested in physcat::anatomy31",
+    ),
+    (
+        "anatomy31_trunk_mass_share",
+        "a table check, tested in physcat::anatomy31",
+    ),
+    (
+        "anatomy31_thoracic_torsion_deg",
+        "a table check, tested in physcat::anatomy31",
+    ),
 ];
 
 const G: f64 = 9.81;

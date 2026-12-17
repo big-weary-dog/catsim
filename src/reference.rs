@@ -291,6 +291,13 @@ impl CatReference {
             .unwrap_or_else(|| panic!("reference path `{path}` has no value"))
     }
 
+    /// The top-level JSON section `key`, for sections no typed field covers. Panics if missing.
+    pub fn section(&self, key: &str) -> &Value {
+        self.root
+            .get(key)
+            .unwrap_or_else(|| panic!("no reference section `{key}`"))
+    }
+
     /// The shape measure `id` in `body_shape`. Panics on an unknown id.
     pub fn shape(&self, id: &str) -> &ShapeMeasure {
         self.body_shape
@@ -332,7 +339,7 @@ mod tests {
     #[test]
     fn checks_are_unique_and_ordered() {
         let r = CatReference::get();
-        assert_eq!(r.checks.len(), 69);
+        assert_eq!(r.checks.len(), 72);
         let ids: HashSet<_> = r.checks.iter().map(|c| &c.id).collect();
         assert_eq!(ids.len(), r.checks.len());
         for c in &r.checks {

@@ -82,7 +82,12 @@
   "UsherwoodWilson2005": "Usherwood JR, Wilson AM (2005) No force limit on greyhound sprint speed. Nature 438:753",
   "WilsonJW2013": "Wilson JW et al. (2013) Cheetahs, Acinonyx jubatus, balance turn capacity with pace when chasing prey. Biol Lett 9:20130620",
   "CafazzoNatoli2009": "Cafazzo S, Natoli E (2009) The social function of tail up in the domestic cat. Behav Processes 80:60-66",
-  "physics": "Newtonian mechanics (projectile, centripetal lean tan(theta)=v^2/(r g), free fall)"
+  "physics": "Newtonian mechanics (projectile, centripetal lean tan(theta)=v^2/(r g), free fall)",
+  "HoyZernicke1985": "Hoy MG, Zernicke RF (1985) Modulation of limb dynamics in the swing phase of locomotion. J Biomech 18:49-60. doi:10.1016/0021-9290(85)90044-2 [paper not read: values via MinettiRuggiero2022 Table 2 and Rahmati2024 Table 3, as src/telemetry/joints.rs MASSES records]",
+  "MinettiRuggiero2022": "Minetti AE, Ruggiero L (2022) Inertial biometry from 3D body meshes (cat mesh, compared with Hoy & Zernicke 1985) [paper not re-read here: values as recorded in src/telemetry/joints.rs MASSES]",
+  "Boszczyk2001": "Boszczyk BM, Boszczyk AA, Putz R (2001) Comparative and functional anatomy of the mammalian lumbar spine. Anat Rec 264:157-168 [NOT READ: no value taken]",
+  "Galis2014": "Galis F et al. (2014) Fast running restricts evolutionary change of the vertebral column in mammals. PNAS 111:11401 [NOT READ: it is about vertebral counts, not stiffness; no value taken]",
+  "WadaSpine": "Wada et al. on cat spine stiffness: the paper was not identified (Wada1994 is the tail-muscle paper) [NOT READ: no value taken]"
  },
  "body": {
   "mass_kg": {
@@ -3647,6 +3652,2790 @@
    "CafazzoNatoli2009"
   ]
  },
+ "anatomy31": {
+  "definition": "31 rigid bodies: 15 axial (pelvis root, 3 lumbar, 2 thoracic, 2 neck, head, 6 tail) and 16 limb (per leg 4: scapula, carrier, humerus, forearm+paw for fore; carrier, femur, tibia, tarsus+foot for hind). Mass fractions of the 4 kg reference body, lengths in m along the segment from its proximal joint, radii of gyration in m (long axis first, then the two transverse), ranges in degrees.",
+  "conventions": {
+   "frame": "rest root space, +Y up, -Z forward, left = -X; axes in that frame",
+   "pitch": "about +X; spine convention 'column': angle from a straight column, + = dorsiflexion (extension), - = ventroflexion",
+   "yaw": "lateral bend about +Y",
+   "roll": "torsion about the long axis (Z)",
+   "included": "limb joints in goniometric included angle, 180 = straight",
+   "from_rest": "hinge angle from the rest pose",
+   "inertia": "I_axis = mass_kg x radius_of_gyration^2 about the segment's centre of mass; principal axes: long (proximal to distal), then two transverse"
+  },
+  "reference_mass_kg": 4.0,
+  "segments": [
+   {
+    "id": "pelvis",
+    "name": "pelvis",
+    "region": "lumbar",
+    "parent": null,
+    "side": null,
+    "vertebrae": "S1-S3, L7",
+    "intervertebral_joints": 0,
+    "length_m": 0.04886,
+    "mass_fraction": 0.072381,
+    "com_from_proximal_m": 0.02443,
+    "radii_of_gyration_m": [
+     0.00602,
+     0.0172,
+     0.0172
+    ],
+    "parts": [
+     {
+      "name": "rear trunk",
+      "mass_fraction": 0.072381,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "D",
+      "src": [],
+      "note": "root body: no hinge (L7/S1 stance -7 deg per Macpherson is inside it)"
+     }
+    },
+    "dofs": []
+   },
+   {
+    "id": "lumbar_1",
+    "name": "lumbar_1",
+    "region": "lumbar",
+    "parent": "pelvis",
+    "side": null,
+    "vertebrae": "L6-L5",
+    "intervertebral_joints": 2,
+    "length_m": 0.03771,
+    "mass_fraction": 0.055873,
+    "com_from_proximal_m": 0.01886,
+    "radii_of_gyration_m": [
+     0.00514,
+     0.01468,
+     0.01468
+    ],
+    "parts": [
+     {
+      "name": "rear trunk",
+      "mass_fraction": 0.055873,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "MacphersonYe1998"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -11.0,
+      "hi_deg": 9.0,
+      "rest_deg": 6.0,
+      "stiffness_nm_per_rad": 9.624
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10,
+      "hi_deg": 10,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 9.624
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -4.0,
+      "hi_deg": 4.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 4.812
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "lumbar_2",
+    "name": "lumbar_2",
+    "region": "lumbar",
+    "parent": "lumbar_1",
+    "side": null,
+    "vertebrae": "L4-L3",
+    "intervertebral_joints": 2,
+    "length_m": 0.03771,
+    "mass_fraction": 0.055873,
+    "com_from_proximal_m": 0.01886,
+    "radii_of_gyration_m": [
+     0.00514,
+     0.01468,
+     0.01468
+    ],
+    "parts": [
+     {
+      "name": "rear trunk",
+      "mass_fraction": 0.055873,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "MacphersonYe1998"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10.5,
+      "hi_deg": 9.5,
+      "rest_deg": 3.0,
+      "stiffness_nm_per_rad": 9.884
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10,
+      "hi_deg": 10,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 9.884
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -4.0,
+      "hi_deg": 4.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 4.942
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "lumbar_3",
+    "name": "lumbar_3",
+    "region": "lumbar",
+    "parent": "lumbar_2",
+    "side": null,
+    "vertebrae": "L2-L1",
+    "intervertebral_joints": 2,
+    "length_m": 0.03771,
+    "mass_fraction": 0.055873,
+    "com_from_proximal_m": 0.01886,
+    "radii_of_gyration_m": [
+     0.00514,
+     0.01468,
+     0.01468
+    ],
+    "parts": [
+     {
+      "name": "rear trunk",
+      "mass_fraction": 0.055873,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "MacphersonYe1998"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10.0,
+      "hi_deg": 10.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 10.562
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10,
+      "hi_deg": 10,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 10.562
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -4.0,
+      "hi_deg": 4.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 5.281
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "thorax_1",
+    "name": "thorax_1",
+    "region": "thorax",
+    "parent": "lumbar_3",
+    "side": null,
+    "vertebrae": "T13-T7",
+    "intervertebral_joints": 7,
+    "length_m": 0.08292,
+    "mass_fraction": 0.165846,
+    "com_from_proximal_m": 0.04146,
+    "radii_of_gyration_m": [
+     0.009,
+     0.0257,
+     0.0257
+    ],
+    "parts": [
+     {
+      "name": "front trunk",
+      "mass_fraction": 0.165846,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "MacphersonYe1998",
+       "Higurashi2026"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -63.35,
+      "hi_deg": 38.65,
+      "rest_deg": -20.0,
+      "stiffness_nm_per_rad": 1.367
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -35,
+      "hi_deg": 35,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 1.367
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -51.4,
+      "hi_deg": 51.4,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.684
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "thorax_2",
+    "name": "thorax_2",
+    "region": "thorax",
+    "parent": "thorax_1",
+    "side": null,
+    "vertebrae": "T6-T1",
+    "intervertebral_joints": 6,
+    "length_m": 0.07108,
+    "mass_fraction": 0.142154,
+    "com_from_proximal_m": 0.03554,
+    "radii_of_gyration_m": [
+     0.00789,
+     0.02255,
+     0.02255
+    ],
+    "parts": [
+     {
+      "name": "front trunk",
+      "mass_fraction": 0.142154,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "Hoy&Zernicke give the trunk whole (54.7%); each region is split between its segments by length (no source splits it)"
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.295 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "MacphersonYe1998",
+       "Higurashi2026"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": 3.0,
+      "hi_deg": 93.0,
+      "rest_deg": 48.0,
+      "stiffness_nm_per_rad": 0.769
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -30,
+      "hi_deg": 30,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.769
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -38.55,
+      "hi_deg": 38.55,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.384
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "neck_1",
+    "name": "neck_1",
+    "region": "neck",
+    "parent": "thorax_2",
+    "side": null,
+    "vertebrae": "C7-C5",
+    "intervertebral_joints": 3,
+    "length_m": 0.03429,
+    "mass_fraction": 0.021,
+    "com_from_proximal_m": 0.01714,
+    "radii_of_gyration_m": [
+     0.00533,
+     0.01524,
+     0.01524
+    ],
+    "parts": [
+     {
+      "name": "neck",
+      "mass_fraction": 0.021,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.323 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "MacphersonYe1998"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -13.0,
+      "hi_deg": 45.0,
+      "rest_deg": 16.0,
+      "stiffness_nm_per_rad": 0.457
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -15,
+      "hi_deg": 15,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.457
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -45.0,
+      "hi_deg": 45.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.229
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "neck_2",
+    "name": "neck_2",
+    "region": "neck",
+    "parent": "neck_1",
+    "side": null,
+    "vertebrae": "C4-C1",
+    "intervertebral_joints": 4,
+    "length_m": 0.04571,
+    "mass_fraction": 0.028,
+    "com_from_proximal_m": 0.02286,
+    "radii_of_gyration_m": [
+     0.00615,
+     0.01756,
+     0.01756
+    ],
+    "parts": [
+     {
+      "name": "neck",
+      "mass_fraction": 0.028,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.323 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "MacphersonYe1998"
+      ],
+      "note": "per joint (stance, range, ventral share) from MacphersonYe1998: stance curvature M (L4-L7 +3, T10-T13 -12 with peak -17, T9-C6 +8), sagittal range 10-20 per joint E (figures); summed over the joints a segment spans; lateral 5 deg per joint each way (M, a limit); torsion 180 deg total over T4-T11 (M) shared 4+3 joints, elsewhere E (Boszczyk2001 not read)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -30.0,
+      "hi_deg": 30.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.291
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -20,
+      "hi_deg": 20,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.291
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.146
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "head",
+    "name": "head",
+    "region": "head",
+    "parent": "neck_2",
+    "side": null,
+    "vertebrae": "skull",
+    "intervertebral_joints": 1,
+    "length_m": 0.089,
+    "mass_fraction": 0.079,
+    "com_from_proximal_m": 0.0445,
+    "radii_of_gyration_m": [
+     0.00822,
+     0.0235,
+     0.0235
+    ],
+    "parts": [
+     {
+      "name": "head",
+      "mass_fraction": 0.079,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.264 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Graf1995"
+      ],
+      "note": "atlanto-occipital total 90-105 deg (M), centred on the rest head pose (E); lateral/axial ranges E, atlanto-axial roll not read"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -48.5,
+      "hi_deg": 48.5,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.081
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -10,
+      "hi_deg": 10,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.081
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -10,
+      "hi_deg": 10,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.041
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_1",
+    "name": "tail_1",
+    "region": "tail",
+    "parent": "pelvis",
+    "side": null,
+    "vertebrae": "Cd1-Cd3",
+    "intervertebral_joints": 3,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.052
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.052
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -6.0,
+      "hi_deg": 6.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.026
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_2",
+    "name": "tail_2",
+    "region": "tail",
+    "parent": "tail_1",
+    "side": null,
+    "vertebrae": "Cd4-Cd6",
+    "intervertebral_joints": 3,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.036
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.036
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -6.0,
+      "hi_deg": 6.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.018
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_3",
+    "name": "tail_3",
+    "region": "tail",
+    "parent": "tail_2",
+    "side": null,
+    "vertebrae": "Cd7-Cd9",
+    "intervertebral_joints": 3,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.023
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.023
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -6.0,
+      "hi_deg": 6.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.012
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_4",
+    "name": "tail_4",
+    "region": "tail",
+    "parent": "tail_3",
+    "side": null,
+    "vertebrae": "Cd10-Cd12",
+    "intervertebral_joints": 3,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.013
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.013
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -6.0,
+      "hi_deg": 6.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.007
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_5",
+    "name": "tail_5",
+    "region": "tail",
+    "parent": "tail_4",
+    "side": null,
+    "vertebrae": "Cd13-Cd16",
+    "intervertebral_joints": 4,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.006
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.006
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -8.0,
+      "hi_deg": 8.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.003
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "tail_6",
+    "name": "tail_6",
+    "region": "tail",
+    "parent": "tail_5",
+    "side": null,
+    "vertebrae": "Cd17-Cd20",
+    "intervertebral_joints": 4,
+    "length_m": 0.04667,
+    "mass_fraction": 0.003333,
+    "com_from_proximal_m": 0.02333,
+    "radii_of_gyration_m": [
+     0.0049,
+     0.01401,
+     0.01401
+    ],
+    "parts": [
+     {
+      "name": "tail",
+      "mass_fraction": 0.003333,
+      "note": "row share by length"
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [],
+      "note": "mid-segment, as MASSES for the same rows"
+     },
+     "inertia": {
+      "conf": "E",
+      "src": [
+       "MinettiRuggiero2022"
+      ],
+      "note": "row gyration 0.289 x row length, split into segments (cross-section term kept, each piece its own rod term); long axis 0.35 of the piece's transverse (body.rs)"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "Wada1994"
+      ],
+      "note": "joint_rom.tail 15-25 deg per proximal joint x joints spanned (20 used, either way; capped at 120 total); roll E"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "no cat value read (Boszczyk2001, Galis2014, WadaSpine not read). Rule: passive torque at the end of a range = half the weight moment of everything carried (mass x g x lever along the spine), so k = 0.5 m g lever / half-range; roll half of that; damping ratio 0.5"
+     }
+    },
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.001
+     },
+     {
+      "name": "yaw",
+      "axis": [
+       0,
+       1,
+       0
+      ],
+      "convention": "column",
+      "lo_deg": -60.0,
+      "hi_deg": 60.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.001
+     },
+     {
+      "name": "roll",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "column",
+      "lo_deg": -8.0,
+      "hi_deg": 8.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": 0.001
+     }
+    ],
+    "damping_ratio": 0.5
+   },
+   {
+    "id": "scapula_l",
+    "name": "scapula_l",
+    "region": "forelimb",
+    "parent": "thorax_2",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.071,
+    "mass_fraction": 0.0215,
+    "com_from_proximal_m": 0.03387,
+    "radii_of_gyration_m": [
+     0.01014,
+     0.02897,
+     0.02897
+    ],
+    "parts": [
+     {
+      "name": "scapula",
+      "mass_fraction": 0.0215,
+      "com_from_segment_proximal_m": 0.03387,
+      "length_m": 0.071,
+      "gyration_transverse_m": 0.02897
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "from_rest",
+      "lo_deg": -17.5,
+      "hi_deg": 17.5,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "BoczekFuncke1996",
+       "English1978"
+      ],
+      "note": "scapular rotation 25-35 deg total (joint_rom.scapula), centred on rest"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "fore_carrier_l",
+    "name": "fore_carrier_l",
+    "region": "forelimb",
+    "parent": "scapula_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.095,
+    "mass_fraction": 0.006875,
+    "com_from_proximal_m": 0.04636,
+    "radii_of_gyration_m": [
+     0.00974,
+     0.02783,
+     0.02783
+    ],
+    "parts": [
+     {
+      "name": "upper arm (carrier share)",
+      "mass_fraction": 0.006875,
+      "com_from_segment_proximal_m": 0.04636,
+      "length_m": 0.095,
+      "gyration_transverse_m": 0.02783
+     }
+    ],
+    "dofs": [
+     {
+      "name": "abduction",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "from_rest",
+      "lo_deg": -20.0,
+      "hi_deg": 40.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "25% of the upper-limb row (E); the rest goes to the humerus/femur body"
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [],
+      "note": "ab/adduction 40 out, 20 in from rest: joint_rom has none (body.rs [E]); the carrier is the abduction link and takes 25% of the upper limb row (body.rs CARRIER_SHARE, E)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "humerus_l",
+    "name": "humerus_l",
+    "region": "forelimb",
+    "parent": "fore_carrier_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.095,
+    "mass_fraction": 0.020625,
+    "com_from_proximal_m": 0.04636,
+    "radii_of_gyration_m": [
+     0.00974,
+     0.02783,
+     0.02783
+    ],
+    "parts": [
+     {
+      "name": "upper arm",
+      "mass_fraction": 0.020625,
+      "com_from_segment_proximal_m": 0.04636,
+      "length_m": 0.095,
+      "gyration_transverse_m": 0.02783
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 32,
+      "hi_deg": 165,
+      "rest_deg": 105,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg. Rest E."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "forearm_l",
+    "name": "forearm_l",
+    "region": "forelimb",
+    "parent": "humerus_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.159,
+    "mass_fraction": 0.019,
+    "com_from_proximal_m": 0.06821,
+    "radii_of_gyration_m": [
+     0.00921,
+     0.04698,
+     0.04698
+    ],
+    "parts": [
+     {
+      "name": "forearm",
+      "mass_fraction": 0.013,
+      "com_from_segment_proximal_m": 0.04177,
+      "length_m": 0.092,
+      "gyration_transverse_m": 0.02834
+     },
+     {
+      "name": "fore paw",
+      "mass_fraction": 0.006,
+      "com_from_segment_proximal_m": 0.1255,
+      "length_m": 0.067,
+      "gyration_transverse_m": 0.02131
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 22,
+      "hi_deg": 163,
+      "rest_deg": 127,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "hind_carrier_l",
+    "name": "hind_carrier_l",
+    "region": "hindlimb",
+    "parent": "pelvis",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.1,
+    "mass_fraction": 0.0125,
+    "com_from_proximal_m": 0.0443,
+    "radii_of_gyration_m": [
+     0.01806,
+     0.0516,
+     0.0516
+    ],
+    "parts": [
+     {
+      "name": "thigh (carrier share)",
+      "mass_fraction": 0.0125,
+      "com_from_segment_proximal_m": 0.0443,
+      "length_m": 0.1,
+      "gyration_transverse_m": 0.0516
+     }
+    ],
+    "dofs": [
+     {
+      "name": "abduction",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "from_rest",
+      "lo_deg": -20.0,
+      "hi_deg": 40.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "25% of the upper-limb row (E); the rest goes to the humerus/femur body"
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [],
+      "note": "ab/adduction 40 out, 20 in from rest: joint_rom has none (body.rs [E]); the carrier is the abduction link and takes 25% of the upper limb row (body.rs CARRIER_SHARE, E)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "femur_l",
+    "name": "femur_l",
+    "region": "hindlimb",
+    "parent": "hind_carrier_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.1,
+    "mass_fraction": 0.0375,
+    "com_from_proximal_m": 0.0443,
+    "radii_of_gyration_m": [
+     0.01806,
+     0.0516,
+     0.0516
+    ],
+    "parts": [
+     {
+      "name": "thigh",
+      "mass_fraction": 0.0375,
+      "com_from_segment_proximal_m": 0.0443,
+      "length_m": 0.1,
+      "gyration_transverse_m": 0.0516
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 33,
+      "hi_deg": 164,
+      "rest_deg": 100,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg. Rest E."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "tibia_l",
+    "name": "tibia_l",
+    "region": "hindlimb",
+    "parent": "femur_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.108,
+    "mass_fraction": 0.024,
+    "com_from_proximal_m": 0.04568,
+    "radii_of_gyration_m": [
+     0.01289,
+     0.03683,
+     0.03683
+    ],
+    "parts": [
+     {
+      "name": "leg",
+      "mass_fraction": 0.024,
+      "com_from_segment_proximal_m": 0.04568,
+      "length_m": 0.108,
+      "gyration_transverse_m": 0.03683
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 24,
+      "hi_deg": 164,
+      "rest_deg": 115,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "tarsus_l",
+    "name": "tarsus_l",
+    "region": "hindlimb",
+    "parent": "tibia_l",
+    "side": "l",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.098,
+    "mass_fraction": 0.01,
+    "com_from_proximal_m": 0.049,
+    "radii_of_gyration_m": [
+     0.01115,
+     0.03185,
+     0.03185
+    ],
+    "parts": [
+     {
+      "name": "hind foot",
+      "mass_fraction": 0.01,
+      "com_from_segment_proximal_m": 0.049,
+      "length_m": 0.098,
+      "gyration_transverse_m": 0.03185
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 21,
+      "hi_deg": 168,
+      "rest_deg": 114,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "scapula_r",
+    "name": "scapula_r",
+    "region": "forelimb",
+    "parent": "thorax_2",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.071,
+    "mass_fraction": 0.0215,
+    "com_from_proximal_m": 0.03387,
+    "radii_of_gyration_m": [
+     0.01014,
+     0.02897,
+     0.02897
+    ],
+    "parts": [
+     {
+      "name": "scapula",
+      "mass_fraction": 0.0215,
+      "com_from_segment_proximal_m": 0.03387,
+      "length_m": 0.071,
+      "gyration_transverse_m": 0.02897
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "from_rest",
+      "lo_deg": -17.5,
+      "hi_deg": 17.5,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [
+       "BoczekFuncke1996",
+       "English1978"
+      ],
+      "note": "scapular rotation 25-35 deg total (joint_rom.scapula), centred on rest"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "fore_carrier_r",
+    "name": "fore_carrier_r",
+    "region": "forelimb",
+    "parent": "scapula_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.095,
+    "mass_fraction": 0.006875,
+    "com_from_proximal_m": 0.04636,
+    "radii_of_gyration_m": [
+     0.00974,
+     0.02783,
+     0.02783
+    ],
+    "parts": [
+     {
+      "name": "upper arm (carrier share)",
+      "mass_fraction": 0.006875,
+      "com_from_segment_proximal_m": 0.04636,
+      "length_m": 0.095,
+      "gyration_transverse_m": 0.02783
+     }
+    ],
+    "dofs": [
+     {
+      "name": "abduction",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "from_rest",
+      "lo_deg": -20.0,
+      "hi_deg": 40.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "25% of the upper-limb row (E); the rest goes to the humerus/femur body"
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [],
+      "note": "ab/adduction 40 out, 20 in from rest: joint_rom has none (body.rs [E]); the carrier is the abduction link and takes 25% of the upper limb row (body.rs CARRIER_SHARE, E)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "humerus_r",
+    "name": "humerus_r",
+    "region": "forelimb",
+    "parent": "fore_carrier_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.095,
+    "mass_fraction": 0.020625,
+    "com_from_proximal_m": 0.04636,
+    "radii_of_gyration_m": [
+     0.00974,
+     0.02783,
+     0.02783
+    ],
+    "parts": [
+     {
+      "name": "upper arm",
+      "mass_fraction": 0.020625,
+      "com_from_segment_proximal_m": 0.04636,
+      "length_m": 0.095,
+      "gyration_transverse_m": 0.02783
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 32,
+      "hi_deg": 165,
+      "rest_deg": 105,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg. Rest E."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "forearm_r",
+    "name": "forearm_r",
+    "region": "forelimb",
+    "parent": "humerus_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.159,
+    "mass_fraction": 0.019,
+    "com_from_proximal_m": 0.06821,
+    "radii_of_gyration_m": [
+     0.00921,
+     0.04698,
+     0.04698
+    ],
+    "parts": [
+     {
+      "name": "forearm",
+      "mass_fraction": 0.013,
+      "com_from_segment_proximal_m": 0.04177,
+      "length_m": 0.092,
+      "gyration_transverse_m": 0.02834
+     },
+     {
+      "name": "fore paw",
+      "mass_fraction": 0.006,
+      "com_from_segment_proximal_m": 0.1255,
+      "length_m": 0.067,
+      "gyration_transverse_m": 0.02131
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 22,
+      "hi_deg": 163,
+      "rest_deg": 127,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "hind_carrier_r",
+    "name": "hind_carrier_r",
+    "region": "hindlimb",
+    "parent": "pelvis",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.1,
+    "mass_fraction": 0.0125,
+    "com_from_proximal_m": 0.0443,
+    "radii_of_gyration_m": [
+     0.01806,
+     0.0516,
+     0.0516
+    ],
+    "parts": [
+     {
+      "name": "thigh (carrier share)",
+      "mass_fraction": 0.0125,
+      "com_from_segment_proximal_m": 0.0443,
+      "length_m": 0.1,
+      "gyration_transverse_m": 0.0516
+     }
+    ],
+    "dofs": [
+     {
+      "name": "abduction",
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "convention": "from_rest",
+      "lo_deg": -20.0,
+      "hi_deg": 40.0,
+      "rest_deg": 0.0,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985"
+      ],
+      "note": "25% of the upper-limb row (E); the rest goes to the humerus/femur body"
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "E",
+      "src": [],
+      "note": "ab/adduction 40 out, 20 in from rest: joint_rom has none (body.rs [E]); the carrier is the abduction link and takes 25% of the upper limb row (body.rs CARRIER_SHARE, E)"
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "femur_r",
+    "name": "femur_r",
+    "region": "hindlimb",
+    "parent": "hind_carrier_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.1,
+    "mass_fraction": 0.0375,
+    "com_from_proximal_m": 0.0443,
+    "radii_of_gyration_m": [
+     0.01806,
+     0.0516,
+     0.0516
+    ],
+    "parts": [
+     {
+      "name": "thigh",
+      "mass_fraction": 0.0375,
+      "com_from_segment_proximal_m": 0.0443,
+      "length_m": 0.1,
+      "gyration_transverse_m": 0.0516
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 33,
+      "hi_deg": 164,
+      "rest_deg": 100,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg. Rest E."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "tibia_r",
+    "name": "tibia_r",
+    "region": "hindlimb",
+    "parent": "femur_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.108,
+    "mass_fraction": 0.024,
+    "com_from_proximal_m": 0.04568,
+    "radii_of_gyration_m": [
+     0.01289,
+     0.03683,
+     0.03683
+    ],
+    "parts": [
+     {
+      "name": "leg",
+      "mass_fraction": 0.024,
+      "com_from_segment_proximal_m": 0.04568,
+      "length_m": 0.108,
+      "gyration_transverse_m": 0.03683
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 24,
+      "hi_deg": 164,
+      "rest_deg": 115,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "M",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   },
+   {
+    "id": "tarsus_r",
+    "name": "tarsus_r",
+    "region": "hindlimb",
+    "parent": "tibia_r",
+    "side": "r",
+    "vertebrae": null,
+    "intervertebral_joints": 0,
+    "length_m": 0.098,
+    "mass_fraction": 0.01,
+    "com_from_proximal_m": 0.049,
+    "radii_of_gyration_m": [
+     0.01115,
+     0.03185,
+     0.03185
+    ],
+    "parts": [
+     {
+      "name": "hind foot",
+      "mass_fraction": 0.01,
+      "com_from_segment_proximal_m": 0.049,
+      "length_m": 0.098,
+      "gyration_transverse_m": 0.03185
+     }
+    ],
+    "dofs": [
+     {
+      "name": "pitch",
+      "axis": [
+       1,
+       0,
+       0
+      ],
+      "convention": "included",
+      "lo_deg": 21,
+      "hi_deg": 168,
+      "rest_deg": 114,
+      "stiffness_nm_per_rad": null
+     }
+    ],
+    "conf": {
+     "mass": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "MinettiRuggiero2022"
+      ]
+     },
+     "com": {
+      "conf": "E",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024"
+      ],
+      "note": "Hoy&Zernicke via Rahmati2024 / MinettiRuggiero2022; mid-segment where no value (E)"
+     },
+     "inertia": {
+      "conf": "D",
+      "src": [
+       "HoyZernicke1985",
+       "Rahmati2024",
+       "MinettiRuggiero2022"
+      ],
+      "note": "radius of gyration x row length, rod-like; long axis 0.35 of transverse (E); lumped parts shifted to the segment's centre"
+     },
+     "rom": {
+      "conf": "M",
+      "src": [
+       "Jaeger2007",
+       "DayJayne2007"
+      ],
+      "note": "goniometric included angle (180 straight), min = full flexion, max = full extension; rest from rest_pose.joints_deg."
+     },
+     "stiffness": {
+      "conf": "E",
+      "src": [],
+      "note": "limb joints are muscle-driven (src/physcat/muscle.rs); no passive torque value read, none given"
+     }
+    }
+   }
+  ],
+  "lumps_for_18_body_cat": {
+   "rear": [
+    "pelvis",
+    "lumbar_1",
+    "lumbar_2",
+    "lumbar_3",
+    "tail_1",
+    "tail_2",
+    "tail_3",
+    "tail_4",
+    "tail_5",
+    "tail_6"
+   ],
+   "front": [
+    "thorax_1",
+    "thorax_2",
+    "neck_1",
+    "neck_2",
+    "head"
+   ]
+  },
+  "tolerances": {
+   "mass_fraction_sum": [
+    0.995,
+    1.005
+   ],
+   "lump_mass_rel": 0.01,
+   "lump_inertia_rel": 0.4,
+   "note": "mass: the same Hoy&Zernicke rows, so the lumps must agree to rounding. Inertia trace: trunk halves and the other limb bodies agree within ~2%; the forearm+paw (+23%) and tarsus+foot (+37%) differ because the 18-body cat measures the paw row as a chord of the bent rest skeleton and this table as the along-bone length (rig lengths, DayJayne2007); 40% covers that [E]"
+  },
+  "not_read": [
+   {
+    "paper": "Hoy & Zernicke 1985",
+    "used": "only through MinettiRuggiero2022 Table 2 and Rahmati2024 Table 3 (as MASSES records); hind-segment moments of inertia not to hand"
+   },
+   {
+    "paper": "Boszczyk et al. 2001",
+    "used": "nothing: lumbar range of motion and axial rotation limits for the lumbar/neck regions are [E] placeholders"
+   },
+   {
+    "paper": "Galis et al. 2014",
+    "used": "nothing: no stiffness data in it"
+   },
+   {
+    "paper": "Wada et al. (spine stiffness)",
+    "used": "nothing: paper not identified; passive stiffness is the [E] weight-moment rule"
+   }
+  ]
+ },
  "checks": [
   {
    "id": "bone_ratio_brachial",
@@ -4289,6 +7078,36 @@
     "Marey1894"
    ],
    "note": "NOT_SCORED; Marey's 'about 180' read as a band, tagged [E]"
+  },
+  {
+   "id": "anatomy31_mass_sum",
+   "metric": "sum of the 31 segments' mass fractions",
+   "min": 0.995,
+   "max": 1.005,
+   "src": [
+    "HoyZernicke1985"
+   ],
+   "note": "NOT_SCORED; a table check, tested in src/physcat/anatomy31.rs"
+  },
+  {
+   "id": "anatomy31_trunk_mass_share",
+   "metric": "mass share of the lumbar and thoracic segments",
+   "min": 0.54,
+   "max": 0.555,
+   "src": [
+    "HoyZernicke1985"
+   ],
+   "note": "NOT_SCORED; Hoy & Zernicke trunk 54.7%, MASSES 54.8%"
+  },
+  {
+   "id": "anatomy31_thoracic_torsion_deg",
+   "metric": "torsion range of the thoracic segments (T4-T11), deg",
+   "min": 150,
+   "max": 210,
+   "src": [
+    "MacphersonYe1998"
+   ],
+   "note": "NOT_SCORED; 180 deg total over T4-T11, a table check"
   },
   {
    "id": "turn_lean",
