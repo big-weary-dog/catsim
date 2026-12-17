@@ -1,12 +1,28 @@
-# A reduced-coordinate engine for physcat: prototype and measurements
+# A reduced-coordinate engine for physcat: measurements and plan
 
-The prototype in this folder is a floating-base articulated-body solver for physcat's cat: Featherstone's
-O(n) articulated-body algorithm (R. Featherstone, *Rigid Body Dynamics Algorithms*, Springer 2008, Table
-7.1 and §9.2), one coordinate per hinge, with a velocity-level constraint solve (projected Gauss–Seidel on
-the Delassus matrix, §11.5's time-stepping form). Paw contacts and hinge limits are constraints on it.
-It reads `body.rs`'s masses, inertias, axes and limits, and it runs physcat's own standing controller
-unchanged through a small `Plant` adapter. The whole module is test-only, so the game binary does not
-change. Nothing is migrated.
+This folder holds a floating-base articulated-body solver for physcat's cat: Featherstone's O(n)
+articulated-body algorithm (R. Featherstone, *Rigid Body Dynamics Algorithms*, Springer 2008, Table 7.1 and
+§9.2), one coordinate per hinge, with a velocity-level constraint solve (projected Gauss–Seidel on the
+Delassus matrix, §11.5's time-stepping form). It began as PR #71's test-only prototype. Stage 2 (this
+version) makes the solver, the cat model and the world production code, though nothing outside tests steps
+them yet:
+
+- **Every segment collides.** Each body carries avian colliders: capsules sized from the reference's skin
+  girths, and paw spheres with physcat's friction. The world is any avian collider at any pose (rotated
+  boxes, moving platforms), met through avian's own narrowphase.
+- **The 31-body cat.** It is built from `anatomy31`, and its three-axis spine, neck and tail joints are
+  chains of massless hinge links (59 links in all). The 18-body `BODY` cat still runs.
+- **Flight.** The velocity-product terms are taken at the substep's mean velocity (implicit midpoint, two
+  fixed-point passes). The root moves along its twist's screw (the SE(3) exponential map). With nothing
+  but gravity acting, the step's change in momentum about the centre of mass is removed, so angular
+  momentum is conserved to round-off.
+- **Drives.** Spring and damper both act implicitly (backward Euler on the drive, as an armature).
+- **Paw pads.** An optional compliant pad: Hunt–Crossley, solved implicitly inside the sweep.
+- **Rigid contact.** Contacts are searched for as far as each shape can move in a substep. Each response is
+  solved only along the paths it touches. The sweeps stop on the constraint error.
+
+It runs physcat's own standing controller unchanged through a small `Plant` adapter (test-only, as is the
+avian rig). Nothing is migrated.
 
 Every number below comes from an ignored test in `compare.rs`, unless it is tagged [E] (an estimate) or
 taken from the scale bench. Rerun them with:
@@ -15,91 +31,193 @@ taken from the scale bench. Rerun them with:
 
 avian always runs as physcat runs it: 240 Hz, 32 substeps and 3 joint passes, through `physcat::run`, or
 through a copy of its spawn and loop that matches it to 0.01 mm (pelvis at 4 s: 240.35 mm on both). The ABA
-runs at 240 Hz with 2 substeps and 30 PGS sweeps.
+runs at 240 Hz with 2 substeps and up to 30 PGS sweeps, with rigid paws unless a row says "pad".
 
-## Side by side
+## Side by side (18-body cat, physcat's controller)
 
-| measure | avian (as physcat runs it) | ABA prototype |
+| measure | avian (as physcat runs it) | ABA |
 |---|---|---|
-| p-stand: standing pelvis, settled by, slip | 240.3 mm, 0.13 s, 2.29 mm | 252.7 mm, 0.05 s, 0.58 mm |
+| p-stand: standing pelvis, settled by, slip | 240.3 mm, 0.13 s, 2.29 mm | 243.3 mm, 0.09 s, 1.14 mm |
 | largest joint gap, p-stand | 0.033 mm | 0 (by construction) |
-| 0.15 m/s push (G1 platform translation, both directions) | stands; pelvis excursion 0.6 / 0.5 mm | stands; 0.2 / 0.4 mm |
-| 0.5 m/s push (p-push-strong) | falls at 10.48 s | falls at 10.57 s |
-| deepest paw in the ground or a box | 1.23 mm | 0.0 µm |
-| box ledge, fore paws 6 mm short of the edge | stands, paws end 9.2 mm short | stands, paws end 8.7 mm short |
-| box ledge, fore paws 3 mm past the edge | stands, paws end 0.4 mm short | stands, paws end 0.3 mm past |
-| torque carried over asked, quiet standing (by hinge group) | 0.17 (shoulder) to 0.98 (lumbar); legs 0.41–0.62 | 0.91–1.09 (one near-zero group reads 2.15) |
-| shoulder pair alone: stiffness delivered over asked | 0.90–1.00 | 0.89–1.00 |
-| shoulder pair alone: damping delivered over asked | 0.93–1.00 at the gate's setting; 2.07 at c/k = 3 ms in the harness's setting | 0.86–1.07 |
-| free tumble, energy after 10 s | 0.853 (−14.7 %) | 1.174 (+17.4 %); 1.039 at 8 substeps |
-| cost, 18 bodies (ms per 60 Hz frame) | 2.69 bench; about 3.0 in the scenes | 0.088 solver; 0.23 whole step in the scenes |
-| cost, 31 bodies (ms per 60 Hz frame) | 4.22 bench | 0.125 solver |
+| 0.15 m/s push (G1 platform translation, both directions) | stands; pelvis excursion 0.6 / 0.5 mm | stands; 0.1 / 0.2 mm |
+| 0.5 m/s push (p-push-strong) | falls at 10.48 s | falls at 10.55 s |
+| deepest paw in the ground or a box, standing | 1.23 mm | 0.02 mm |
+| box ledge, fore paws 6 mm short of the edge | stands, paws end 9.2 mm short | stands, paws end 9.2 mm short |
+| box ledge, fore paws 3 mm past the edge | stands, paws end 0.4 mm short | stands, paws end 0.2 mm short |
+| torque carried over asked, quiet standing (by hinge group) | shoulder 0.17, legs 0.41–0.55, lumbar 0.98 | 1.00–1.01 |
+| shoulder pair alone: stiffness delivered over asked | 0.90–1.00 | 0.96–1.00 |
+| shoulder pair alone: damping delivered over asked | 0.93–1.00 at the gate's setting; 2.07 at c/k = 3 ms in the harness's setting | 1.25–1.50 at ζ 0.1–0.3; 0.75 at ζ 1.7; 1.02–1.08 at ζ ≥ 5.5 |
+| free tumble, energy after 10 s | 0.853 (−14.7 %) | 0.993 (−0.7 %), worst 0.84 %; prototype 1.127 |
+| free tumble, angular momentum about the centre of mass | (not measured) | conserved to 1e-12 |
+| cost (ms per 60 Hz frame) | 3.0–3.6 in the scenes; 2.69 bench | 0.33–0.40 whole step in the scenes; 0.20 solver standing |
+| cost, 31 bodies (ms per 60 Hz frame) | 4.22 bench | 0.34 solver standing |
 
 Clips of both engines on every scene are in the shots (`p-stand`, `p-push-0.15`, `p-push-strong`,
 `p-stand-drop`, `p-ledge--6mm`, `p-ledge-+3mm`, each with `-avian` and `-aba`, as GIFs and clip sheets).
+Since stage 2 the ABA's head, limbs and tail collide too. The prototype collided only paw spheres and
+trunk capsules.
 
 ## What the measurements say
 
-**Cost.** The ABA is 13–34 times cheaper as measured. The cost test times its solver alone. The avian figures come from
-the scale bench and include about 1 ms per frame that an empty avian world costs, so the like-for-like gap
-is closer to 10–25 times [E]. The ABA stands at every setting tried, from 1 to 4 substeps.
+**Torque delivered (corrected).** PR #71 put avian's under-delivery at "0.2–0.6" and guessed at the cause.
+The measured range is shoulder 0.17, legs 0.41–0.55, lumbar 0.98. PR #74 (physcat-avian-motor-check) has
+since found the cause. avian's spring-damper divides each substep's correction by an implicit-Euler
+divisor D that assumes a lone pair of free bodies, and a held, loaded segment turns far less than that. 1/D
+predicts the delivered share (lumbar 0.98, shoulder 0.17, hip 0.53, knee 0.52). The motor's own multiplier
+equals what statics says each hinge carries, so nothing is lost in the joint passes, contrary to #71's
+guess. #74 adds an opt-in carried motor that delivers 1.00 but rings (0.1–0.4 rad/s) at physcat's current
+gains. So delivered torque is no longer a reason to leave avian: either engine needs a gain refit. The ABA
+carries 1.00–1.01 at its current gains.
 
-**Joints and contact.** Joints cannot open in reduced coordinates. Contacts are hard constraints, so the
-paws neither sink nor slide: 0.58 mm of slip against 2.29 mm. On the ledge both engines hold the cat with
-a paw 3 mm over the edge and agree on where the paws end up to within 0.7 mm.
+**Motor fit.** With the spring implicit too (stage 2), the ABA's drive is backward Euler. That adds damping
+of about h·k: at the gate's light damping (ζ 0.1–0.3) the pair shows 1.25–1.50 of the asked damping. At
+ζ ≥ 5.5 it is within 8 %, and at ζ 1.7 it shows 0.75, which is where the slow-pole fit is weakest. The
+prototype's explicit spring fitted 0.86–1.07 everywhere but has a stability limit. Implicit was the critic's
+call: a stiff hinge cannot blow the step up.
 
-**Motors.** This is the real difference, and it is not the one PR #67 reported.
-- On the isolated shoulder pair, avian delivers the asked stiffness and damping at the gate's setting.
-  `motor_stiffness_is_physical` passes, and the "2.4×" damping was not reproduced.
-- In the harness's own setting, avian delivers twice the asked damping in one overdamped case (c/k = 3 ms).
-  The other cases are within 7 %.
-- In the standing cat, avian's hinges carry far less torque than the controller asks: the shoulders carry
-  17 % and the leg hinges 41–62 %. No hinge sits at a limit, and the paw forces sum to body weight on both
-  engines. The shortfall is probably absorbed by avian's joint constraint solve, not lost in the motors'
-  own law [E]: an inference, not a measurement. The ABA carries
-  91–109 %.
-- This is why the ABA cat stands 12.4 mm taller with the same gains. physcat's gains were tuned on a plant
-  that delivers about half of what it is asked. The gate's pair test cannot see this.
+**Joints and contact.** Joints cannot open in reduced coordinates. Rigid contacts are hard constraints, so
+the paws neither sink (20 µm, the solver's slop) nor slide (1.14 mm of slip against 2.29 mm). On the ledge
+both engines hold the cat with a paw 3 mm over the edge and agree on where the paws end up to within
+0.2 mm. On a box turned 35° and tilted 6°, the ground force lies along the slope's normal (a unit test).
 
-**Pushes.** PR #67's bench found that avian falls under a 0.15 m/s push. In physcat's own harness it does
-not: both engines stand at 0.15 m/s, and both fall at 0.5 m/s within 0.1 s of each other. The push outcome
-does not decide the engine.
+**Flight.** In a free tumble at 18 bodies, 2 substeps:
 
-**Energy.** With nothing driving it, the ABA gains energy: +17 % over 10 s of free tumble at 2 substeps
-and +3.9 % at 8. The gain comes from the explicit velocity-product (gyroscopic) terms under semi-implicit
-Euler. avian loses 15 %. The standing cat never shows it, because the hinge dampers dominate. It matters for
-long flight phases (jumps, falls, righting). A variational or implicit-midpoint integrator, or 4 substeps,
-should remove it [E]. That was not tried here.
+| integrator | worst energy error over 10 s | worst momentum error |
+|---|---|---|
+| prototype (semi-implicit Euler) | 12.9 % | 6.6e-2 |
+| midpoint velocity | 0.47 % | 6.5e-3 |
+| midpoint velocity with momentum kept (the default) | 0.84 % | 1.3e-12 |
+| avian | −14.7 % | (not measured) |
+
+Momentum, not energy, is what aerial righting needs. The 31-body cat in the same tumble loses 35 % of its
+energy, because its 59 hinges meet their limits and limit rows are inelastic. Its momentum is still
+conserved to 1e-13. With limits off it locks up at 90° of yaw on its three-hinge joints and blows up, so
+the 31-body tumble runs with limits on.
+
+**Landing and the pad.** The cat is held by the stance law (no controller, no reflexes) and dropped 30–90 cm.
+The table shows peak vertical paw force per limb in % of body weight, 31 bodies, against Wang 2019's live
+cats (`landing.peak_vgrf_pct_bw_per_limb`):
+
+| drop | paws | peak at 2.08 / 0.52 / 0.13 ms steps (fore) | peak of 10 ms means, same steps (fore) | Wang 2019 fore / hind |
+|---|---|---|---|---|
+| 30 cm | rigid | 912 / 2007 / 5100 | 516 / 538 / 547 | 76 / 61 |
+| 30 cm | pad | 783 / 1214 / 1598 | 513 / 543 / 546 | 76 / 61 |
+| 90 cm | rigid | 1148 / 3523 / 6637 | 808 / 881 / 878 | 138 / 119 |
+| 90 cm | pad | 1179 / 2065 / 2808 | 804 / 878 / 879 | 138 / 119 |
+
+A rigid paw stops within one step, so its raw peak grows with no bound as the step shrinks (×5.6 from
+2.08 to 0.13 ms). The pad bounds it: it grows about 15 % per halving and is still climbing at 0.13 ms.
+That is because the paw's mass on the pad's stiffness rings at about 2 ms, which 240 Hz × 2 does not
+resolve [E]. What a force plate sees (the 10 ms means) is step-independent within 7 % for both. It is
+5–7 times Wang's, because a stance-held cat lands stiff-legged, while a live cat's joints yield under a
+pre-landing reflex (`landing.joint_excursion_deg`: elbow 68°, wrist 50° at 1 m). The pad is not the limit
+there. A landing controller is. The pad adds 0.6–1.6 mm of compression and costs nothing measurable, but it
+stays off by default until landings are controlled.
+
+The pad's constants are these. It is Hunt–Crossley (Hunt & Crossley 1975, *J. Appl. Mech.* 42:440) with
+n = 1.5 [E]. K comes from the metacarpal pad's 7.96 MPa modulus at 50 N (Wu et al. 2019, *BioMed Res. Int.*
+2019:2183712), over a pad 5.5 mm deep and a contact area of 2.5 cm² [E]. Damping α takes that paper's 29 %
+loss per loading cycle as e = 0.84 at the impact speed of a 0.5 m drop [E].
+
+**PGS at 31 bodies.** Standing, warm starts leave nothing to solve. The residual is 0 from 10 sweeps, with
+37 rows. A limp cat (joints only damped) dropped 0.3 m across a box edge piles 250–290 rows of contacts and
+limits onto its light head, tail and limb chains, where PGS converges slowly. The residual is the worst
+velocity error left, m/s:
+
+| bodies | sweeps | median residual | worst residual | ms/frame |
+|---|---|---|---|---|
+| 18 | 30 | 0.0013 | 0.36 | 0.89 |
+| 18 | 120 | 0.0001 | 0.007 | 1.61 |
+| 31 | 30 | 0.23 | 2.8 | 4.1 |
+| 31 | 120 | 0.012 | 0.17 | 11.1 |
+
+Even so, nothing in that drop sinks past 1.4 mm, and the cat comes to rest under 2 mJ, a chatter floor 0.2–1.7 mJ
+against 12 J at impact (unit test). The light chains' conditioning is the solver's weak point. A
+pile-up worth handling well (a cat lying down, a fall onto its side) wants a better solve there before it
+ships. Options are a block solve per body, a direct solve of the small chains, or splitting the solve by
+mass ratio [E]. Standing and walking do not hit it.
+
+**Cost.** Standing, the solver takes 0.20 ms per frame at 18 bodies and 0.34 ms at 31, against avian's
+2.69 and 4.22 ms on the bench. The whole ABA step in physcat's scenes is 0.33–0.40 ms against avian's 3.0–3.6
+ms. Stage 2 cut the 31-body standing cost from 0.9 ms by doing four things:
+- solving each test impulse only along the links it touches
+- building a body's many rows from its six unit forces' responses
+- dropping manifold points beyond the margin
+- keeping the rows' velocities in the sweeps, which stop once the error is under 0.1 mm/s
 
 ## Recommendation
 
-Move physcat's cat to the reduced-coordinate solver and keep avian for the world. The case rests on two
-measured facts: the controller's torques arrive at the joints (about 1.0 against avian's 0.2–0.6), and a
-frame costs about 0.1–0.25 ms against avian's 2.7–4.2 ms. The 31-body cat fits easily. It does not rest on
-pushes, where the two engines tie.
+Move physcat's cat to the reduced-coordinate solver and keep avian for the world. Since #74, the case
+rests on these measured facts. It no longer rests on torque delivery, which avian can now be fixed for,
+and with either engine the gains need refitting:
 
-Do it in stages, each one checked against the gate:
+- **Cost.** A frame costs 0.2–0.4 ms against avian's 2.7–4.2 ms, at 18 and 31 bodies.
+- **Joints.** They cannot open (avian's open by up to 0.03 mm standing and 1.3 mm in a fall).
+- **Contacts.** They are hard: 20 µm deep against 1.23 mm.
+- **Flight.** Angular momentum about the centre of mass is conserved exactly, and energy to under 1 % over
+  10 s of tumble. avian loses 15 %.
+
+It does not rest on pushes, where the two engines tie.
+
+Remaining stages, each checked against the gate:
 
 1. **A plant seam in physcat.** Put a `Plant` trait in front of `physcat::run`, `gate.rs`, the bench and
-   the game's physcat body, so either engine can run any scene. This prototype had to copy the harness's
-   private spawn, bones, trunk span, limit compliance and the gate's fit to get there. About 1 PR [E].
-2. **Productionise the solver.** Move it out of `cfg(test)` and add the energy fix. Collide every body
-   segment with the world, not only the paw spheres and trunk capsules. Narrowphase against the world's
-   real shapes (rotated boxes, platforms) should go through avian's spatial queries, since the prototype
-   only knows axis-aligned boxes. About 2 PRs [E].
-3. **Retune on the new plant.** The gains, the stand height and the gait scheduler were all tuned against
-   avian's under-delivery, so expect to re-fit G0g and G1, and the gait work that sits on them. This is the
-   biggest and least predictable stage: 1–3 PRs [E].
-4. **The game.** Step the ABA in `FixedUpdate`, write the cat's transforms from it, and couple it to avian
+   the game's physcat body, so either engine can run any scene. This module still copies the harness's
+   private spawn, bones, trunk span, limit compliance and the gate's fit. About 1 PR [E].
+2. **Retune on the new plant.** The gains, the stand height and the gait scheduler were tuned against
+   avian's divided motor, so expect to re-fit G0g and G1, and the gait work that sits on them. This is the
+   biggest and least predictable stage: 1–3 PRs [E]. The same refit is needed to switch on #74's carried
+   motor, so it is not a cost of the ABA alone.
+3. **The game.** Step the ABA in `FixedUpdate`, write the cat's transforms from it, and couple it to avian
    dynamic bodies, one-way at first. About 1 PR [E].
+4. **Before lying down or falling on its side ships:** a better solve on the light chains (above), and the
+   loop-closure rows below.
 
-That makes 5–7 PRs in total [E]. Until stage 3 lands, avian stays the engine of record.
+That makes 4–6 PRs in total [E]. Until stage 2 lands, avian stays the engine of record.
 
-## Limits of this prototype
+## Loop-closure rows: a plan, not built
 
-- Contact is spheres and capsules against axis-aligned boxes only, with μ = 1 and no restitution, as physcat
-  uses them. The head, the limbs and the tail do not collide.
-- There is no self-collision, and no coupling to other dynamic bodies.
+A tree cannot close a loop, but the constraint solve can: a loop is a row like any other. Featherstone
+§8.1–8.3 covers loop-closure constraints on a spanning tree. The solver already has what they need. Rows
+may act on several bodies and joints at once, since a response is linear in its loads, and a soft row is a
+row with a compliance term on its diagonal (Catto, *Soft Constraints*, GDC 2011: CFM and ERP from a
+stiffness and a damping).
+
+- **The scapular sling.** A cat's forelimb has no bony joint to the trunk. The scapula hangs from the
+  thorax in muscle, chiefly serratus ventralis and the pectorals (the synsarcosis) [E]. Today each scapula
+  is a child of the thorax through hinges, so it can only rotate about fixed axes. The plan:
+  - Give the scapula a six-coordinate joint to the thorax: three hinges and three slides, as massless links
+    like the spine's.
+  - Hold it there with soft bilateral rows, not drives. One row per sling muscle runs along its line of
+    action between an origin on the thorax and an insertion on the scapula. Each is unilateral (a muscle
+    pulls), with compliance from its stiffness.
+  - The rows' Jacobian is a force pair: +f at the insertion and −f at the origin. Its response is the sum of
+    the two single-body responses, both along paths already solved.
+  - Cost: about 4 rows per side, always active, so about 8 rows standing.
+  - Check: scapular translation under load against cineradiography of walking cats [E: a source is still
+    to be found], and that the stance stays within the gate.
+- **Biarticular tendons** (gastrocnemius over knee and ankle, rectus femoris over hip and knee, biceps
+  brachii over shoulder and elbow). A tendon's length is L(q) = L₀ − Σ rⱼ·θⱼ, with rⱼ its moment arm at each
+  hinge it crosses [E: arms to be taken from the reference's muscle data where it has them]. The plan:
+  - The row is one joint-space row with entries rⱼ on those hinges. `respond` already takes torques on
+    several joints at once.
+  - It is unilateral (a tendon cannot push), and soft from the tendon's stiffness. It turns on only when
+    L(q) exceeds the slack length.
+  - Its force adds to the motor laws instead of replacing them: the controller's drives stay per hinge, and
+    the tendon couples them passively, as the gastrocnemius couples knee and ankle in the cat's stance.
+  - Cost: up to 6 rows per limb pair, active only when taut.
+  - Check: in quiet standing, the knee and ankle torques it carries against the reference's [E].
+- **Both** need PGS to converge on soft, coupled rows. That is the same weakness as the light chains above,
+  so the better solve should come first.
+
+## Limits
+
+- No self-collision, and no coupling to other dynamic bodies.
+- Rigid paws' raw landing peaks depend on the step. The pad bounds them but does not fully converge at
+  240 Hz × 2.
+- PGS converges slowly on pile-ups that involve the 31-body cat's light chains (above).
+- Limit rows are inelastic, so a tumbling 31-body cat that meets its limits loses energy. Momentum is still
+  conserved.
 - The overdamped-damping fit uses the slow pole of the release, c = k/λ + I·λ. That fit is valid only for
   ζ ≫ 1. Rows with ζ < 1 use the gate's two-pole fit at the substep rate.
 - All costs are from a shared, loaded desktop, ±30 % as in PR #67.

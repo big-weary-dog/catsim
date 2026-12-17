@@ -13,12 +13,16 @@
 //! 2. **Constraints**, at the velocity level (Featherstone 2008 §11.5, a time-stepping LCP): every body's
 //!    shapes against the world's obstacles (avian's narrowphase, `world::touches`) with Coulomb friction and
 //!    restitution from the shapes' materials, and hinge angle limits. Paws may instead meet the ground
-//!    through a compliant pad (`Pad`), a Hunt–Crossley force solved implicitly in the same sweep. Each row's
-//!    response through the articulated inertia (the test-impulse method, O(n) a row) builds the Delassus
-//!    matrix J·(M + h·D)⁻¹·Jᵀ, and projected Gauss–Seidel solves it, warm-started per contact.
+//!    through a compliant pad (`Pad`), a Hunt–Crossley force solved implicitly in the same sweep. Contacts
+//!    are searched for as far as each shape can move in the substep, beyond `Settings::margin`. Each row's
+//!    response through the articulated inertia (the test-impulse method, solved only along the row's path
+//!    to the root and down to the links the rows read; a body with many rows takes its six unit forces')
+//!    builds the Delassus matrix J·(M + h·D)⁻¹·Jᵀ, and projected Gauss–Seidel solves it, warm-started per
+//!    contact, until its error is under `Settings::converged` or `Settings::iterations` sweeps.
 //! 3. **Integration**: q̇ then q; the root's pose along its twist's screw (the exponential map on SE(3)).
 //!    With no contact or applied force acting (flight; limits and drives are internal) the step's change in
-//!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no moment there, so it is exactly conserved.
+//!    the cat's momentum about its centre of mass is removed (`Settings::keep_momentum`): gravity has no
+//!    moment there, so it is exactly conserved.
 
 use avian3d::prelude::{ContactManifold, SimpleCollider};
 use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
