@@ -166,12 +166,8 @@ const LANDING_CHANNELS: [Channel; 8] = [
     Channel::Knee,
     Channel::Ankle,
 ];
-const LANDING_DROPS: [(f64, &str); 4] = [
-    (0.3, "30cm"),
-    (0.5, "50cm"),
-    (0.7, "70cm"),
-    (0.9, "90cm"),
-];
+const LANDING_DROPS: [(f64, &str); 4] =
+    [(0.3, "30cm"), (0.5, "50cm"), (0.7, "70cm"), (0.9, "90cm")];
 /// How long a landing runs past touchdown, s.
 const LANDED_S: f64 = 0.8;
 
@@ -299,4 +295,3 @@ fn land() {
         std::fs::write("src/physcat/righting/plan.rs", code).expect("plan.rs");
     }
 }
-

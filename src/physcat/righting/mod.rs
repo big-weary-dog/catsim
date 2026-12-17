@@ -28,6 +28,8 @@
 
 #[cfg(test)]
 mod draw;
+// Written by the search, one key a line.
+#[rustfmt::skip]
 mod plan;
 #[cfg(test)]
 mod report;
