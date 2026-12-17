@@ -1,7 +1,7 @@
 # Physcat jump: take-off on the ABA engine at the cat's muscle caps
 
-Status: **draft. The gates do not pass on the current caps.** The controller and measurements are done. The
-gates will be re-run when the Hill-backed drive cap (aba-solver) lands. Estimates are tagged [E]. No gate was
+Status: **a draft report, not a gate.** The gates do not pass on per-hinge caps. The jump waits on caps evaluated at
+the leg's actual angles and rates (stage 2) and on muscle-level actuation (stage 3). Estimates are tagged [E]. No gate was
 widened and no cap was scaled.
 
 ## What is here
@@ -80,8 +80,23 @@ The thigh units' F0 in #79 (rectus femoris, hamstrings, vasti, iliopsoas) were s
 strength table, so Hill's hip and knee inherit that guess. The comparison with published cat PCSA and F0 is
 pending (see the PR).
 
+## Hill caps (#86) and the independent review
+
+On #79's Hill caps the best take-off is 0.71–0.73 m/s, with no torque over the cap. No ledge is reached, and
+the ankle ends at 73–78° instead of 150°: it collapses under the push.
+
+An independent review found the following (`critic-actuation-2026-12-17.md` in the fleet sources):
+- A per-hinge cap scores each joint with the others at rest and at zero rate. So a biarticular muscle counts
+  as fully active at one hinge and minimal at the next. And the gastrocnemius and plantaris are scored as
+  shortening at the full ankle rate, when in a jump knee extension keeps them near isometric.
+- The caps have no tendon or activation state, so there is no catapult.
+- This controller uses about 6% of even the 13.7 J ceiling. Its PD pushes are bang-bang, and the trunk's pitch
+  and the ground force's direction are not controlled.
+
 ## Next
 
-1. When the Hill-backed cap lands, merge it and rerun the searches.
-2. Turn the gates into a test with the best plans stored as literals.
-3. Update this report.
+1. Data: cited thigh units, the lateral gastrocnemius, the flexors hallucis and digitorum longus and an
+   epaxial unit (a separate PR), then rerun the budget.
+2. aba-solver: evaluate each hinge's cap at the leg's actual angles and rates.
+3. Muscle-level actuation: stateful muscle–tendon units drive the ABA, with activations solved for. The jump
+   controller is redone on it, with pitch and ground-force direction controlled.

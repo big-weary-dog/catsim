@@ -449,3 +449,61 @@ fn clip_one() {
         strength,
     );
 }
+
+/// The fore limbs' work ceiling on the Hill model: both legs' MTU work over a shoulder and elbow path across
+/// their ranges (`hill.rom`), every fore unit whose MTU shortens fully excited; at zero speed (no
+/// force–velocity loss) and at equilibrium over `T`. Fore units are Rahmati et al.'s equivalents.
+#[test]
+#[ignore = "a measurement"]
+fn hill_fore_work_budget() {
+    use crate::physcat::hill;
+    let model = hill::model();
+    let (sh, el) = (model.rom[3], model.rom[4]);
+    eprintln!(
+        "FORE rom shoulder {:.0}-{:.0} elbow {:.0}-{:.0} deg",
+        sh.0.to_degrees(),
+        sh.1.to_degrees(),
+        el.0.to_degrees(),
+        el.1.to_degrees()
+    );
+    let hind = [90f64.to_radians(), 100f64.to_radians(), 110f64.to_radians()];
+    let mid = 0.5 * (sh.0 + sh.1);
+    for (name, from, to) in [
+        ("elbow extension", [mid, el.0], [mid, el.1]),
+        ("elbow ext + shoulder retraction", [sh.1, el.0], [sh.0, el.1]),
+        ("elbow ext + shoulder protraction", [sh.0, el.0], [sh.1, el.1]),
+        // A push's range [E]: the elbow 70° to 160°, the shoulder opening 90° to 125°.
+        (
+            "push: elbow 70-160, shoulder 90-125",
+            [90f64.to_radians(), 70f64.to_radians()],
+            [125f64.to_radians(), 160f64.to_radians()],
+        ),
+    ] {
+        let pose = |s: f64| {
+            [
+                hind[0],
+                hind[1],
+                hind[2],
+                from[0] + (to[0] - from[0]) * s,
+                from[1] + (to[1] - from[1]) * s,
+            ]
+        };
+        for t in [f64::INFINITY, 0.15, 0.10] {
+            let n = 2000;
+            let mut total = 0.0;
+            for m in model.muscles.iter().filter(|m| !m.hind) {
+                let (l0, l1) = (m.length(&pose(0.0)), m.length(&pose(1.0)));
+                let u = if l1 < l0 { 1.0 } else { 0.0 };
+                for i in 0..n {
+                    let (qa, qb) = (pose(i as f64 / n as f64), pose((i + 1) as f64 / n as f64));
+                    let rate = if t.is_finite() { n as f64 / t } else { 0.0 };
+                    let qd = std::array::from_fn::<f64, 5, _>(|j| (qb[j] - qa[j]) * rate);
+                    let (la, lb) = (m.length(&qa), m.length(&qb));
+                    let f = m.equilibrium(&model.passive, la, m.speed(&qa, &qd), u).force;
+                    total += f * (la - lb);
+                }
+            }
+            eprintln!("FORE {name}, T {t}: two legs {:.2} J", 2.0 * total);
+        }
+    }
+}
