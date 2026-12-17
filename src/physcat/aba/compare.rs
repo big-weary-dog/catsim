@@ -787,18 +787,15 @@ fn energy() {
     let mut text = String::from(
         "| engine | setting | energy after 1 s | after 10 s | largest |ΔE|/E₀ | largest |ΔL|/L₀ (ABA) or joint gap at 10 s, mm (avian) | ms/frame |\n|---|---|---|---|---|---|---|\n",
     );
-    // The integrators tried: velocity-product passes (1 = the prototype's semi-implicit Euler) and whether
-    // flight keeps the momentum about the centre of mass.
+    // The integrators tried: velocity-product passes (1 = the prototype's semi-implicit Euler). The base
+    // carries its momentum in all of them.
     let variants = [
-        ("semi-implicit Euler (prototype)", 1, false),
-        ("midpoint velocity, 2 passes", 2, false),
-        ("midpoint velocity, 3 passes", 3, false),
-        ("midpoint velocity, 2 passes, momentum kept", 2, true),
-        ("midpoint velocity, 3 passes, momentum kept", 3, true),
-        ("semi-implicit Euler, momentum kept", 1, true),
+        ("semi-implicit Euler (prototype)", 1),
+        ("midpoint velocity, 2 passes", 2),
+        ("midpoint velocity, 3 passes", 3),
     ];
     for (bodies, tree) in [(18, Tree::cat()), (31, Tree::anatomy31())] {
-        for (name, passes, keep) in variants {
+        for (name, passes) in variants {
             for substeps in [1u32, 2, 4, 8] {
                 let links = tree.links.len();
                 let mut aba = Aba::new(
@@ -806,7 +803,6 @@ fn energy() {
                     Settings {
                         substeps,
                         midpoint_passes: passes,
-                        keep_momentum: keep,
                         // The 31-body cat's three-hinge joints lock (gimbal) at 90° of yaw: its limits,
                         // ±10–60°, keep it from there.
                         limits: bodies == 31,
