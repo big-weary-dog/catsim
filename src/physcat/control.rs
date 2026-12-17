@@ -256,6 +256,8 @@ pub struct Balance {
     /// Centre of mass and capture point ξ across the heading.
     pub com: f32,
     pub xi: f32,
+    /// The centre of pressure across the heading: the stance paws weighted by their n̂.
+    pub cop: f32,
     /// The stance paws' span across the heading, if any paw is in stance.
     pub base: Option<(f32, f32)>,
     /// m/s; 0 with the XcoM inside.
@@ -1095,8 +1097,20 @@ impl Controller {
         // The capture point across the heading (Hof, Gazendam & Sinke 2005).
         let t_lip = (self.standing_height.max(0.05) / G).sqrt();
         let xi = (trunk.com + trunk.com_vel.with_y(0.0) * t_lip).dot(right);
+        // The centre of pressure across the heading: the stance paws weighted by their n̂.
+        let loaded: f32 = stance.iter().map(|l| self.filtered[*l] as f32).sum();
+        let cop = if loaded > 0.0 {
+            stance
+                .iter()
+                .map(|l| self.filtered[*l] as f32 * contact_of(*l).dot(right))
+                .sum::<f32>()
+                / loaded
+        } else {
+            xi
+        };
         self.balance = Balance {
             com: trunk.com.dot(right),
+            cop,
             xi,
             base,
             v_xi,
@@ -1141,7 +1155,7 @@ impl Controller {
                 Leg::Search => (1.0, 0.0),
             };
             let t_stance = timing.stance_s[leg] as f32;
-            let (target, aim) = self.swing_target(s, leg, trunk, intent, r, s01, t_stance);
+            let (target, aim) = self.swing_target(s, leg, trunk, intent, r, s01, left, t_stance);
             self.planned[leg] = aim - Vec3::Y * (r - TOUCHDOWN_SINK_M);
             let set = leg_ik(body, s, leg, target, !super::trunk_tilted(s));
             let (proximal, distal) = match LEGS[leg].1 {
@@ -1220,6 +1234,7 @@ impl Controller {
         intent: Intent,
         r: f32,
         s01: f32,
+        left: f32,
         t_stance: f32,
     ) -> (Vec3, Vec3) {
         let body = &*BODY;
@@ -1248,7 +1263,11 @@ impl Controller {
             Side::Left => -1.0,
             Side::Right => 1.0,
         };
-        let across = self.balance.xi + sign * step_half_width(LEGS[leg].1);
+        // ξ at the planned touchdown: the delayed one carried over the delay and the swing left (Hof 2008
+        // defines b against ξ at foot contact).
+        let Balance { xi, cop, .. } = self.balance;
+        let xi_td = predicted_xcom(xi, cop, 1.0 / t_lip, left + POSTURAL_DELAY_S);
+        let across = xi_td + sign * step_half_width(LEGS[leg].1);
         let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
         let s01 = s01.clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
@@ -1257,6 +1276,12 @@ impl Controller {
         at.y = self.lift[leg].y.lerp(target.y, ease) + apex * (PI * s01).sin();
         (at, target)
     }
+}
+
+/// The extrapolated centre of mass `t` from now, on the linear inverted pendulum about a fixed centre of
+/// pressure `cop`: it runs away from the pressure point at e^{ωt} (Hof, Gazendam & Sinke 2005, eq. 11).
+fn predicted_xcom(xi: f32, cop: f32, omega: f32, t: f32) -> f32 {
+    cop + (xi - cop) * (omega * t.max(0.0)).exp()
 }
 
 /// b of the constant-offset placement, m: half the cat's walk step width (`gaits.walk.step_width_m`,
@@ -1415,6 +1440,18 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3, reach: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_xcom_runs_away_from_the_pressure_point() {
+        // Over the pressure point it stays; 1/ω later its offset is e times; no time, no change.
+        assert_eq!(predicted_xcom(0.02, 0.02, 6.0, 0.3), 0.02);
+        let later = predicted_xcom(0.03, 0.01, 6.0, 1.0 / 6.0);
+        assert!(
+            (later - (0.01 + 0.02 * std::f32::consts::E)).abs() < 1e-6,
+            "{later}"
+        );
+        assert_eq!(predicted_xcom(0.03, 0.01, 6.0, -1.0), 0.03);
+    }
 
     #[test]
     fn standing_shares_are_the_body_statics() {
