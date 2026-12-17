@@ -24,7 +24,7 @@ moves once, in `mass-table`.
 | Question | Its one owner |
 |---|---|
 | Target speed and heading | **The harness scene script** (`physcat::scenes`): v*(t), ψ*, perturbations. Stick → speed stays `RunTuning::target_speed`'s until in-game |
-| Where the body goes | **avian**, in the harness app. No velocity writes |
+| Where the body goes | **The plant** (`physcat::plant::Plant`): avian in the harness app (`AvianCat`, the default), or the reduced-coordinate solver (`AbaCat`, `--physcat-engine aba`). No velocity writes |
 | Segment mass fractions | **`telemetry::joints::MASSES`**, corrected in `mass-table` |
 | Total mass | **`body.mass_kg`** in `cat-reference.json` (4.0 kg) |
 | Gait | **Drive D**, one scalar; never chosen |
@@ -203,7 +203,10 @@ is no other fallback.
 
 ## 6. The harness app and its world
 
-`physcat::run(scene, gains, record: bool) -> Run` builds its own app:
+`physcat::run(scene, gains, record: bool) -> Run` steps a `Plant` (`physcat::plant`) through the scene: each
+step applies the scene's perturbations, runs the controller on the plant's states, drives the hinges and steps
+the plant once, then measures. The engine is `--physcat-engine avian|aba` (or `PHYSCAT_ENGINE`), avian by
+default; `run_on` names it. The avian plant (`AvianCat`) builds its own app:
 - plugins: `MinimalPlugins`, `TransformPlugin`, `AssetPlugin`, `bevy::mesh::MeshPlugin` and avian `PhysicsPlugins`;
 - `TimeUpdateStrategy::ManualDuration(1/PHYSICS_HZ)`, with plugin readiness driven by hand as `analysis/run.rs` does;
 - `Time::<Fixed>::from_hz(PHYSICS_HZ = 240.0)` and `SubstepCount(SUBSTEPS = 32)`. At 4 the solver does not converge

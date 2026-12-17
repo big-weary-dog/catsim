@@ -220,7 +220,7 @@ mod tests {
     /// ground, finds no touch: it touches 4 mm deep, along the ground's normal, on the ground's top.
     #[test]
     fn a_capsule_sunk_into_the_long_ground() {
-        let ground = crate::physcat::aba::harness::ground();
+        let ground = crate::physcat::plant::ground();
         let rod =
             Collider::capsule_endpoints(0.024, Vec3::ZERO, Vec3::new(0.0, -0.097_437, -0.022_495));
         let at = DVec3::new(-0.039_06, 0.112_39, 0.219_88);

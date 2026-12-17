@@ -23,16 +23,17 @@ them yet:
 
 Stage 3 solves the 31-body cat's limits together, so its light chains converge (below).
 
-It runs physcat's own standing controller unchanged through a small `Plant` adapter (test-only, as is the
-avian rig). Nothing is migrated.
+Both engines sit behind physcat's plant seam (`physcat::plant`): `physcat::run`, the gate, the optimiser,
+the game's physcat body and the scale bench step a `Plant`, avian's (`AvianCat`) or the ABA's (`AbaCat`),
+picked by `--physcat-engine avian|aba` or `PHYSCAT_ENGINE`. avian stays the default; nothing is retuned.
 
 Every number below comes from an ignored test in `compare.rs`, unless it is tagged [E] (an estimate) or
 taken from the scale bench. Rerun them with:
 
     PHYSCAT_ABA_OUT=$PWD/out HEAVY_NOBROWSER=1 heavy cargo test --release physcat::aba -- --ignored --nocapture --test-threads 1
 
-avian always runs as physcat runs it: 240 Hz, 32 substeps and 3 joint passes, through `physcat::run`, or
-through a copy of its spawn and loop that matches it to 0.01 mm (pelvis at 4 s: 240.35 mm on both). The ABA
+avian always runs as physcat runs it: 240 Hz, 32 substeps and 3 joint passes, through `physcat::run_on`
+(the zero-gravity energy run uses `AvianCat` with gravity, colliders and limits off). The ABA
 runs at 240 Hz with 2 substeps and up to 30 PGS sweeps, with rigid paws unless a row says "pad".
 
 ## Side by side (18-body cat, physcat's controller)
@@ -195,9 +196,10 @@ It does not rest on pushes, where the two engines tie.
 
 Remaining stages, each checked against the gate:
 
-1. **A plant seam in physcat.** Put a `Plant` trait in front of `physcat::run`, `gate.rs`, the bench and
-   the game's physcat body, so either engine can run any scene. This module still copies the harness's
-   private spawn, bones, trunk span, limit compliance and the gate's fit. About 1 PR [E].
+1. **A plant seam in physcat: done.** A `Plant` trait sits in front of `physcat::run`, `gate.rs`, the
+   bench and the game's physcat body, so either engine runs any scene; the copies of the harness's spawn,
+   bones, trunk span, limit compliance and the gate's fit are gone. Tows now reach the ABA (its old harness
+   dropped them), and it ignores the command's θ̇_ref, as before.
 2. **Retune on the new plant.** The gains, the stand height and the gait scheduler were tuned against
    avian's divided motor, so expect to re-fit G0g and G1, and the gait work that sits on them. This is the
    biggest and least predictable stage: 1–3 PRs [E]. The same refit is needed to switch on #74's carried
