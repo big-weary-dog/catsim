@@ -1253,14 +1253,26 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         w[spine[i]] = 1.0 - sum(w.values())
         return w
 
+    axial = set(spines[0][:-1] + spines[1][:-2])
+
+    def axial_weights(game):
+        """The trunk's and neck's weights at `game` (`spine_weights`): along the trunk's line behind the
+        chest, along the neck's past it, and passing from one to the other along the chest."""
+        axis = (joints["neck_1"] - joints["pelvis"]).normalized()
+        span = (joints["neck_1"] - joints["chest"]).dot(axis)
+        u = max(0.0, min(1.0, (game - joints["chest"]).dot(axis) / span))
+        w = {}
+        for line, share in ((spines[0], 1.0 - u), (spines[1], u)):
+            if share > 0.0:
+                for n, x in spine_weights(game, line).items():
+                    w[n] = w.get(n, 0.0) + share * x
+        return w
+
     def bone_weights(bones, game):
-        if bones == "nape":
-            return spine_weights(game, spines[1])
-        for line in spines:
-            if set(bones) <= set(line[:-1]) - {"head"}:
-                # The back, belly and neck: by station along the spine, the same all round it, so skin
-                # that two regions share does not pull two ways (`spine_weights`).
-                return spine_weights(game, line)
+        if bones == "nape" or set(bones) <= axial:
+            # The back, belly and neck: by station along the spine, the same all round it, so skin that
+            # two regions share does not pull two ways (`axial_weights`).
+            return axial_weights(game)
         d = {}
         for n in bones:
             if n not in seg:
@@ -1284,9 +1296,13 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
                 w[k] = w.get(k, 0.0) + share * x
         total = sum(w.values())
         kept = {n: x / total for n, x in w.items()}
-        if "head" in bones and (t := nape_share(game, nape)) < 1.0:
+        # The head's skin passes to the neck's as the neck's own does (`axial_weights`).
+        line = axial_weights(game) if "head" in bones else {}
+        if (t := line.get("head", 1.0)) < 1.0:
             kept = {n: x * t for n, x in kept.items()}
-            kept["neck_2"] = kept.get("neck_2", 0.0) + 1.0 - t
+            for n, x in line.items():
+                if n != "head":
+                    kept[n] = kept.get(n, 0.0) + x
         return kept
 
     def chain_weights(game, piece):
