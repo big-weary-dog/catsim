@@ -73,7 +73,17 @@ def gait_stats(paws, loads, trunk, dt, names):
     for k in range(paws.shape[1]):
         d = down[1:, k]
         touch = int(((~down[:-1, k]) & down[1:, k]).sum())
+        # Real steps: swings whose paw rises over 5 mm above its lowest point.
+        h = paws[:, k, 1] - paws[:, k, 1].min()
+        steps, peak, up = 0, 0.0, False
+        for t in range(len(h)):
+            if not down[t, k]:
+                peak, up = max(peak, h[t]), True
+            elif up:
+                steps += int(peak > 0.005)
+                peak, up = 0.0, False
         out[f"leg{k}"] = {
+            "steps_over_5mm": steps,
             "duty": round(float(down[:, k].mean()), 3),
             "touchdowns": touch,
             "stance_slip_mps": round(float(horiz[1:, k][d].mean()) if d.any() else 0.0, 4),
