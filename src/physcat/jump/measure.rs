@@ -66,25 +66,21 @@ pub struct Log {
 }
 
 impl Log {
-    /// Logs the substep just taken: `q0`, `qd0` are the hinges' state at its start. A driven hinge's torque
+    /// Logs the substep just taken: `q0` is the hinges' angles at its start. A driven hinge's torque
     /// over its cap is its applied torque (`Aba::drive_torque`) beyond its muscles' cap that way at the
-    /// substep's starting angle and rate, as the solver's own check reads it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn push(
-        &mut self,
-        aba: &mut Aba,
-        cat: &Cat,
-        phase: Phase,
-        t: f64,
-        q0: &[f64],
-        qd0: &[f64],
-        h: f64,
-    ) {
+    /// substep's starting angle and the largest within the solve's residual of its end rate, the other
+    /// hinges at the substep's starting rates (`Aba::cap_rates`), as the solver bounds its motor rows.
+    pub fn push(&mut self, aba: &mut Aba, cat: &Cat, phase: Phase, t: f64, q0: &[f64], h: f64) {
         let over_cap = (0..aba.n())
             .map(|i| match aba.drives[i] {
                 Drive::Law { group: Some(_), .. } => {
                     let tau = aba.drive_torque[i];
-                    (tau.abs() - cat.cap(&*aba.caps, i, tau, q0[i], qd0[i])).max(0.0)
+                    let slack = aba.residual + 1e-9;
+                    let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
+                        .map(|w| cat.cap(&*aba.caps, i, tau, q0[i], w, aba.cap_rates()))
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    (tau.abs() - cap).max(0.0)
                 }
                 _ => 0.0,
             })
@@ -410,7 +406,7 @@ pub fn extensor_torques(cat: &Cat, deg: [f64; 3], rate: [f64; 3]) -> [(f64, f64)
         let theta = cat.theta(i, deg[k]);
         // Opening is − hinge rate where + closes the joint.
         let sign = (cat.included(i, 1.0) - cat.included(i, 0.0)).signum();
-        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k]);
+        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k], &[]);
         (cap, hill_tau)
     })
 }

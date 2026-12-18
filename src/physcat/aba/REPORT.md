@@ -168,8 +168,11 @@ frame for 31 bodies standing.
 None of that was the solve: the Hill caps' tables filled a node the first time it was read, at about
 0.1 ms each, and a fallen cat reads hundreds of new ones a frame. Hill's equilibrium now finds its two
 roots by false position (after bisection's first 8 halvings, which pick the root bisection did), 11.7×
-faster, and the tables are filled on all cores when the caps are made (1.7 s on a loaded 16-core
-desktop). The caps match the bisection's to 1e-9 relative, except where the fixed point sits on a jump of
+faster, and the tables are filled from when the caps are made: the cells near each hinge's standing
+angle and rate on all cores before the caps are handed out (95–200 ms), the rest on background threads,
+nearest first (done 2.1 s after launch on 16 cores, 5.7 s pinned to 4; the physics frame stays under
+2.2 ms while they run). The physics cat is ready 0.5–0.6 s after launch, against 1.9–2.1 s (3.6–3.7 s
+on 4 cores) when the whole table was filled first. The caps match the bisection's to 1e-9 relative, except where the fixed point sits on a jump of
 the fibre's balance (shortening fast, the tendon going slack). There bisection itself lands on either
 side by round-off: 19 of 6006 sampled table nodes, by up to 1.8e-3 of their units' Σ |arm|·F0.
 
@@ -197,6 +200,72 @@ does, so no capped drive passes its cap. In the scenes, the strong push's mean s
 (cold tables included) falls from 23.1 to 0.66 ms per frame; standing and the small push are unchanged.
 The 31-body fallen frame is still past 1 ms: what is left is PGS on the contacts and motors together.
 
+PGS now works on the change in the generalized velocities rather than on a Delassus matrix built row by
+row: each sweep reads a row's rate from its Jacobian and moves the velocities by its impulse times its
+response, so a solve with r rows on n degrees of freedom costs r·n a sweep, not the r² matrix build. The
+responses are computed four rows at a time, the same to the bit. A motor's cap is read at many rates in
+one solve, so what its rate does not change (the moment arms at its angle) is read once. Same tapes, per
+frame:
+
+| bodies | side | back | standing |
+|---|---|---|---|
+| 18 | 0.94 ms | 0.98 ms | 0.20 ms |
+| 31 | 2.14–2.21 ms (was 2.60) | 2.28–2.34 ms (was 2.74) | 0.37 ms |
+
+Median and 90th-percentile residuals and penetration (0.10–0.20 mm) are unchanged; the worst step's
+residual moves with the order of round-off (31 side: 1.0e-2, against 4.5e-3). What is left on the
+31-body frame: the sweeps 0.75 ms (the motor clamps about half of it, a third of them taking 20–40
+Illinois steps), the rows' responses 0.42 ms, the stop test 0.2 ms and the block solve 0.23 ms. The
+1 ms target is still open.
+
+A motor's cap is now found to a hundredth of the error the solve stops at, not to 1e-12 of a substep,
+which cuts its root search by a third with the same residuals (the fallen tapes: 0.79–0.86 ms at 18
+bodies, 1.98–2.10 ms at 31). Three faster solves were tried and left out,
+since each changed what the cat does: cutting a body's points on an obstacle to four (as Bullet and Box2D
+keep a pair's manifold), 5 % faster, picks its corners by their order where depths nearly tie, so a pose
+and its mirror part; merging a body's repeated points (parry clips each face a shape meets, so a shape on
+an edge brings the same point once a face), 25 % faster, softens those contacts, and no get-up pose
+re-stood; and starting a drive that ended the last substep at or near its cap already boxed, 35 % faster,
+lands the 0.5 m fall 5 mm deeper (106 mm of stroke, past the landing's energy limit) at any stop
+tolerance.
+The first two are now in, done another way (**Contacts: merged and cut to four** below).
+
+**Why a boxed start changes the motion.** It is not the solve picking another solution. The free motion
+reads the velocity-product (gyroscopic and Coriolis) terms at the mean of the start and a predicted end
+velocity (`Settings::midpoint_passes`). A boxed drive is not in that prediction: it acts later, as a motor
+row. So which drives are boxed moves the velocity those terms are read at, even for a drive that ends
+inside its box. In the air, with no contacts or limit rows and every solve converged below 1e-9, boxing
+every muscle-driven hinge against boxing none differs by 8e-3 rad/s within 6 ms. With every drive in the
+prediction whether boxed or not, the two agree to 3e-7 rad/s up to 75 ms.
+
+Putting the drives in the prediction cannot be kept, though. A stiff implicit law predicts its hinge
+reaches its target within one substep (a rate near the angle error over h, hundreds of rad/s), and the
+bias read there wrecks the motion: on the fall drops the cat lands on no paws at any height. The solver
+stays sane only because a drive that passes its cap is boxed and its substep run again, which takes that
+drive out of the prediction. Every prediction tried that does not depend on which drives a substep
+boxed breaks the falls:
+
+| the muscle-driven hinges' drives in the prediction | 0.5 m fall |
+|---|---|
+| all of them, as their implicit laws | not righted on its paws at contact (all heights) |
+| none for those at their cap last substep | 217 mm stroke, 6.40 BW over 4.96 |
+| last substep's torque for those at their cap | 214 mm stroke |
+| the explicit law at the start, clamped to the cap | 211 mm stroke; the 1.0 m drop blows up |
+| none at all | 211 mm stroke, 9.36 BW over 5.06 |
+
+With the prediction the same as the final pass, the drops are as before to the last digit (101 mm,
+8.81 BW over 8.96), so the change itself is sound. The fix that keeps the physics reads the
+velocity-product terms at the mean of the start and the end velocity after the constraint solve: a
+second free motion and solve each substep, about twice the cost, and righting and landing would need
+retuning. So the restart scheme stays, and the boxed start is left out.
+
+**Fixed below: motor caps that move with the rate stall the solve.** A motor's cap is read at the rate
+its impulse leaves it, so the bound moves with the solution, and Gauss–Seidel can cycle. On the fall
+drops at a 1e-10 stop with up to 20 000 sweeps, 544 of 3079 solves hit the sweep limit and 400 end above
+1e-6; one ended at 98, a failed solve. Within that floor the hinge rates are loose by about 3e-2 rad/s a
+substep. Caps frozen at the substep's starting rate make the solve converge (13 of 3034 end above 1e-6),
+but change the motion: the 1.0 m fall fails its gate (11.51 BW over 8.89, a 203 mm stroke).
+
 The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
 a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went
 missing, so its sink was never countered, nor counted in the penetration measure. A box now meets each
@@ -214,6 +283,85 @@ ms. Stage 2 cut the 31-body standing cost from 0.9 ms by doing four things:
 - building a body's many rows from its six unit forces' responses
 - dropping manifold points beyond the margin
 - keeping the rows' velocities in the sweeps, which stop once the error is under 0.1 mm/s
+
+## Mirror symmetry, the stall's cause, and contacts (physcat-solver-sym)
+
+**A pose and its mirror image now step as reflections.** Before, one step of a fallen pose and its
+reflection differed by 2e-8 m and 8e-4 m/s, for two reasons:
+- Every row was built left side first, so the mirrored cat was solved in another order. The solve stops
+  at 1e-4, so the order shows: about 1e-3 m/s in flight from the sling springs' pulls alone, and 1e-13
+  without them. A tighter stop does not remove it: the gap stays 1.7e-8 m at a 1e-12 stop.
+- parry's f32 narrowphase is not handedness-symmetric: a shape and its mirror image meet the ground with
+  points and gaps 2e-8 m apart and normals 4e-7 apart.
+
+In a tree that is its own mirror image, the side that leads each substep is now chosen by the pose:
+the sign of the largest left–right difference in the angles, then the rates, then the root's pose and
+twist. Limits, drives, pulls and contacts are built in that order. A right-side shape asks parry its
+left partner's question in the reflected world, and the answer is reflected back. One step now differs
+by 7e-17 m, contacts match to the bit, and 24 steps stay under 1e-10 m (the `mirror` test, at 90°,
+168° and −30°, with and without a pad).
+
+Over 0.5 s the two still part, by 1e-6 to 1e-2 m. A single unmirrored cat with one rate nudged by 2e-16
+parts from itself the same way. Contacts, stops and caps switch on and off, so the motion amplifies
+round-off; it is not a left–right bias.
+
+**The stall: f32 caps.** The scapula, ab/adduction and axial hinges took their caps from
+`muscle::lumped_cap`, which worked in f32. Read as a function of the rate, such a cap is a staircase
+with steps of about 6e-8 of its value. Every stalled solve was stuck on such a motor (neck, thorax and
+lumbar first), its impulse at a bound with the cap's slope 0 on one side and a step on the other. Its
+root search has no root there, and Gauss–Seidel sweeps to the limit. The caps now work in f64.
+Fall drops (0.5, 0.7, 1.0, 1.5 m) at a 1e-10 stop with up to 20 000 sweeps:
+
+| caps | solves | at the sweep limit | above 1e-6 | worst |
+|---|---|---|---|---|
+| f32 | 4306 | 1159 | 550 | 2.1e-5 |
+| f64 | 4486 | 365 | 18 | 5e-6, and one at 4.3 |
+
+The landing drops (0.3–1.5 m) add 2130 solves, 10 of them at the sweep limit, and only one past 1e-6:
+2.4e-6, at 1.5 m. #127's solve that ended at 98 did not reproduce. The one left at 4.3 is the same
+early solve in every fall drop. Its lumbar drive's lower bound moves 22 times faster than its impulse
+(the cap's slope times the row's response). The stop test reads a motor past its bound against the
+bound at its current rate, so it overstates such a row by that factor. Its own update (`FvBox::clamp`,
+at the rate the clamped impulse gives) would move it by 0.13–0.18, not 4.3. That is still unsettled
+after 20 000 sweeps: the row's neighbours push it back each sweep.
+
+At the shipped settings (a 1e-4 stop, 30 sweeps), 42 solves in the four fall drops end above 1e-2, at
+up to 6.6, always on a lumbar drive. Those drives sit inside their boxes, short of their target, on rows
+with a large response (1.2e4–1.7e5). The block step holds the contacts at their impulses, so it does not
+lower the error and is not kept. This is the open limit below (contacts and motors solved together),
+not a moving-bound case, and it is not fixed here.
+
+The 1.5 m fall drop (measured, not gated) misses its landing checks: 14.7 BW over 13.1 for a 194 mm
+stroke, a 0.008 s fore lead, the head on the ground. It misses them identically on main before these
+changes (14.66 BW over 13.12), at both the shipped stop and a 1e-10 stop. The miss is not new. The
+four fall drops at a 1e-10 stop with up to 20 000 sweeps ran in 325 s on f32 caps and in 12.7 s on f64.
+
+**Contacts: merged and cut to four.** On the fallen tapes (28 110 substeps), a shape never meets an
+obstacle at more than 3 points. A body does, at up to 9 (18 bodies) or 6 (31 bodies), because its
+shapes overlap. Most of those points are repeats: the same point 1e-9 to 1e-7 m apart, from another
+face or another shape. A body's points on an obstacle, for each kind of contact (pad, friction,
+restitution), are now reduced:
+- Points under 1 µm apart with the same normal merge into one, which counts for all of them.
+- Of more than four, four are kept: the deepest, the farthest from it, the one making the largest
+  triangle with them, and the one adding most area to that triangle. Each dropped point counts for the
+  nearest one kept.
+- Ties are broken by depth, then y, z and |x|, so neither parry's order nor the pose's handedness
+  changes the choice.
+
+A rigid contact's repeats are one constraint, so merging them changes nothing. A pad's force is per
+point, so a point that stands for k points pushes with k times the pad's force. That is what #127's
+plain merge lacked: it softened the pads. Every gate passes, the get-up re-stands included. On the
+fallen tapes (f64 caps in both):
+
+| bodies | side | back | standing |
+|---|---|---|---|
+| 18, all points | 0.68–0.77 ms | 0.74–0.79 ms | 0.20–0.22 ms |
+| 18, reduced | 0.63 ms | 0.66 ms | 0.18–0.19 ms |
+| 31, all points | 1.86–2.02 ms | 1.97–2.14 ms | 0.38–0.39 ms |
+| 31, reduced | 1.44 ms | 1.54 ms | 0.35–0.36 ms |
+
+Residuals and penetration are unchanged. The 18-body fallen frame meets the 1 ms target; the 31-body one
+is still about 1.5 ms.
 
 ## Recommendation
 

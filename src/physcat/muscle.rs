@@ -155,15 +155,20 @@ impl Muscles {
         V_MAX_FIBRES_PER_S * self.fibre_m / self.moment_arm_m
     }
 
-    /// Force–velocity factor at `shortening` rad/s (negative when the muscle lengthens).
-    pub fn f_v(&self, shortening: f32) -> f32 {
-        let w_max = self.omega_max();
+    /// Force–velocity factor at `shortening` rad/s (negative when the muscle lengthens), in f64: the
+    /// solver's caps are read as a function of the rate, and an f32 cap is a staircase with no root for
+    /// its root search to find [E: f32 caps left 1159 of 4306 fall-drop solves at the sweep limit].
+    pub fn f_v(&self, shortening: f64) -> f64 {
+        let w_max =
+            f64::from(V_MAX_FIBRES_PER_S) * f64::from(self.fibre_m) / f64::from(self.moment_arm_m);
+        let g = f64::from(HILL_G);
         if shortening >= 0.0 {
-            ((w_max - shortening) / (w_max + HILL_G * shortening)).max(0.0)
+            ((w_max - shortening) / (w_max + g * shortening)).max(0.0)
         } else {
             // Initial slope LENGTHENING_SLOPE × Hill's (1 + G)/ω_max, saturating at the plateau.
-            let rate = LENGTHENING_SLOPE * (1.0 + HILL_G) / w_max / (LENGTHENING_PLATEAU - 1.0);
-            LENGTHENING_PLATEAU - (LENGTHENING_PLATEAU - 1.0) * (rate * shortening).exp()
+            let plateau = f64::from(LENGTHENING_PLATEAU);
+            let rate = f64::from(LENGTHENING_SLOPE) * (1.0 + g) / w_max / (plateau - 1.0);
+            plateau - (plateau - 1.0) * (rate * shortening).exp()
         }
     }
 }
@@ -209,19 +214,19 @@ pub fn cap(group: Group, tau: f32, theta: f32, theta_dot: f32) -> f32 {
     let up = tau >= 0.0;
     match super::aba::caps::hill_cap(group, f64::from(theta), f64::from(theta_dot)) {
         Some([down, plus]) => (if up { plus } else { down }) as f32,
-        None => lumped_cap(group, tau, theta_dot),
+        None => lumped_cap(group, f64::from(tau), f64::from(theta_dot)) as f32,
     }
 }
 
 /// `group`'s lumped strength the way `tau` points, τmax · f_V(θ̇): no force–length term.
-pub fn lumped_cap(group: Group, tau: f32, theta_dot: f32) -> f32 {
+pub fn lumped_cap(group: Group, tau: f64, theta_dot: f64) -> f64 {
     let s = strength(group);
     let (m, shortening) = if tau >= 0.0 {
         (s.plus, theta_dot)
     } else {
         (s.minus, -theta_dot)
     };
-    m.tau_max * m.f_v(shortening)
+    f64::from(m.tau_max) * m.f_v(shortening)
 }
 
 #[cfg(test)]
@@ -247,9 +252,9 @@ mod tests {
     fn hill_and_katz_shapes() {
         let m = strength(Group::Knee).plus;
         assert!((m.f_v(0.0) - 1.0).abs() < 1e-6);
-        assert!(m.f_v(m.omega_max()) < 1e-6);
+        assert!(m.f_v(f64::from(m.omega_max())) < 1e-6);
         assert!(m.f_v(-1e-3) > 1.0);
-        assert!((m.f_v(-1e3) - LENGTHENING_PLATEAU).abs() < 1e-3);
+        assert!((m.f_v(-1e3) - f64::from(LENGTHENING_PLATEAU)).abs() < 1e-3);
     }
 
     #[test]
@@ -273,7 +278,7 @@ mod tests {
 
     #[test]
     fn axial_roll_yaw_is_symmetric() {
-        for w in [-10.0_f32, -2.0, 0.0, 2.0, 10.0] {
+        for w in [-10.0_f64, -2.0, 0.0, 2.0, 10.0] {
             let plus = lumped_cap(Group::AxialRollYaw, 1.0, w);
             let minus = lumped_cap(Group::AxialRollYaw, -1.0, -w);
             assert!(

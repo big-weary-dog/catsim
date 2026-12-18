@@ -155,8 +155,11 @@ impl Push {
             let hinges = legs[leg]
                 .iter()
                 .map(|&i| {
-                    let [dn, up] = aba.caps.caps(i, cat.groups[i], aba.q[i], aba.qd[i], 1.0);
-                    let [dn0, up0] = aba.caps.caps(i, cat.groups[i], aba.q[i], 0.0, 1.0);
+                    // As the solver reads its caps: a two-joint unit shortens at both its joints' rates.
+                    let rates = &aba.qd;
+                    let g = cat.groups[i];
+                    let [dn, up] = aba.caps.caps_moving(i, g, aba.q[i], aba.qd[i], 1.0, rates);
+                    let [dn0, up0] = aba.caps.caps_moving(i, g, aba.q[i], 0.0, 1.0, rates);
                     let (bound_plus, bound_minus) =
                         qp::bounds(up as f32, dn as f32, hold(i) as f32);
                     qp::Hinge {
@@ -183,10 +186,14 @@ impl Push {
                 moment: Vec3::X * moment as f32,
                 weight: weight as f32,
                 girdles_m: girdles as f32,
+                // One lever for every moment axis, as before the per-axis levers.
+                pitch_m: girdles as f32,
+                roll_m: girdles as f32,
                 friction: crate::physcat::FRICTION,
                 right: Vec3::X,
                 heading: Vec3::NEG_Z,
                 paws: qp_paws,
+                fz_min: [0.0; 4],
             });
         }
         for leg in 0..4 {
