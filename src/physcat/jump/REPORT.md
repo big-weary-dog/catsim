@@ -127,7 +127,10 @@ An independent review found the following (`critic-actuation-2026-12-17.md` in t
 - This controller uses about 6% of even the 13.7 J ceiling. Its PD pushes are bang-bang, and the trunk's pitch
   and the ground force's direction are not controlled.
 
-## The ledge launch on the Hill caps: an honest hop
+## The ledge launch on the Hill caps: an honest hop (before both joints' rates)
+
+This section records the push when it read each hinge's cap at that hinge's rate alone. The next section
+supersedes its take-off and its diagnosis.
 
 The owner chose accurate physics over play, so there is no scripted impulse and no strength scaling. The
 launch above is shipped as it is: a hop, not a ledge jump. These are measurements, not gates, and they go to
@@ -177,10 +180,42 @@ gastrocnemius and plantaris the full ankle rate, but in a jump knee extension ke
 A tendon catapult would also lift the limit. Both need caps at the leg's actual angles and rates (stage 2)
 or muscle–tendon state (stage 3). Clips (`hop_0`, `hop_0.3`, `hop_0.5`) are in the shots folder.
 
+## Both joints' rates: the hop becomes a jump
+
+The push and its measurements now read each cap as the solver does: with every hinge's rate, so a two-joint
+unit such as the gastrocnemius shortens at its actual speed, not at the full ankle rate (`CapModel::caps_moving`).
+The torque over a cap is now read at the substep's end rate, where the solver bounds it. The start-rate read
+showed a 3.9 N·m excess at the ankle that the solver never applied.
+
+**Max effort** (`capability`: CMA-ES, 100 generations, flat ground):
+
+| Seed | Take-off | Vertical | Rise | Energy gained, crouch to take-off |
+|---|---|---|---|---|
+| 7 | 2.01 m/s | 1.93 m/s | 0.187 m | 14.0 J, 81% of the 17.3 J isometric ceiling |
+| 11 | 1.98 m/s | 1.86 m/s | 0.174 m | 13.4 J, 78% |
+| 23 | 2.08 m/s | 1.92 m/s | 0.186 m | 14.4 J, 83% |
+
+The ceiling is the hind units' work along the reference's extension with no force–velocity loss
+(`hill_work_budget`'s `iso` start). So the one-joint rate was what held the push to a 0.82 m/s hop; the units
+now bind. The reference's 3.43 m/s is still out of reach (§11 of the design: the model's units and the
+reference's own need).
+
+**Sensitivity of the [E] inputs** (vertical take-off speed; one input changed from seed 7's baseline, 1.93
+m/s): hip extensor arms 0.020 m 1.88, 0.025 m 1.88; Achilles arms constant instead of sin θ 1.86; thigh
+tendon slack −20% 1.84, +20% 1.81; lumbar cap ×2 1.84. All are within 3% of the three seeds' band
+(1.86–1.93): none moves the reach past search noise.
+
+**Onto a 0.25 m ledge** (`Plan::ledge_25`, `onto_ledge_25`): the face 0.10 m ahead of the standing fore
+paws. It takes off at 1.77 m/s at 46° (vertical 1.26), the centre of mass rises 0.08 m, and the cat lands
+with all four paws on the top and stays, its centre of mass 0.16 m over it. No drive passes its cap. It
+ends in a hunched stance near the edge (trunk about 37° nose-up, hind paws 4 cm past it). The plan is one
+search's best from one seed; two other seeds stalled short of the top (chest on the edge, fore paws down
+the face). Clip: `ledge25-qp-s23.gif` in the shots folder.
+
 ## Next
 
 1. Data: cited thigh units, the lateral gastrocnemius, the flexors hallucis and digitorum longus and an
    epaxial unit (a separate PR), then rerun the budget.
-2. aba-solver: evaluate each hinge's cap at the leg's actual angles and rates.
+2. aba-solver: evaluate each hinge's cap at the leg's actual angles and rates (done: `caps_moving`).
 3. Muscle-level actuation: stateful muscle–tendon units drive the ABA, with activations solved for. The push
    above, which controls pitch and the ground force's direction, drives it as it is.
