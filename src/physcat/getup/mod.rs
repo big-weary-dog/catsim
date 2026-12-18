@@ -126,7 +126,7 @@ const PROP_LOOKAHEAD_S: f64 = 0.10;
 /// Prop reflex: outward roll rate a girdle must exceed for its downhill legs to prop, rad/s [E]. Below it a
 /// held tilt is left to the gather's levelling push: propping a static tilt makes the loaded downhill leg a
 /// strut that holds it.
-const PROP_RATE_RADS: f64 = 1.0;
+const PROP_RATE_RADS: f64 = 1.5;
 /// Prop reflex: predicted girdle roll past which the downhill legs prop, rad [E] (10°).
 const PROP_ON_RAD: f64 = 0.1745;
 /// Prop reflex: downhill paw push per radian of predicted roll, share of body weight [E].
