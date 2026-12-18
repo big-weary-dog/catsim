@@ -147,7 +147,7 @@ impl Default for Settings {
             pitch_zeta: 1.0,
             roll_hz: 0.0,
             roll_zeta: 1.0,
-            lateral_hz: 0.5,
+            lateral_hz: 0.7,
             lateral_zeta: 1.0,
             yaw_hz: 0.0,
             drive_p: 0.3,
