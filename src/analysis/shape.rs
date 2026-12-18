@@ -4,10 +4,11 @@
 //! outlined from above. Each measure has a test asserting it is inside its band; the proportions sheet
 //! draws them.
 //!
-//! `PosedSkin` skins the same mesh on the CPU, as the GPU does, with the bone transforms of a telemetry
-//! frame, and measures what the pose does to it: how far its edges stretch, whether faces turn inside
-//! out, whether rings cross and whether they collapse (bounds in `body_shape.skin_integrity`). A section
-//! is one ring of a tube; its own edges and the edges to the next ring belong to it.
+//! `PosedSkin` skins any `CatMeshData` on the CPU, as the GPU does, with the bone transforms of a
+//! telemetry frame, and measures what the pose does to it: how far triangle edges stretch, whether
+//! faces or cross-section rings turn inside out, whether rings cross and whether they collapse
+//! (bounds in `body_shape.skin_integrity`). Edges and faces come directly from the triangle buffer;
+//! cross-section rings are sliced by planes along each region's bones.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -477,8 +478,8 @@ pub fn measure(skin: &Skin) -> BTreeMap<String, f32> {
 /// for a low-poly skin; a thigh or shoulder is muscle that rides the flank, so it never rises past the
 /// back, and above it the cap of a limb shows as an angular wedge on the dorsal line.
 pub const BACK_CLEARANCE_M: f32 = 0.0;
-/// The tubes whose first sections are a girdle's thigh or shoulder, and how many sections: the skin that
-/// must stay inside the torso's silhouette (see `PosedSkin::dorsal_worst`).
+/// The regions whose first sections are a girdle's thigh or shoulder, and how many sections: the skin
+/// that must stay inside the torso's silhouette (see `PosedSkin::dorsal_worst`).
 const GIRDLE: [(&str, usize); 4] = [
     ("hind_leg_l", 3),
     ("hind_leg_r", 3),
@@ -494,12 +495,49 @@ const MIN_AREA: f32 = 4e-6;
 /// crossing.
 const CROSS_EPS: f32 = 1e-6;
 
-/// One ring of one tube: where it is and the vertices it is made of.
+/// Anatomical regions of the skeleton, used to label sites and slice rings on any skinned mesh.
+const REGION_NAMES: [&str; 9] = [
+    "torso",
+    "head",
+    "ear_l",
+    "ear_r",
+    "tail",
+    "foreleg_l",
+    "foreleg_r",
+    "hind_leg_l",
+    "hind_leg_r",
+];
+
+fn bone_region(name: &str) -> usize {
+    match name {
+        "pelvis" | "lumbar_1" | "lumbar_2" | "thoracolumbar" | "thoracic_1" | "thoracic_2"
+        | "thoracic_3" | "thoracic_4" | "chest" | "neck_1" | "neck_2" => 0,
+        "head" | "nose" | "jaw" => 1,
+        "ear_l" => 2,
+        "ear_r" => 3,
+        n if n.starts_with("tail_") => 4,
+        "scapula_l" | "humerus_l" | "radius_l" | "front_paw_l" | "front_toes_l"
+        | "front_toe_tip_l" => 5,
+        "scapula_r" | "humerus_r" | "radius_r" | "front_paw_r" | "front_toes_r"
+        | "front_toe_tip_r" => 6,
+        "femur_l" | "tibia_l" | "tarsus_l" | "hind_paw_l" | "hind_toes_l" => 7,
+        "femur_r" | "tibia_r" | "tarsus_r" | "hind_paw_r" | "hind_toes_r" => 8,
+        other => panic!("unmapped bone `{other}`"),
+    }
+}
+
+/// One ring of one region: where it is, its vertex indices, and its interpolated edge cuts.
 pub struct Ring {
     pub tube: usize,
     pub section: usize,
-    /// Indices into the mesh's vertices, in winding order.
+    /// Nearest mesh vertex index for each point of the ring, in winding order.
     pub vertices: Vec<usize>,
+    /// Edge cuts `(a, b, t)` into `rest`/`pose`: each ring point is `pose[a].lerp(pose[b], t)`.
+    cuts: Vec<(usize, usize, f32)>,
+    /// Indices into `cuts` for the dorsal-most (`+Y`) and ventral-most (`-Y`) points at rest.
+    back_idx: usize,
+    belly_idx: usize,
+    rest_centre: Vec3,
     rest_normal: Vec3,
     rest_area: f32,
 }
@@ -519,7 +557,7 @@ struct Face {
     section: usize,
 }
 
-/// Where on the skin: the tube (an index into `TUBES`, see `PosedSkin::tube`) and its section.
+/// Where on the skin: the anatomical region (see `PosedSkin::tube`) and its slice section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Site {
     pub tube: usize,
@@ -577,12 +615,382 @@ pub struct PosedSkin {
     rest: Vec<Vec3>,
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
+    /// Deduplicated vertices for fast skinning and blended-rotation lookup.
+    unique_rest: Vec<Vec3>,
+    unique_joints: Vec<[u16; 4]>,
+    unique_weights: Vec<[f32; 4]>,
+    unique_dominant: Vec<usize>,
+    /// Maps each triangle-buffer vertex index to its deduplicated vertex index.
+    vert_to_unique: Vec<usize>,
     bind: Vec<Transform>,
     tube_names: Vec<&'static str>,
     pub rings: Vec<Ring>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
     rest_crossings: HashSet<Crossing>,
+}
+
+/// Bit-exact key for welding duplicate triangle-buffer vertices that share position and skinning.
+#[derive(Hash, PartialEq, Eq)]
+struct VertKey {
+    pos: [u32; 3],
+    joints: [u16; 4],
+    weights: [u32; 4],
+}
+
+fn f32_key(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+/// Dominant bone index (`0..BONES.len()`) over a set of vertices by total skinning weight.
+fn dominant_bone(joints: &[[u16; 4]], weights: &[[f32; 4]], verts: &[usize]) -> usize {
+    let mut best_j = 0_usize;
+    let mut best_w = -1.0_f32;
+    // Small fixed stack of at most 12 bone entries (3 verts × 4 influences).
+    let mut acc: [(u16, f32); 12] = [(0, 0.0); 12];
+    let mut len = 0_usize;
+    for &v in verts {
+        let j = joints[v];
+        let w = weights[v];
+        for k in 0..4 {
+            if w[k] <= 0.0 {
+                continue;
+            }
+            if let Some(entry) = acc[..len].iter_mut().find(|(b, _)| *b == j[k]) {
+                entry.1 += w[k];
+            } else if len < acc.len() {
+                acc[len] = (j[k], w[k]);
+                len += 1;
+            }
+        }
+    }
+    for &(b, w) in &acc[..len] {
+        if w > best_w {
+            best_w = w;
+            best_j = b as usize;
+        }
+    }
+    best_j
+}
+
+/// A plane slice station along a bone chain: plane origin, unit normal, and max distance from origin.
+struct SliceStation {
+    origin: Vec3,
+    normal: Vec3,
+    reach: f32,
+}
+
+/// Plane stations for each anatomical region (`0..REGION_NAMES.len()`), derived from the rest
+/// skeleton and (for ears) the rest vertices of that bone.
+fn region_stations(
+    rest_bones: &HashMap<&'static str, Transform>,
+    rest: &[Vec3],
+    joints: &[[u16; 4]],
+    weights: &[[f32; 4]],
+) -> Vec<(usize, Vec<SliceStation>)> {
+    let seg_stations = |chain: &[(&str, &str, &[f32], f32)]| -> Vec<SliceStation> {
+        let mut out = Vec::new();
+        for &(a, b, fracs, reach) in chain {
+            let pa = rest_bones[a].translation;
+            let pb = rest_bones[b].translation;
+            let normal = (pb - pa).normalize_or_zero();
+            if normal == Vec3::ZERO {
+                continue;
+            }
+            for &f in fracs {
+                out.push(SliceStation {
+                    origin: pa.lerp(pb, f),
+                    normal,
+                    reach,
+                });
+            }
+        }
+        out
+    };
+
+    let torso = seg_stations(&[
+        ("pelvis", "lumbar_1", &[0.0], f32::INFINITY),
+        ("lumbar_1", "lumbar_2", &[0.5], f32::INFINITY),
+        ("thoracolumbar", "thoracic_1", &[0.5], f32::INFINITY),
+        ("thoracic_2", "thoracic_3", &[0.5], f32::INFINITY),
+        ("thoracic_4", "chest", &[0.5], f32::INFINITY),
+        ("neck_1", "neck_2", &[0.5], 0.10),
+        ("neck_2", "head", &[0.5], 0.10),
+    ]);
+    let head = seg_stations(&[("head", "nose", &[0.25, 0.5, 0.75], f32::INFINITY)]);
+
+    let ear_stations = |bone_name: &str| -> Vec<SliceStation> {
+        let tf = rest_bones[bone_name];
+        let up = (tf.rotation * Vec3::Y).normalize_or_zero();
+        let Some(bone_idx) = BONES.iter().position(|b| b.name == bone_name) else {
+            return Vec::new();
+        };
+        let pts: Vec<Vec3> = rest
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| dominant_bone(joints, weights, &[*i]) == bone_idx)
+            .map(|(_, p)| *p)
+            .collect();
+        let (lo, hi) = extent(&pts, up);
+        if !lo.is_finite() || hi - lo < 1e-3 {
+            return Vec::new();
+        }
+        let mean = pts.iter().sum::<Vec3>() / pts.len() as f32;
+        let base_proj = mean.dot(up);
+        [0.35_f32, 0.65]
+            .into_iter()
+            .map(|f| {
+                let target = lo + (hi - lo) * f;
+                SliceStation {
+                    origin: mean + up * (target - base_proj),
+                    normal: up,
+                    reach: 0.06,
+                }
+            })
+            .collect()
+    };
+
+    let tail = seg_stations(&[
+        ("tail_1", "tail_2", &[0.5], TAIL_REACH),
+        ("tail_2", "tail_3", &[0.5], TAIL_REACH),
+        ("tail_3", "tail_4", &[0.5], TAIL_REACH),
+        ("tail_4", "tail_5", &[0.5], TAIL_REACH),
+        ("tail_5", "tail_6", &[0.5], TAIL_REACH),
+        ("tail_6", "tail_7", &[0.5], TAIL_REACH),
+        ("tail_7", "tail_8", &[0.5], TAIL_REACH),
+        ("tail_8", "tail_tip", &[0.5], TAIL_REACH),
+    ]);
+
+    let fore_l = seg_stations(&[
+        ("humerus_l", "radius_l", &[0.14, 0.30, 0.65], 0.07),
+        ("radius_l", "front_paw_l", &[0.25, 0.65], LIMB_REACH),
+        ("front_paw_l", "front_toes_l", &[0.4], LIMB_REACH),
+    ]);
+    let fore_r = seg_stations(&[
+        ("humerus_r", "radius_r", &[0.14, 0.30, 0.65], 0.07),
+        ("radius_r", "front_paw_r", &[0.25, 0.65], LIMB_REACH),
+        ("front_paw_r", "front_toes_r", &[0.4], LIMB_REACH),
+    ]);
+    let hind_l = seg_stations(&[
+        ("femur_l", "tibia_l", &[0.12, 0.25, 0.38, 0.55], 0.075),
+        ("tibia_l", "tarsus_l", &[0.35, 0.65], LIMB_REACH),
+        ("tarsus_l", "hind_paw_l", &[0.25, 0.65], LIMB_REACH),
+        ("hind_paw_l", "hind_toes_l", &[0.4], LIMB_REACH),
+    ]);
+    let hind_r = seg_stations(&[
+        ("femur_r", "tibia_r", &[0.12, 0.25, 0.38, 0.55], 0.075),
+        ("tibia_r", "tarsus_r", &[0.35, 0.65], LIMB_REACH),
+        ("tarsus_r", "hind_paw_r", &[0.25, 0.65], LIMB_REACH),
+        ("hind_paw_r", "hind_toes_r", &[0.4], LIMB_REACH),
+    ]);
+
+    vec![
+        (0, torso),
+        (1, head),
+        (2, ear_stations("ear_l")),
+        (3, ear_stations("ear_r")),
+        (4, tail),
+        (5, fore_l),
+        (6, fore_r),
+        (7, hind_l),
+        (8, hind_r),
+    ]
+}
+
+/// Extracts the largest cross-section polygon where plane `station` cuts triangles of `region`.
+/// Returns ordered edge cuts `(vert_a, vert_b, t)` oriented with `station.normal`.
+fn slice_ring(
+    rest: &[Vec3],
+    vert_to_unique: &[usize],
+    unique_to_first: &[usize],
+    tri_regions: &[usize],
+    region: usize,
+    station: &SliceStation,
+) -> Option<Vec<(usize, usize, f32)>> {
+    type EdgeKey = (usize, usize);
+    let mut cut_info: HashMap<EdgeKey, (usize, usize, f32, Vec3)> = HashMap::new();
+    let mut adj: HashMap<EdgeKey, Vec<EdgeKey>> = HashMap::new();
+
+    for (t, &tri_region) in tri_regions.iter().enumerate() {
+        if tri_region != region {
+            continue;
+        }
+        let idx = [3 * t, 3 * t + 1, 3 * t + 2];
+        let mut d = idx.map(|i| (rest[i] - station.origin).dot(station.normal));
+        for v in &mut d {
+            if *v == 0.0 {
+                *v = 1e-7;
+            }
+        }
+        let mut hits: [(EdgeKey, (usize, usize, f32, Vec3)); 2] =
+            [((0, 0), (0, 0, 0.0, Vec3::ZERO)); 2];
+        let mut n_hits = 0_usize;
+        for e in 0..3 {
+            let e2 = (e + 1) % 3;
+            if (d[e] > 0.0) != (d[e2] > 0.0) {
+                let u0 = vert_to_unique[idx[e]];
+                let u1 = vert_to_unique[idx[e2]];
+                if u0 == u1 {
+                    continue;
+                }
+                let (key, a, b, frac) = if u0 < u1 {
+                    let frac = d[e] / (d[e] - d[e2]);
+                    ((u0, u1), unique_to_first[u0], unique_to_first[u1], frac)
+                } else {
+                    let frac = d[e2] / (d[e2] - d[e]);
+                    ((u1, u0), unique_to_first[u1], unique_to_first[u0], frac)
+                };
+                let p = rest[a].lerp(rest[b], frac);
+                if n_hits < 2 {
+                    hits[n_hits] = (key, (a, b, frac, p));
+                    n_hits += 1;
+                }
+            }
+        }
+        if n_hits != 2 {
+            continue;
+        }
+        let (k0, info0) = hits[0];
+        let (k1, info1) = hits[1];
+        if k0 == k1 {
+            continue;
+        }
+        if info0.3.distance(station.origin) > station.reach
+            && info1.3.distance(station.origin) > station.reach
+        {
+            continue;
+        }
+        cut_info.entry(k0).or_insert(info0);
+        cut_info.entry(k1).or_insert(info1);
+        adj.entry(k0).or_default().push(k1);
+        adj.entry(k1).or_default().push(k0);
+    }
+
+    if cut_info.len() < 3 {
+        return None;
+    }
+
+    // Walk connected components into closed loops (preferred) or open chains (where a limb blends
+    // into the trunk on a single-surface mesh).
+    let mut visited: HashSet<EdgeKey> = HashSet::new();
+    let mut best_closed: Option<(f32, Vec<EdgeKey>)> = None;
+    let mut best_open: Option<(f32, Vec<EdgeKey>)> = None;
+
+    // Deterministic iteration order.
+    let mut nodes: Vec<EdgeKey> = adj.keys().copied().collect();
+    nodes.sort_unstable();
+
+    let eval_area = |chain: &[EdgeKey]| -> f32 {
+        let pts: Vec<Vec3> = chain.iter().map(|k| cut_info[k].3).collect();
+        newell(&pts).length()
+    };
+
+    // First walk open chains starting from degree-1 endpoints.
+    for &start in &nodes {
+        if visited.contains(&start) || adj[&start].len() != 1 {
+            continue;
+        }
+        let mut chain = vec![start];
+        visited.insert(start);
+        let mut cur = start;
+        loop {
+            let next = adj[&cur].iter().copied().find(|n| !visited.contains(n));
+            let Some(next) = next else { break };
+            visited.insert(next);
+            chain.push(next);
+            cur = next;
+        }
+        if chain.len() >= 3 {
+            let area = eval_area(&chain);
+            if best_open.as_ref().is_none_or(|(a, _)| area > *a) {
+                best_open = Some((area, chain));
+            }
+        }
+    }
+
+    // Then walk remaining closed loops.
+    for &start in &nodes {
+        if visited.contains(&start) {
+            continue;
+        }
+        let mut chain = vec![start];
+        visited.insert(start);
+        let mut cur = start;
+        let mut closed = false;
+        loop {
+            let next = adj[&cur].iter().copied().find(|n| !visited.contains(n));
+            if let Some(next) = next {
+                visited.insert(next);
+                chain.push(next);
+                cur = next;
+            } else {
+                if chain.len() >= 3 && adj[&cur].contains(&start) {
+                    closed = true;
+                }
+                break;
+            }
+        }
+        if chain.len() >= 3 {
+            let area = eval_area(&chain);
+            let slot = if closed {
+                &mut best_closed
+            } else {
+                &mut best_open
+            };
+            if slot.as_ref().is_none_or(|(a, _)| area > *a) {
+                *slot = Some((area, chain));
+            }
+        }
+    }
+
+    let (area, mut chain) = best_closed.or(best_open)?;
+    if area < MIN_AREA {
+        return None;
+    }
+
+    // Drop near-coincident cut points (< MIN_EDGE apart at rest) where the plane grazes a vertex,
+    // so micro-segments cannot flip order and trigger false self-crossings under a slight bend.
+    let mut simplified: Vec<EdgeKey> = Vec::with_capacity(chain.len());
+    for k in chain.drain(..) {
+        let p = cut_info[&k].3;
+        if simplified
+            .last()
+            .is_none_or(|prev| cut_info[prev].3.distance(p) >= MIN_EDGE)
+        {
+            simplified.push(k);
+        }
+    }
+    while simplified.len() > 3
+        && cut_info[simplified.last().unwrap()]
+            .3
+            .distance(cut_info[&simplified[0]].3)
+            < MIN_EDGE
+    {
+        simplified.pop();
+    }
+    if simplified.len() < 3 {
+        return None;
+    }
+    let pts: Vec<Vec3> = simplified.iter().map(|k| cut_info[k].3).collect();
+    if newell(&pts).length() < MIN_AREA {
+        return None;
+    }
+    if newell(&pts).dot(station.normal) < 0.0 {
+        simplified.reverse();
+    }
+    Some(
+        simplified
+            .into_iter()
+            .map(|k| {
+                let (a, b, t, _) = cut_info[&k];
+                (a, b, t)
+            })
+            .collect(),
+    )
 }
 
 /// Newell's vector of the ring `points`: its normal, with half its area as length.
@@ -658,101 +1066,189 @@ impl PosedSkin {
         Self::of(&mesh::build())
     }
 
-    /// Builds the ring, edge and face structure directly from `mesh.tubes` metadata (`mesh::Tube::build`
-    /// emits `ring` blocks of `2 * sections` triangles per tube).
+    /// Builds the ring, edge and face structure directly from the triangle buffer and bone-plane
+    /// slices, independent of mesh topology (`mesh.tubes` is not read).
     pub fn of(mesh: &CatMeshData) -> Self {
-        let mut skin = Self {
-            rest: mesh
-                .positions
-                .iter()
-                .map(|p| Vec3::from_array(*p))
-                .collect(),
-            joints: mesh.joints.clone(),
-            weights: mesh.weights.clone(),
-            bind: rest_root_space_ordered(),
-            tube_names: mesh.tubes.iter().map(|t| t.name).collect(),
-            rings: Vec::new(),
-            edges: Vec::new(),
-            faces: Vec::new(),
-            rest_crossings: HashSet::new(),
-        };
-        for (tube, meta) in mesh.tubes.iter().enumerate() {
-            let first = meta.first_tri;
-            let sections = meta.sections;
-            let blocks = meta.ring;
-            let block = 2 * sections;
-            assert_eq!(
-                meta.tri_count,
-                blocks * block,
-                "tube {} has {} triangles, expected {}",
-                meta.name,
-                meta.tri_count,
-                blocks * block
-            );
-            let ring_vertex = |k: usize, j: usize| {
-                let t = if k == 0 {
-                    first + j * block
-                } else {
-                    first + j * block + 2 * k - 1
-                };
-                3 * t + 1
+        let rest: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect();
+        let joints = mesh.joints.clone();
+        let weights = mesh.weights.clone();
+
+        // Weld coincident vertices that share position and skinning weights.
+        let mut key_to_unique: HashMap<VertKey, usize> = HashMap::with_capacity(rest.len() / 4);
+        let mut unique_rest = Vec::new();
+        let mut unique_joints = Vec::new();
+        let mut unique_weights = Vec::new();
+        let mut unique_dominant = Vec::new();
+        let mut unique_to_first = Vec::new();
+        let mut vert_to_unique = Vec::with_capacity(rest.len());
+
+        for i in 0..rest.len() {
+            let p = rest[i];
+            let j = joints[i];
+            let w = weights[i];
+            let key = VertKey {
+                pos: [f32_key(p.x), f32_key(p.y), f32_key(p.z)],
+                joints: j,
+                weights: [f32_key(w[0]), f32_key(w[1]), f32_key(w[2]), f32_key(w[3])],
             };
-            let rings: Vec<Vec<usize>> = (0..sections)
-                .map(|k| (0..blocks).map(|j| ring_vertex(k, j)).collect())
-                .collect();
-            for (k, vertices) in rings.iter().enumerate() {
-                let points: Vec<Vec3> = vertices.iter().map(|v| skin.rest[*v]).collect();
-                let normal = newell(&points);
-                skin.rings.push(Ring {
-                    tube,
-                    section: k,
-                    vertices: vertices.clone(),
+            let u = *key_to_unique.entry(key).or_insert_with(|| {
+                let id = unique_rest.len();
+                unique_rest.push(p);
+                unique_joints.push(j);
+                unique_weights.push(w);
+                let mut best_j = 0_usize;
+                let mut best_w = -1.0_f32;
+                for k in 0..4 {
+                    if w[k] > best_w {
+                        best_w = w[k];
+                        best_j = j[k] as usize;
+                    }
+                }
+                unique_dominant.push(best_j);
+                unique_to_first.push(i);
+                id
+            });
+            vert_to_unique.push(u);
+        }
+
+        let n_tris = rest.len() / 3;
+        let bone_regions: Vec<usize> = BONES.iter().map(|b| bone_region(b.name)).collect();
+        let tri_regions: Vec<usize> = (0..n_tris)
+            .map(|t| bone_regions[dominant_bone(&joints, &weights, &[3 * t, 3 * t + 1, 3 * t + 2])])
+            .collect();
+
+        // Slice cross-section rings along each region's bone planes.
+        let rest_bones = rest_root_space();
+        let stations = region_stations(&rest_bones, &rest, &joints, &weights);
+        let mut rings = Vec::new();
+        for (region, region_stations) in stations {
+            let mut section = 0_usize;
+            for station in &region_stations {
+                let Some(cuts) = slice_ring(
+                    &rest,
+                    &vert_to_unique,
+                    &unique_to_first,
+                    &tri_regions,
+                    region,
+                    station,
+                ) else {
+                    continue;
+                };
+                let pts: Vec<Vec3> = cuts
+                    .iter()
+                    .map(|&(a, b, t)| rest[a].lerp(rest[b], t))
+                    .collect();
+                let normal = newell(&pts);
+                let rest_centre = pts.iter().sum::<Vec3>() / pts.len() as f32;
+                let back_idx = pts
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.y.total_cmp(&b.1.y))
+                    .map_or(0, |(i, _)| i);
+                let belly_idx = pts
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+                    .map_or(0, |(i, _)| i);
+                let vertices: Vec<usize> = cuts
+                    .iter()
+                    .map(|&(a, b, t)| if t < 0.5 { a } else { b })
+                    .collect();
+                rings.push(Ring {
+                    tube: region,
+                    section,
+                    vertices,
+                    cuts,
+                    back_idx,
+                    belly_idx,
+                    rest_centre,
                     rest_normal: normal.normalize_or_zero(),
                     rest_area: normal.length(),
                 });
-                for (j, v) in vertices.iter().enumerate() {
-                    let next = vertices[(j + 1) % blocks];
-                    skin.edge(tube, k, *v, next);
-                    if let Some(below) = rings.get(k + 1) {
-                        skin.edge(tube, k, *v, below[j]);
-                    }
-                }
+                section += 1;
             }
-            for t in first..first + blocks * block {
-                let local = t - first;
-                let section = match local % block {
-                    0 => 0,
-                    last if last == block - 1 => sections - 1,
-                    mid => (mid - 1) / 2,
-                };
-                let p = [3 * t, 3 * t + 1, 3 * t + 2].map(|i| skin.rest[i]);
-                let cross = (p[1] - p[0]).cross(p[2] - p[0]);
-                if cross.length() / 2.0 >= MIN_AREA {
-                    skin.faces.push(Face {
-                        first: 3 * t,
-                        rest_normal: cross.normalize(),
-                        tube,
-                        section,
+        }
+
+        // Helper: nearest ring section within `region` to a 3D point.
+        let nearest_section = |region: usize, p: Vec3| -> usize {
+            rings
+                .iter()
+                .filter(|r| r.tube == region)
+                .min_by(|a, b| {
+                    a.rest_centre
+                        .distance_squared(p)
+                        .total_cmp(&b.rest_centre.distance_squared(p))
+                })
+                .map_or(0, |r| r.section)
+        };
+
+        // Deduplicated undirected edges and valid faces directly from the triangle buffer.
+        let mut seen_edges: HashSet<(usize, usize)> = HashSet::with_capacity(n_tris * 2);
+        let mut edges = Vec::with_capacity(n_tris * 2);
+        let mut faces = Vec::with_capacity(n_tris);
+        for (t, &region) in tri_regions.iter().enumerate() {
+            let idx = [3 * t, 3 * t + 1, 3 * t + 2];
+            let p = idx.map(|i| rest[i]);
+            let cross = (p[1] - p[0]).cross(p[2] - p[0]);
+            if cross.length() / 2.0 >= MIN_AREA {
+                let centroid = (p[0] + p[1] + p[2]) / 3.0;
+                faces.push(Face {
+                    first: idx[0],
+                    rest_normal: cross.normalize(),
+                    tube: region,
+                    section: nearest_section(region, centroid),
+                });
+            }
+            for e in 0..3 {
+                let e2 = (e + 1) % 3;
+                let u0 = vert_to_unique[idx[e]];
+                let u1 = vert_to_unique[idx[e2]];
+                if u0 == u1 {
+                    continue;
+                }
+                let key = (u0.min(u1), u0.max(u1));
+                if !seen_edges.insert(key) {
+                    continue;
+                }
+                let a = unique_to_first[key.0];
+                let b = unique_to_first[key.1];
+                let rest_len = rest[a].distance(rest[b]);
+                if rest_len >= MIN_EDGE {
+                    let edge_region = bone_regions[dominant_bone(&joints, &weights, &[a, b])];
+                    let mid = (rest[a] + rest[b]) * 0.5;
+                    edges.push(Edge {
+                        a,
+                        b,
+                        rest: rest_len,
+                        tube: edge_region,
+                        section: nearest_section(edge_region, mid),
                     });
                 }
             }
         }
-        let rest: Vec<Vec3> = skin.rest.clone();
+
+        let mut skin = Self {
+            rest: rest.clone(),
+            joints,
+            weights,
+            unique_rest,
+            unique_joints,
+            unique_weights,
+            unique_dominant,
+            vert_to_unique,
+            bind: rest_root_space_ordered(),
+            tube_names: REGION_NAMES.to_vec(),
+            rings,
+            edges,
+            faces,
+            rest_crossings: HashSet::new(),
+        };
         skin.rest_crossings = skin.crossings(&rest).into_iter().collect();
         skin
-    }
-
-    fn edge(&mut self, tube: usize, section: usize, a: usize, b: usize) {
-        let rest = self.rest[a].distance(self.rest[b]);
-        if rest >= MIN_EDGE {
-            self.edges.push(Edge {
-                a,
-                b,
-                rest,
-                tube,
-                section,
-            });
-        }
     }
 
     /// The ring at `site`.
@@ -794,12 +1290,17 @@ impl PosedSkin {
 
     /// Every vertex of the mesh, skinned by precomputed dual quaternions `dqs`, in the cat root's space.
     pub fn pose_with(&self, dqs: &[DualQuat]) -> Vec<Vec3> {
-        self.rest
+        let unique_posed: Vec<Vec3> = self
+            .unique_rest
             .iter()
-            .zip(self.joints.iter().zip(&self.weights))
+            .zip(self.unique_joints.iter().zip(&self.unique_weights))
             .map(|(p, (joints, weights))| {
                 DualQuat::blend(dqs, *joints, *weights).transform_point(*p)
             })
+            .collect();
+        self.vert_to_unique
+            .iter()
+            .map(|&u| unique_posed[u])
             .collect()
     }
 
@@ -830,8 +1331,43 @@ impl PosedSkin {
             .unwrap_or_else(|| dqs[best_j].rotate_vector(rest_normal).normalize_or_zero())
     }
 
+    fn expected_normal_cached(
+        &self,
+        dqs: &[DualQuat],
+        unique_dqs: &[DualQuat],
+        vertices: &[usize],
+        rest_normal: Vec3,
+    ) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        for &v in vertices {
+            sum += unique_dqs[self.vert_to_unique[v]].rotate_vector(rest_normal);
+        }
+        sum.try_normalize().unwrap_or_else(|| {
+            let mut best_w = 0.0_f32;
+            let mut best_j = 0_usize;
+            for &v in vertices {
+                let u = self.vert_to_unique[v];
+                let j = self.unique_dominant[u];
+                for k in 0..4 {
+                    let w = self.unique_weights[u][k];
+                    if w > best_w {
+                        best_w = w;
+                        best_j = self.unique_joints[u][k] as usize;
+                    }
+                }
+                if best_w == 0.0 {
+                    best_j = j;
+                }
+            }
+            dqs[best_j].rotate_vector(rest_normal).normalize_or_zero()
+        })
+    }
+
     fn points(&self, pose: &[Vec3], ring: &Ring) -> Vec<Vec3> {
-        ring.vertices.iter().map(|v| pose[*v]).collect()
+        ring.cuts
+            .iter()
+            .map(|&(a, b, t)| pose[a].lerp(pose[b], t))
+            .collect()
     }
 
     /// Crossings in `pose`, all of them (including those the rest pose has).
@@ -884,7 +1420,7 @@ impl PosedSkin {
                 let points = self.points(pose, r);
                 let n = points.len();
                 let centre = points.iter().sum::<Vec3>() / n as f32;
-                let (back, belly) = (points[n / 4], points[3 * n / 4]);
+                let (back, belly) = (points[r.back_idx], points[r.belly_idx]);
                 let up = (back - belly).normalize_or_zero();
                 (centre, up, (back - centre).dot(up))
             })
@@ -970,12 +1506,22 @@ impl PosedSkin {
                 };
             }
         }
+        let unique_dqs: Vec<DualQuat> = self
+            .unique_joints
+            .iter()
+            .zip(&self.unique_weights)
+            .map(|(j, w)| DualQuat::blend(dqs, *j, *w))
+            .collect();
         let mut cos = blank(f32::MAX);
         for f in &self.faces {
             let p = [pose[f.first], pose[f.first + 1], pose[f.first + 2]];
             let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-            let expected =
-                self.expected_normal(dqs, &[f.first, f.first + 1, f.first + 2], f.rest_normal);
+            let expected = self.expected_normal_cached(
+                dqs,
+                &unique_dqs,
+                &[f.first, f.first + 1, f.first + 2],
+                f.rest_normal,
+            );
             let c = normal.dot(expected);
             if c < cos.value {
                 cos = Worst {
@@ -998,7 +1544,8 @@ impl PosedSkin {
                 }
             }
             if ring.rest_normal != Vec3::ZERO {
-                let expected = self.expected_normal(dqs, &ring.vertices, ring.rest_normal);
+                let expected =
+                    self.expected_normal_cached(dqs, &unique_dqs, &ring.vertices, ring.rest_normal);
                 let c = normal.normalize_or_zero().dot(expected);
                 if c < cos.value {
                     cos = Worst { value: c, site: at };
@@ -1163,13 +1710,37 @@ mod tests {
     /// An offence of a frame: where, the value, and by how much it is out of its bound (positive).
     type Offence = (Site, f32, f32);
 
-    /// Asserts no frame of any scene breaks bound `id`; `offence` says whether and how a frame does, given
-    /// the bound's range. Names the worst frame of each scene that does.
-    fn holds(id: &str, offence: impl Fn(&FrameIntegrity, [f64; 2]) -> Option<Offence>) {
+    /// The glb body (`assets/cat/cat.glb`), built once per process.
+    fn posed_glb() -> &'static PosedSkin {
+        static SKIN: OnceLock<PosedSkin> = OnceLock::new();
+        SKIN.get_or_init(|| PosedSkin::of(&crate::cat::glb::build()))
+    }
+
+    /// `scene`'s run at capture rate on the glb body, measured once per process.
+    fn glb_integrity(scene: &str) -> &'static [FrameIntegrity] {
+        type Runs = HashMap<String, &'static OnceLock<Vec<FrameIntegrity>>>;
+        static RUNS: OnceLock<Mutex<Runs>> = OnceLock::new();
+        let cell: &'static OnceLock<Vec<FrameIntegrity>> = RUNS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(scene.to_owned())
+            .or_insert_with(|| Box::leak(Box::default()));
+        cell.get_or_init(|| posed_glb().integrity(cached(scene, opts(scene, Rate::Capture))))
+    }
+
+    /// Asserts no frame of any scene breaks bound `id` on `skin`; `offence` says whether and how a
+    /// frame does, given the bound's range. Names the worst frame of each scene that does.
+    fn holds_on(
+        skin: &PosedSkin,
+        frames_of: impl Fn(&str) -> &'static [FrameIntegrity],
+        id: &str,
+        offence: impl Fn(&FrameIntegrity, [f64; 2]) -> Option<Offence>,
+    ) {
         let band = CatReference::get().integrity(id).range;
         let mut fails = Vec::new();
         for scene in scenes() {
-            let frames = integrity(scene);
+            let frames = frames_of(scene);
             let bad: Vec<(&FrameIntegrity, Offence)> = frames
                 .iter()
                 .filter_map(|f| offence(f, band).map(|o| (f, o)))
@@ -1180,10 +1751,10 @@ mod tests {
                 continue;
             };
             fails.push(format!(
-                "{scene} frame {} (t {:.2} s) tube {} section {}: {value:.3} ({} of {} frames)",
+                "{scene} frame {} (t {:.2} s) {} section {}: {value:.3} ({} of {} frames)",
                 frame.record,
                 frame.t,
-                posed().tube(site.tube),
+                skin.tube(site.tube),
                 site.section,
                 bad.len(),
                 frames.len()
@@ -1196,6 +1767,10 @@ mod tests {
             band[1],
             fails.join("\n")
         );
+    }
+
+    fn holds(id: &str, offence: impl Fn(&FrameIntegrity, [f64; 2]) -> Option<Offence>) {
+        holds_on(posed(), integrity, id, offence);
     }
 
     #[test]
@@ -1306,53 +1881,37 @@ mod tests {
 
     #[test]
     fn the_mesh_is_parsed_into_its_tubes_and_rings() {
-        let data = mesh::build();
-        let skin = posed();
-        let tubes = skin.rings.iter().map(|r| r.tube).max().unwrap() + 1;
-        assert_eq!(tubes, data.tubes.len());
-        for (i, meta) in data.tubes.iter().enumerate() {
-            assert_eq!(skin.tube(i), meta.name);
-            let tube_rings: Vec<&Ring> = skin.rings.iter().filter(|r| r.tube == i).collect();
-            assert_eq!(tube_rings.len(), meta.sections, "{}", meta.name);
-            for ring in tube_rings {
-                assert_eq!(ring.vertices.len(), meta.ring, "{}", meta.name);
-            }
-        }
-        // All primary anatomical tubes are present.
-        for required in [
-            "torso",
-            "head",
-            "tail",
-            "nose",
-            "foreleg_l",
-            "foreleg_r",
-            "fore_digits_l",
-            "fore_digits_r",
-            "hind_leg_l",
-            "hind_leg_r",
-            "hind_digits_l",
-            "hind_digits_r",
-            "ear_l",
-            "ear_r",
-            "eye_l",
-            "eye_r",
+        for (label, skin) in [
+            ("loft", PosedSkin::of(&mesh::build())),
+            ("glb", PosedSkin::of(&crate::cat::glb::build())),
         ] {
-            assert!(
-                data.tubes.iter().any(|t| t.name == required),
-                "missing tube {required}"
-            );
-        }
-        // Every vertex of a ring lies on its section: a ring is a closed loop of near neighbours.
-        for ring in &skin.rings {
-            let points: Vec<Vec3> = ring.vertices.iter().map(|v| skin.rest()[*v]).collect();
-            assert!(ring.rest_area > 0.0, "{}", skin.tube(ring.tube));
-            assert!(!crosses_itself(&points), "{}", skin.tube(ring.tube));
+            assert!(!skin.edges.is_empty(), "{label} has no edges");
+            assert!(!skin.faces.is_empty(), "{label} has no faces");
+            for (i, &name) in REGION_NAMES.iter().enumerate() {
+                assert_eq!(skin.tube(i), name);
+                let count = skin.rings.iter().filter(|r| r.tube == i).count();
+                assert!(count > 0, "{label} missing rings for {name}");
+            }
+            for ring in &skin.rings {
+                let points = skin.points(skin.rest(), ring);
+                assert!(
+                    ring.rest_area > 0.0,
+                    "{label} {}:{} has zero area",
+                    skin.tube(ring.tube),
+                    ring.section
+                );
+                assert!(
+                    !crosses_itself(&points),
+                    "{label} {}:{} crosses itself at rest",
+                    skin.tube(ring.tube),
+                    ring.section
+                );
+            }
         }
     }
 
     #[test]
     fn the_rest_pose_skins_to_the_rest_mesh_and_nothing_is_wrong() {
-        let skin = posed();
         let mut record = cached("a-walk", opts("a-walk", Rate::Capture)).records[0].clone();
         record.root = Pose::default();
         record.root.rotation = Quat::IDENTITY;
@@ -1360,17 +1919,31 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.into()))
             .collect();
-        let dqs = skin.skin_dqs(&record);
-        let pose = skin.pose_with(&dqs);
-        for (a, b) in pose.iter().zip(skin.rest()) {
-            assert!(a.distance(*b) < 1e-4);
+        for (label, skin) in [
+            ("loft", PosedSkin::of(&mesh::build())),
+            ("glb", PosedSkin::of(&crate::cat::glb::build())),
+        ] {
+            let dqs = skin.skin_dqs(&record);
+            let pose = skin.pose_with(&dqs);
+            for (a, b) in pose.iter().zip(skin.rest()) {
+                assert!(a.distance(*b) < 1e-4, "{label} rest pose drift");
+            }
+            let m = skin.measure(&pose, &dqs, 0, 0.0);
+            assert!(
+                (m.stretch_low.value - 1.0).abs() < 1e-3
+                    && (m.stretch_high.value - 1.0).abs() < 1e-3,
+                "{label} rest stretch: {} .. {}",
+                m.stretch_low.value,
+                m.stretch_high.value
+            );
+            assert!(
+                m.normal_cos.value > 0.999 && (m.area_ratio.value - 1.0).abs() < 1e-3,
+                "{label} rest normal/area: {} / {}",
+                m.normal_cos.value,
+                m.area_ratio.value
+            );
+            assert!(m.crossings.is_empty(), "{label} rest crossings");
         }
-        let m = skin.measure(&pose, &dqs, 0, 0.0);
-        assert!(
-            (m.stretch_low.value - 1.0).abs() < 1e-3 && (m.stretch_high.value - 1.0).abs() < 1e-3
-        );
-        assert!(m.normal_cos.value > 0.999 && (m.area_ratio.value - 1.0).abs() < 1e-3);
-        assert!(m.crossings.is_empty());
     }
 
     #[test]
@@ -1439,12 +2012,17 @@ mod tests {
         let target = skin
             .rings
             .iter()
-            .find(|r| skin.tube(r.tube) == "head" && r.section == 2)
-            .expect("head ring 2");
+            .find(|r| skin.tube(r.tube) == "head" && r.section == 1)
+            .expect("head ring 1");
         let pts = skin.points(&inverted, target);
         let centre = pts.iter().sum::<Vec3>() / pts.len() as f32;
         let mirror_axis = target.rest_normal.any_orthonormal_vector();
-        for &vi in &target.vertices {
+        let mut to_mirror: HashSet<usize> = HashSet::new();
+        for &(a, b, _) in &target.cuts {
+            to_mirror.insert(a);
+            to_mirror.insert(b);
+        }
+        for vi in to_mirror {
             let rel = inverted[vi] - centre;
             inverted[vi] = centre + rel - 2.0 * rel.dot(mirror_axis) * mirror_axis;
         }
@@ -1495,5 +2073,40 @@ mod tests {
         let square = vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y, Vec2::splat(0.5)];
         assert!((hull_area(square) - 1.0).abs() < 1e-6);
         assert!((hull_area(vec![Vec2::ZERO, Vec2::X, Vec2::Y]) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    #[ignore = "cat.glb automatic weights fail 0.70..1.40 across all 14 scenes (lo 0.009..0.039, hi 19.5..43.9 at pelvis/groin and shoulder seams); PR 6 fixes weights"]
+    fn glb_skin_stretch_ratio() {
+        holds_on(
+            posed_glb(),
+            glb_integrity,
+            "skin_stretch_ratio",
+            |f, [lo, hi]| {
+                let (low, high) = (f.stretch_low, f.stretch_high);
+                let short = (lo as f32 - low.value).max(0.0);
+                let long = (high.value - hi as f32).max(0.0);
+                let (w, excess) = if short > long {
+                    (low, short)
+                } else {
+                    (high, long)
+                };
+                (excess > 0.0).then_some((w.site, w.value, excess))
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "cat.glb automatic weights invert faces (normal_cos -1.000) across all 14 scenes at hip/shoulder/neck seams; PR 6 fixes weights"]
+    fn glb_skin_normal_cosine() {
+        holds_on(
+            posed_glb(),
+            glb_integrity,
+            "skin_normal_cosine",
+            |f, [lo, _]| {
+                let w = f.normal_cos;
+                (w.value < lo as f32).then_some((w.site, w.value, lo as f32 - w.value))
+            },
+        );
     }
 }
