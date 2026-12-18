@@ -51,6 +51,16 @@ const CONTACT_BW: f32 = 0.02;
 const CONTACT_STEPS: u8 = 2;
 /// The postural (trunk) delay, s (prototype §3).
 pub const POSTURAL_DELAY_S: f32 = 0.050;
+/// The stance legs' kinematic delay, s [E]: the spinal stretch reflex's 10–25 ms latency (Nichols & Houk,
+/// J Neurophysiol 39:119, 1976). The stance damper's θ̇_ref reads the leg's own hinge rates this old.
+pub const STRETCH_DELAY_S: f32 = 0.015;
+/// The wrench's body damping, N·s/m per axis [E] (stance-law review (b)): the drag the stance joints'
+/// dampers gave the body before θ̇_ref took them off it (the open-loop probe's fade, e^(−t/85 ms), on the
+/// cat's 4 kg: m/0.085 ≈ 47), now on the undelayed kinematic body velocity in the wrench.
+pub const BODY_DAMPING_NSM: f32 = 47.0;
+/// The delayed position loops' crossover cap, Hz [E] (stance-law review (b)): a P loop on the postural
+/// delay stays inside its delay margin, ω·τ ≲ 0.5, below about 1.5 Hz at `POSTURAL_DELAY_S`.
+pub const DELAYED_P_MAX_HZ: f32 = 1.5;
 /// The window the start's lead is chosen over: the least mean n̂ (coupling amendment §4.2 step 1).
 const LEAD_WINDOW_S: f32 = 0.100;
 /// An exact tie in the lead's load breaks hind before fore, then left before right (§4.2 step 1, [E]).
@@ -410,6 +420,8 @@ pub struct Controller {
     /// The trunk's state and the scheduler's phase Φ, `POSTURAL_DELAY_S` of each (oldest first).
     trunks: VecDeque<Trunk>,
     phases: VecDeque<f64>,
+    /// Every segment's hinge rate, `STRETCH_DELAY_S` of them (oldest first).
+    rates: VecDeque<Vec<f32>>,
     /// The speed error's integral, m: frozen while no paw is in contact Stance, and tracking what the
     /// stance can deliver (back-calculation, `Controller::step`).
     pub drive_integral: f32,
@@ -608,6 +620,7 @@ impl Controller {
             filtered: BODY.standing_loads().map(f64::from),
             recent: VecDeque::new(),
             trunks: VecDeque::new(),
+            rates: VecDeque::new(),
             phases: VecDeque::new(),
             drive_integral: 0.0,
             v_ref: 0.0,
@@ -848,7 +861,15 @@ impl Controller {
             self.phases.pop_front();
         }
         let trunk = self.trunks[0];
+        // The undelayed trunk, for the rate (damping) terms: the stance legs' kinematics, read at the limbs
+        // like the paws (stance-law review (b)).
+        let now = self.trunks[self.trunks.len() - 1];
         let phase_delayed = self.phases[0];
+        self.rates
+            .push_back((0..s.len()).map(|i| hinge_angle(body, s, i).1).collect());
+        while self.rates.len() > steps(STRETCH_DELAY_S) + 1 {
+            self.rates.pop_front();
+        }
 
         // F_x* (coupling amendment §3.1).
         let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
@@ -866,7 +887,7 @@ impl Controller {
                 on.iter().map(|l| paw_vel(*l)).sum::<Vec3>().with_y(0.0) / on.len() as f32
             }
         };
-        let body_vel = trunk.com_vel - support_vel;
+        let body_vel = now.com_vel - support_vel;
         let speed = body_vel.dot(heading);
         // The speed F_x* tracks (§3.1): v*, but held at 0 while the start holds F_x* at 0 (its shift, or its wait
         // for a settled stand), and from there up at most `V_REF_ACCEL`, so F_x* rises from 0 at the release
@@ -965,40 +986,42 @@ impl Controller {
         }
         let [pitch_plan, pitch_rate_plan, height_plan, height_rate_plan] =
             self.plan.at(phase_delayed);
-        let wh = TAU * g.height_hz;
+        // Each position loop: a delayed P, its crossover capped at `DELAYED_P_MAX_HZ`; the body's damping
+        // B on the undelayed velocity (stance-law review (b)).
+        let p_rad = |hz: f32| TAU * hz.min(DELAYED_P_MAX_HZ);
+        let b = BODY_DAMPING_NSM;
+        let wh = p_rad(g.height_hz);
         let height = trunk.com.y - paw_ground;
-        let height_pd = wh * wh * (self.standing_height + height_plan - height)
-            + 2.0 * g.height_zeta * wh * (height_rate_plan - trunk.com_vel.y);
+        let height_pd = m * wh * wh * (self.standing_height + height_plan - height)
+            + b * (height_rate_plan - now.com_vel.y);
         let f_height = if running {
-            ff_force + m * height_pd
+            ff_force + height_pd
         } else {
-            m * (G + height_pd)
+            m * G + height_pd
         };
         // The trunk's pitch inertia on its girdles; yaw turns it about the same two, so its yaw-rate
         // damping takes the pitch loop's damping on that inertia.
         let trunk_inertia = m * x_fore * -x_hind;
-        let wp = TAU * g.pitch_hz;
+        // The rotational D keeps the gains' 2ζω, on the undelayed rate; the delayed P is capped.
+        let (wp, dp) = (p_rad(g.pitch_hz), 2.0 * g.pitch_zeta * TAU * g.pitch_hz);
         // Nose-up moment wanted.
         let m_pitch = ff_moment
             + trunk_inertia
-                * (wp * wp * (pitch_plan - trunk.pitch)
-                    + 2.0 * g.pitch_zeta * wp * (pitch_rate_plan - trunk.pitch_rate));
-        let m_yaw = -trunk_inertia * 2.0 * g.pitch_zeta * wp * trunk.yaw_rate;
+                * (wp * wp * (pitch_plan - trunk.pitch) + dp * (pitch_rate_plan - now.pitch_rate));
+        let m_yaw = -trunk_inertia * dp * now.yaw_rate;
         let mut push = drive * m * G;
         // Lateral: the centre of mass held over the support: the stance paws standing, the tripod without
         // the lead while the start shifts (§4.2 step 2, fore–aft too), and the stride's planned contacts
         // (each stance paw's, each swing paw's target) while stepping (design §6.1).
         let right = heading.cross(Vec3::Y);
-        let wl = TAU * g.lateral_hz;
+        let wl = p_rad(g.lateral_hz);
         let support = if let Some(start) = shifting {
             let tripod = (0..4)
                 .filter(|l| *l != start.lead)
                 .map(contact_of)
                 .sum::<Vec3>()
                 / 3.0;
-            push = m
-                * (wl * wl * (tripod - trunk.com).dot(heading)
-                    - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
+            push = m * wl * wl * (tripod - trunk.com).dot(heading) - b * body_vel.dot(heading);
             tripod
         } else if stance.is_empty() {
             trunk.com
@@ -1075,16 +1098,13 @@ impl Controller {
         } else {
             (0.0, 0.0)
         };
-        let lateral = m
-            * (feedforward
-                + wl * wl * (offset + g.lateral_i * self.lateral_integral)
-                + 2.0 * g.lateral_zeta * wl * (vel_ref - body_vel.dot(right)));
+        let lateral = m * (feedforward + wl * wl * (offset + g.lateral_i * self.lateral_integral))
+            + b * (vel_ref - body_vel.dot(right));
         self.lateral = lateral;
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
-        let wr = TAU * g.roll_hz;
-        let m_roll =
-            self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
+        let (wr, dr) = (p_rad(g.roll_hz), 2.0 * g.roll_zeta * TAU * g.roll_hz);
+        let m_roll = self.roll_inertia * (wr * wr * trunk.roll + dr * now.roll_rate);
 
         // The effort QP over the paws down: the stance legs, and a swing leg still in contact, each at
         // its support cᵢ.
@@ -1215,16 +1235,17 @@ impl Controller {
                     let contact = contact_of(leg);
                     // The paw's velocity per hinge rate.
                     let columns: Vec<Vec3> = segs.iter().map(|&seg| -lever(seg, contact)).collect();
-                    // θ̇_ref: the hinge rates that carry the body at its planned motion over the planted paw
-                    // (design §6.3), so the damper resists only the departure from the plan. Walking, the
-                    // plan is v_ref along the heading and the sway's rate across it; standing and through the
-                    // start's shift it is at rest, so the damper holds the body still as before.
-                    let planned = if walking {
-                        heading * self.v_ref + right * sway_vel
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let rates = reference_rates(&columns, planned);
+                    // θ̇_ref = J⁺(−v̂_g) (stance-law review (a)): v̂_g is the girdle's velocity over the
+                    // planted paw from the leg's own hinge rates `STRETCH_DELAY_S` old, −J·θ̇. The damper
+                    // then resists only the leg's internal motion and slip, not the body's; the wrench
+                    // owns the body.
+                    let delayed = &self.rates[0];
+                    let v_girdle: Vec3 = -columns
+                        .iter()
+                        .zip(segs)
+                        .map(|(c, &seg)| *c * delayed[seg])
+                        .sum::<Vec3>();
+                    let rates = reference_rates(&columns, v_girdle);
                     let pull: Vec<f32> = segs
                         .iter()
                         .map(|&seg| {
