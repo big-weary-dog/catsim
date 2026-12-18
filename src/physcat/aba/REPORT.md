@@ -168,8 +168,11 @@ frame for 31 bodies standing.
 None of that was the solve: the Hill caps' tables filled a node the first time it was read, at about
 0.1 ms each, and a fallen cat reads hundreds of new ones a frame. Hill's equilibrium now finds its two
 roots by false position (after bisection's first 8 halvings, which pick the root bisection did), 11.7×
-faster, and the tables are filled on all cores when the caps are made (1.7 s on a loaded 16-core
-desktop). The caps match the bisection's to 1e-9 relative, except where the fixed point sits on a jump of
+faster, and the tables are filled from when the caps are made: the cells near each hinge's standing
+angle and rate on all cores before the caps are handed out (95–200 ms), the rest on background threads,
+nearest first (done 2.1 s after launch on 16 cores, 5.7 s pinned to 4; the physics frame stays under
+2.2 ms while they run). The physics cat is ready 0.5–0.6 s after launch, against 1.9–2.1 s (3.6–3.7 s
+on 4 cores) when the whole table was filled first. The caps match the bisection's to 1e-9 relative, except where the fixed point sits on a jump of
 the fibre's balance (shortening fast, the tendon going slack). There bisection itself lands on either
 side by round-off: 19 of 6006 sampled table nodes, by up to 1.8e-3 of their units' Σ |arm|·F0.
 
@@ -196,6 +199,35 @@ A solve that ends on the block step puts each motor back in its box at the rate 
 does, so no capped drive passes its cap. In the scenes, the strong push's mean solver cost over the run
 (cold tables included) falls from 23.1 to 0.66 ms per frame; standing and the small push are unchanged.
 The 31-body fallen frame is still past 1 ms: what is left is PGS on the contacts and motors together.
+
+PGS now works on the change in the generalized velocities rather than on a Delassus matrix built row by
+row: each sweep reads a row's rate from its Jacobian and moves the velocities by its impulse times its
+response, so a solve with r rows on n degrees of freedom costs r·n a sweep, not the r² matrix build. The
+responses are computed four rows at a time, the same to the bit. A motor's cap is read at many rates in
+one solve, so what its rate does not change (the moment arms at its angle) is read once. Same tapes, per
+frame:
+
+| bodies | side | back | standing |
+|---|---|---|---|
+| 18 | 0.94 ms | 0.98 ms | 0.20 ms |
+| 31 | 2.14–2.21 ms (was 2.60) | 2.28–2.34 ms (was 2.74) | 0.37 ms |
+
+Median and 90th-percentile residuals and penetration (0.10–0.20 mm) are unchanged; the worst step's
+residual moves with the order of round-off (31 side: 1.0e-2, against 4.5e-3). What is left on the
+31-body frame: the sweeps 0.75 ms (the motor clamps about half of it, a third of them taking 20–40
+Illinois steps), the rows' responses 0.42 ms, the stop test 0.2 ms and the block solve 0.23 ms. The
+1 ms target is still open.
+
+A motor's cap is now found to a hundredth of the error the solve stops at, not to 1e-12 of a substep,
+which cuts its root search by a third with the same residuals (the fallen tapes: 0.79–0.86 ms at 18
+bodies, 1.98–2.10 ms at 31). Three faster solves were tried and left out,
+since each changed what the cat does: cutting a body's points on an obstacle to four (as Bullet and Box2D
+keep a pair's manifold), 5 % faster, picks its corners by their order where depths nearly tie, so a pose
+and its mirror part; merging a body's repeated points (parry clips each face a shape meets, so a shape on
+an edge brings the same point once a face), 25 % faster, softens those contacts, and no get-up pose
+re-stood; and starting a drive that ended the last substep at or near its cap already boxed, 35 % faster,
+lands the 0.5 m fall 5 mm deeper (106 mm of stroke, past the landing's energy limit) at any stop
+tolerance.
 
 The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
 a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went

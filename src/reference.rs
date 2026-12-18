@@ -412,4 +412,60 @@ mod tests {
         assert!(gd.covers_speed(2.2));
         assert!(!gd.covers_speed(5.0));
     }
+
+    #[test]
+    fn generator_reproduces_checked_in_json() {
+        let generator = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/reference/cat-reference-gen.py");
+        let out = std::env::temp_dir().join(format!(
+            "catsim-cat-reference-gen-{}.json",
+            std::process::id()
+        ));
+        let output = match std::process::Command::new("python3")
+            .arg(&generator)
+            .arg(&out)
+            .output()
+        {
+            Ok(output) => output,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!(
+                    "SKIP reference::tests::generator_reproduces_checked_in_json: \
+                     python3 not found on PATH; cannot verify {} reproduces \
+                     assets/reference/cat-reference.json",
+                    generator.display()
+                );
+                return;
+            }
+            Err(e) => panic!("failed to run python3 {}: {e}", generator.display()),
+        };
+        assert!(
+            output.status.success(),
+            "cat-reference-gen.py failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let generated = std::fs::read(&out).expect("read generated cat-reference.json");
+        let _ = std::fs::remove_file(&out);
+        if generated != JSON.as_bytes() {
+            let gen_str = String::from_utf8_lossy(&generated);
+            let first_diff = gen_str
+                .lines()
+                .zip(JSON.lines())
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+                .map(|(i, (a, b))| format!("line {}:\n  generated: {a}\n  checked-in: {b}", i + 1))
+                .unwrap_or_else(|| {
+                    format!(
+                        "length differs: generated {} bytes vs checked-in {} bytes",
+                        generated.len(),
+                        JSON.len()
+                    )
+                });
+            panic!(
+                "cat-reference-gen.py output differs from assets/reference/cat-reference.json \
+                 ({first_diff}); regenerate with: \
+                 python3 docs/reference/cat-reference-gen.py assets/reference/cat-reference.json"
+            );
+        }
+    }
 }

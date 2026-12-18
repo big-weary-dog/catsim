@@ -379,8 +379,8 @@ averaged over 2000 states per unit. It was a throwaway test, not committed.
 - **The stance QP** grows from 12 to 58 variables. M6.1 benches it, budget 0.3 ms [E].
 
 The equilibrium's cost (324 µs here; about 26 µs since its two roots are found by false position) is why it
-stays off the runtime path. The cap tables that read it are filled on all cores when the caps are made, and
-retire in M6.0.
+stays off the runtime path. The cap tables that read it are filled from when the caps are made (near the standing
+pose first, the rest in the background), and retire in M6.0.
 
 ## 9. Migration and self-evaluation
 
