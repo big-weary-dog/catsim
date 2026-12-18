@@ -53,8 +53,6 @@ const IK_STEP_M: f32 = 0.03;
 /// its low end. The other trunk loops keep `POSTURAL_DELAY_S` (the supraspinal and visual path). Coros
 /// 2011 used no delay at all.
 const REFLEX_DELAY_S: f32 = 0.016;
-/// Half the paw track, m: the shoulders and hips at ±40 mm (the common-cause review).
-const HALF_TRACK_M: f32 = 0.04;
 /// The walking fore step width, m: the shoulders' track (the review's ±40 mm).
 const FORE_STEP_WIDTH_M: f32 = 0.08;
 /// How far under the ground a landing stance paw reaches, m [E].
@@ -81,9 +79,9 @@ pub struct Settings {
     pub ik_plan: f32,
     /// Share of the COM's sideways offset from the support the planned pose moves it, per step.
     pub ik_shift: f32,
-    /// The QP's moment-row length, m (`qp::Problem::girdles_m`): its moment weight is 1/(m·g·this). The
-    /// half-track, not the girdle separation, so roll isn't traded for effort (the common-cause review, fix
-    /// 2); 0 takes the girdle separation.
+    /// The QP's moment-row length, m (`qp::Problem::girdles_m`): its moment weight is 1/(m·g·this); 0 takes
+    /// the girdle separation. A probe switch: all three moment rows scale together, so it is no fix for roll
+    /// alone (gait-start's per-axis roll weight is).
     pub moment_arm_m: f32,
     /// c/k, s (≤ 0.1, control.rs).
     pub damping_s: f32,
@@ -117,7 +115,7 @@ impl Default for Settings {
             ik_hold: 0.3,
             ik_plan: 1.0,
             ik_shift: 0.0,
-            moment_arm_m: HALF_TRACK_M,
+            moment_arm_m: 0.0,
             damping_s: 0.01,
             height_hz: 1.0,
             height_zeta: 1.0,
