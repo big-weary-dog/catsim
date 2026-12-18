@@ -105,7 +105,13 @@ impl Setup {
         let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
         let pose = body.pose(&angles);
         let root = (pose[0].0 + Vec3::Y * (DROP_M - lowest), pose[0].1);
-        let proto = AbaCat::cat(Settings::default(), root, &angles, vec![ground()]);
+        let mut proto = AbaCat::cat(Settings::default(), root, &angles, vec![ground()]);
+        // The bench's ground runs 500 m along +X but is only 20 m across Z, the way the cat walks (−Z), so a cat
+        // walked off its edge after 10 m. Turn it a quarter about Y so its length runs from z = 20 to −480.
+        let floor = &mut proto.aba.obstacles[0];
+        let half = floor.at.x;
+        floor.rot = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+        floor.at = DVec3::new(0.0, floor.at.y, -half);
         let hinges: Vec<usize> = (0..body.segments.len())
             .filter(|&i| body.segments[i].hinge.is_some())
             .collect();
