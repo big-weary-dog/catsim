@@ -99,7 +99,7 @@ def main():
         if flags[0, 0] or flags[0, 1]:
             fell = bool(flags[0, 0])
             break
-        dist = -(envs.pose()[0, 2] - start[0, 2])
+        dist = float(-(envs.pose()[0, 2] - start[0, 2]))
         obs = torch.tensor(o, device=dev)
     chk = envs.check()
     envs.close()

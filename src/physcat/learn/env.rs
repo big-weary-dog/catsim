@@ -12,7 +12,7 @@
 //!   (N×O, the new episode's for an env that ended), reward terms (N×K) and flags (N×2: terminated,
 //!   truncated).
 //! - `C`: answers the self-check since the last `C`: [worst torque over cap ratio, hinge-steps over cap,
-//!   hinge-steps checked, steps].
+//!   hinge-steps checked, steps, hinge-steps over cap while not boxed at it].
 //! - `P`: answers env 0's bodies (18 × [x y z qx qy qz qw]) for drawing.
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
 
@@ -135,6 +135,7 @@ struct Env {
     /// Self-check: worst torque over cap, hinge-steps over cap, checked.
     worst: f64,
     over: u64,
+    over_law: u64,
     checked: u64,
 }
 
@@ -145,7 +146,8 @@ impl Env {
     fn reset(&mut self, setup: &Setup, speed: f64) {
         self.cat = setup.proto.clone();
         for &i in &setup.hinges {
-            self.cat.aba.q[i] = (setup.stand[i] + 0.03 * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
+            self.cat.aba.q[i] =
+                (setup.stand[i] + 0.03 * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
         }
         self.t = 0;
         self.last = vec![0.0; ACT];
@@ -161,7 +163,17 @@ impl Env {
         let v = inv * ((s[0].2 + s[1].2) * 0.5);
         let w = inv * s[1].3;
         let mut o = Vec::with_capacity(OBS);
-        o.extend([g.x, g.y, g.z, v.x, v.y, v.z, w.x * 0.3, w.y * 0.3, w.z * 0.3]);
+        o.extend([
+            g.x,
+            g.y,
+            g.z,
+            v.x,
+            v.y,
+            v.z,
+            w.x * 0.3,
+            w.y * 0.3,
+            w.z * 0.3,
+        ]);
         o.push((at.y - setup.stand_height) * 10.0);
         for &i in &setup.hinges {
             o.push(self.cat.aba.q[i] - setup.stand[i]);
@@ -231,22 +243,17 @@ impl Env {
         let mut ok = 0.0;
         for (leg, off) in offsets.iter().enumerate() {
             let ph = (self.phase - off + 1.0).fract();
-            let duty = if leg < 2 { 0.943 - 0.172 * freq } else { 0.888 - 0.173 * freq };
+            let duty = if leg < 2 {
+                0.943 - 0.172 * freq
+            } else {
+                0.888 - 0.173 * freq
+            };
             let stance = ph < duty;
             let down = loads[leg] > 0.05;
             ok += f64::from(u8::from(stance == down)) * 0.25;
         }
         for (d, x) in terms.iter_mut().zip([
-            vx,
-            vz,
-            height,
-            up,
-            power,
-            rate,
-            s[1].3.y,
-            saturated,
-            ok,
-            self.speed,
+            vx, vz, height, up, power, rate, s[1].3.y, saturated, ok, self.speed,
         ]) {
             *d = x as f32;
         }
@@ -274,6 +281,11 @@ impl Env {
             self.checked += 1;
             if tau.abs() > cap * 1.02 + 1e-3 {
                 self.over += 1;
+                // Over the cap with the hinge not boxed at it: the law's own torque, which the engine
+                // should have boxed.
+                if !aba.capped[i] {
+                    self.over_law += 1;
+                }
             }
             if tau.abs() > 1e-3 {
                 self.worst = self.worst.max(ratio);
@@ -312,6 +324,7 @@ fn main() {
             speed,
             worst: 0.0,
             over: 0,
+            over_law: 0,
             checked: 0,
         })
         .collect();
@@ -327,11 +340,15 @@ fn main() {
         let zero = vec![0f32; n * ACT];
         envs.iter_mut().for_each(|e| e.reset(&setup, speed));
         for _ in 0..reps {
-            par_step(&setup, &mut envs, &zero, &mut obs, &mut terms, &mut flags, threads, speed);
+            par_step(
+                &setup, &mut envs, &zero, &mut obs, &mut terms, &mut flags, threads, speed,
+            );
         }
         let dt = t0.elapsed().as_secs_f64();
         let falls: f32 = flags.chunks(2).map(|f| f[0]).sum();
-        let (worst, over) = envs.iter().fold((0f64, 0u64), |a, e| (a.0.max(e.worst), a.1 + e.over));
+        let (worst, over) = envs
+            .iter()
+            .fold((0f64, 0u64), |a, e| (a.0.max(e.worst), a.1 + e.over));
         println!(
             "envs {n} threads {threads}: {:.0} control steps/s ({:.0} physics steps/s); zero action: mean height {:.3}, falls at end {falls}, worst τ/cap {worst:.3}, over cap {over}",
             (n * reps) as f64 / dt,
@@ -343,15 +360,32 @@ fn main() {
 
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());
-    let names: Vec<String> = setup.hinges.iter().map(|&i| BODY.segments[i].name.to_string()).collect();
+    let names: Vec<String> = setup
+        .hinges
+        .iter()
+        .map(|&i| BODY.segments[i].name.to_string())
+        .collect();
     // For drawing: each segment's parent, its centre of mass and paw sphere from its origin (rest root
     // space, turned by its rotation).
-    let parents: Vec<i64> = BODY.segments.iter().map(|s| s.parent.map_or(-1, |p| p as i64)).collect();
-    let coms: Vec<[f32; 3]> = BODY.segments.iter().map(|s| (s.com - s.origin).to_array()).collect();
+    let parents: Vec<i64> = BODY
+        .segments
+        .iter()
+        .map(|s| s.parent.map_or(-1, |p| p as i64))
+        .collect();
+    let coms: Vec<[f32; 3]> = BODY
+        .segments
+        .iter()
+        .map(|s| (s.com - s.origin).to_array())
+        .collect();
     let paws: Vec<Option<[f32; 4]>> = BODY
         .segments
         .iter()
-        .map(|s| s.paw.map(|(c, r)| { let d = c - s.origin; [d.x, d.y, d.z, r] }))
+        .map(|s| {
+            s.paw.map(|(c, r)| {
+                let d = c - s.origin;
+                [d.x, d.y, d.z, r]
+            })
+        })
         .collect();
     writeln!(
         out,
@@ -381,7 +415,9 @@ fn main() {
                 for (a, b) in acts.iter_mut().zip(buf.chunks(4)) {
                     *a = f32::from_le_bytes(b.try_into().unwrap());
                 }
-                par_step(&setup, &mut envs, &acts, &mut obs, &mut terms, &mut flags, threads, speed);
+                par_step(
+                    &setup, &mut envs, &acts, &mut obs, &mut terms, &mut flags, threads, speed,
+                );
                 steps += 1;
                 write_f32(&mut out, &obs);
                 write_f32(&mut out, &terms);
@@ -391,10 +427,18 @@ fn main() {
                 let worst = envs.iter().map(|e| e.worst).fold(0.0, f64::max);
                 let over: u64 = envs.iter().map(|e| e.over).sum();
                 let checked: u64 = envs.iter().map(|e| e.checked).sum();
+                let over_law: u64 = envs.iter().map(|e| e.over_law).sum();
                 for e in &mut envs {
-                    (e.worst, e.over, e.checked) = (0.0, 0, 0);
+                    (e.worst, e.over, e.over_law, e.checked) = (0.0, 0, 0, 0);
                 }
-                write_f32(&mut out, &[worst as f32, over as f32, checked as f32, steps as f32]);
+                let counts = [
+                    worst as f32,
+                    over as f32,
+                    checked as f32,
+                    steps as f32,
+                    over_law as f32,
+                ];
+                write_f32(&mut out, &counts);
             }
             b'P' => {
                 let s = envs[0].cat.aba.states();

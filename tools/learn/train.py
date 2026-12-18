@@ -70,7 +70,7 @@ class Envs:
 
     def check(self):
         self._send(b"C")
-        return self._read(4)
+        return self._read(5)
 
     def pose(self):
         self._send(b"P")
@@ -135,11 +135,14 @@ class ActorCritic(nn.Module):
 def reward(terms, names, stage):
     t = {n: terms[:, i] for i, n in enumerate(names)}
     v_ask = t["speed_ask"]
-    track = torch.exp(-((t["vx"] - v_ask) / 0.15) ** 2)
+    # Speed: a narrow peak at the asked speed, and a linear pull up to it so standing still has a gradient.
+    track = torch.exp(-((t["vx"] - v_ask) / 0.25) ** 2)
+    pull = torch.minimum(t["vx"].clamp(min=-0.2), v_ask) / v_ask.clamp(min=0.1)
     upright = torch.clamp((t["up"] - 0.6) / 0.4, 0, 1)
     height = torch.exp(-((t["height"] - 0.95) / 0.12) ** 2)
     r = (
-        1.5 * track
+        1.0 * track
+        + stage.get("pull", 0.0) * pull
         + 0.5 * upright
         + 0.5 * height
         + 0.5  # alive
@@ -162,6 +165,7 @@ def main():
     ap.add_argument("--hours", type=float, default=23.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--resume", default="")
+    ap.add_argument("--stage", default="", help="JSON stage to start from (overrides the checkpoint's)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     assert torch.cuda.is_available(), "CUDA is required (the owner's rule): no CPU fallback"
@@ -181,6 +185,8 @@ def main():
         ck = torch.load(a.resume, map_location=dev)
         net.load_state_dict(ck["net"])
         stage = ck["stage"]
+        if a.stage:
+            stage = json.loads(a.stage)
         start_it = ck.get("it", 0)
     envs.speed(stage["speed"])
     obs = torch.tensor(envs.reset(), device=dev)
@@ -191,6 +197,7 @@ def main():
     ep_dist = np.zeros(n)
     done_lens, done_rets, done_speeds, done_falls = [], [], [], []
     best_walk = 0.0
+    best_score = 0.0
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start = time.time()
     env_time = 0.0
@@ -202,6 +209,7 @@ def main():
         B_obs = torch.zeros(T, n, envs.no, device=dev)
         B_act = torch.zeros(T, n, envs.na, device=dev)
         B_logp = torch.zeros(T, n, device=dev)
+        B_mu = torch.zeros(T, n, envs.na, device=dev)
         B_val = torch.zeros(T, n, device=dev)
         B_rew = torch.zeros(T, n, device=dev)
         B_done = torch.zeros(T, n, device=dev)
@@ -211,6 +219,7 @@ def main():
                 d = net.dist(obs)
                 act = d.sample()
                 B_obs[s], B_act[s], B_logp[s] = obs, act, d.log_prob(act).sum(-1)
+                B_mu[s] = d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
                 o2, terms, flags = envs.step(act.clamp(-1, 1).cpu().numpy())
@@ -242,6 +251,7 @@ def main():
             gae = delta + gamma * lam * nd * gae
             adv[s] = gae
         ret = adv + B_val
+        fmu = B_mu.reshape(T * n, -1)
         fo, fa, fl, fv, fr, fad = (
             B_obs.reshape(T * n, -1),
             B_act.reshape(T * n, -1),
@@ -253,6 +263,7 @@ def main():
         fad = (fad - fad.mean()) / (fad.std() + 1e-8)
         mb = T * n // 4
         kl_mean = 0.0
+        old_std = net.log_std.exp().detach().clone()
         for _ in range(5):
             perm = torch.randperm(T * n, device=dev)
             for k in range(4):
@@ -271,12 +282,18 @@ def main():
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
                 with torch.no_grad():
-                    kl = (logp - fl[idx]).neg().mean().item()
+                    # The Gaussians' KL, old to new (the std is shared across states).
+                    sd_old, sd = old_std, net.log_std.exp()
+                    kl = (
+                        torch.log(sd / sd_old)
+                        + (sd_old**2 + (fmu[idx] - d.mean) ** 2) / (2 * sd**2)
+                        - 0.5
+                    ).sum(-1).mean().item()
                     kl_mean += kl / 20
                     # Adaptive learning rate on the KL (Rudin 2021).
                     if kl > 0.02:
                         lr = max(1e-5, lr / 1.5)
-                    elif kl < 0.005:
+                    elif kl < 0.005 and kl > 0.0:
                         lr = min(1e-3, lr * 1.5)
                     for g in opt.param_groups:
                         g["lr"] = lr
@@ -300,27 +317,45 @@ def main():
                 "mean_speed": float(S.mean()),
                 "walked_10s_share": float(((L * dt >= 9.99) & (S >= 0.3)).mean()),
                 "best_walk_s": best_walk,
-                "std": float(net.log_std.exp().mean()),
+                "score": float((L * dt * np.clip(S / 0.4, 0, 1)).mean()),
+                "std": float(net.log_std.detach().exp().mean()),
                 "lr": lr,
+                "speed_ask": stage["speed"],
                 "kl": kl_mean,
                 "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
                 "env_share": env_time / (time.time() - t_start),
                 "worst_tau_over_cap": float(chk[0]),
                 "hinge_steps_over_cap": int(chk[1]),
                 "hinge_steps_checked": int(chk[2]),
+                "over_cap_unboxed": int(chk[4]),
                 "gpu_mem_mb": torch.cuda.memory_allocated() / 1e6,
             }
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)
             # Curriculum: once standing episodes run their 10 s, ask for the walk.
+            # Then raise the asked speed 0.05 m/s at a time while the episodes keep up with it.
             if stage["name"] == "stand" and L.mean() * dt > 8.0 and it > 50:
-                stage = {"name": "walk", "speed": 0.4, "style": 0.3}
+                stage = {"name": "walk", "speed": 0.2, "style": 0.3, "pull": 1.0}
+                envs.speed(stage["speed"])
+                done_lens.clear(), done_rets.clear(), done_speeds.clear(), done_falls.clear()
+            elif (
+                stage["name"] == "walk"
+                and stage["speed"] < 0.4 - 1e-6
+                and len(L) >= 500
+                and L.mean() * dt > 8.0
+                and S.mean() > 0.8 * stage["speed"]
+            ):
+                stage = dict(stage, speed=round(stage["speed"] + 0.05, 3))
                 envs.speed(stage["speed"])
                 done_lens.clear(), done_rets.clear(), done_speeds.clear(), done_falls.clear()
             ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": envs.info}
             torch.save(ck, os.path.join(a.out, "last.pt"))
-            if stage["name"] == "walk" and best_walk >= rec.get("best_saved", 0):
+            # The best policy so far: recent episodes' seconds survived, weighted by speed up to 0.4 m/s.
+            score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
+            if stage["name"] == "walk" and score > best_score:
+                best_score = score
+                ck["score"] = score
                 torch.save(ck, os.path.join(a.out, "best.pt"))
     envs.close()
 
