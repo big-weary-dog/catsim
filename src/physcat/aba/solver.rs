@@ -2445,13 +2445,14 @@ impl Aba {
             .map(|&oi| {
                 let o = &self.obstacles[oi];
                 let shape = o.collider.shape_scaled();
-                (self.mirror.is_some() && (shape.as_cuboid().is_some() || shape.as_ball().is_some()))
-                    .then(|| Obstacle {
-                        at: reflect(o.at),
-                        rot: reflect_rot(o.rot),
-                        vel: reflect(o.vel),
-                        ..o.clone()
-                    })
+                (self.mirror.is_some()
+                    && (shape.as_cuboid().is_some() || shape.as_ball().is_some()))
+                .then(|| Obstacle {
+                    at: reflect(o.at),
+                    rot: reflect_rot(o.rot),
+                    vel: reflect(o.vel),
+                    ..o.clone()
+                })
             })
             .collect();
         let mut out = Vec::new();
@@ -3618,8 +3619,12 @@ mod mirror {
         let p = partners(&src.tree);
         let mut dst = src.clone();
         dst.root_at = m(src.root_at);
-        dst.root_rot =
-            DQuat::from_xyzw(src.root_rot.x, -src.root_rot.y, -src.root_rot.z, src.root_rot.w);
+        dst.root_rot = DQuat::from_xyzw(
+            src.root_rot.x,
+            -src.root_rot.y,
+            -src.root_rot.z,
+            src.root_rot.w,
+        );
         dst.root_vel = Motion {
             w: mw(src.root_vel.w),
             v: m(src.root_vel.v),
@@ -3629,7 +3634,12 @@ mod mirror {
             dst.qd[j] = s * src.qd[i];
             dst.drives[j] = match src.drives[i] {
                 Drive::Free => Drive::Free,
-                Drive::Law { k, c, theta_eq, group } => Drive::Law {
+                Drive::Law {
+                    k,
+                    c,
+                    theta_eq,
+                    group,
+                } => Drive::Law {
                     k,
                     c,
                     theta_eq: s * theta_eq,
@@ -3670,7 +3680,9 @@ mod mirror {
         let (mut x, mut v) = (0.0f64, 0.0f64);
         for (i, &(j, _)) in p.iter().enumerate() {
             x = x.max(m(sa[i].0).distance(sb[j].0));
-            v = v.max(m(sa[i].2).distance(sb[j].2)).max(mw(sa[i].3).distance(sb[j].3));
+            v = v
+                .max(m(sa[i].2).distance(sb[j].2))
+                .max(mw(sa[i].3).distance(sb[j].3));
         }
         (x, v)
     }
@@ -3713,7 +3725,13 @@ mod mirror {
         assert!(Mirror::of(&Tree::cat()).is_some());
         for pad in [None, Some(Pad::cat())] {
             for turn in [90.0, 168.0, -30.0] {
-                let base = fallen(Settings { pad, ..Settings::default() }, turn);
+                let base = fallen(
+                    Settings {
+                        pad,
+                        ..Settings::default()
+                    },
+                    turn,
+                );
                 let mut a = cold(&mirrored(&mirrored(&base)));
                 let mut b = cold(&mirrored(&base));
                 for step in 1..=24 {
@@ -3786,7 +3804,10 @@ mod stall {
             let mut res = Vec::new();
             for (k, a) in tape.iter().enumerate() {
                 if a.residual > 1e-3 {
-                    println!("{height} #{k}: residual {:.2e} sweeps {} rows {}", a.residual, a.sweeps, a.rows);
+                    println!(
+                        "{height} #{k}: residual {:.2e} sweeps {} rows {}",
+                        a.residual, a.sweeps, a.rows
+                    );
                 }
                 res.push((a.residual, a.sweeps));
             }
@@ -3794,7 +3815,9 @@ mod stall {
             let limit = res.iter().filter(|r| r.1 >= 20000).count();
             let above = res.iter().filter(|r| r.0 > 1e-6).count();
             let worst = res.iter().map(|r| r.0).fold(0.0, f64::max);
-            println!("{height} m: {n} solves, {limit} at the limit, {above} above 1e-6, worst {worst:.2e}");
+            println!(
+                "{height} m: {n} solves, {limit} at the limit, {above} above 1e-6, worst {worst:.2e}"
+            );
         }
     }
 }
