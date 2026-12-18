@@ -186,10 +186,14 @@ impl Push {
                 moment: Vec3::X * moment as f32,
                 weight: weight as f32,
                 girdles_m: girdles as f32,
+                // One lever for every moment axis, as before the per-axis levers.
+                pitch_m: girdles as f32,
+                roll_m: girdles as f32,
                 friction: crate::physcat::FRICTION,
                 right: Vec3::X,
                 heading: Vec3::NEG_Z,
                 paws: qp_paws,
+                fz_min: [0.0; 4],
             });
         }
         for leg in 0..4 {

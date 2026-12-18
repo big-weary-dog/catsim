@@ -3,18 +3,27 @@
 //! ```text
 //! min_F  ‖S(A F − w*)‖²  +  Σᵢ Σ_j∈legᵢ ((Jᵢᵀ Fᵢ)_j / (τmax_j(dir) · cᵢ))²
 //! s.t.   F_z,i ≥ 0,   |F_x,i|, |F_y,i| ≤ μ·F_z,i / √2         (stance paws only)
+//!        F_z,i ≥ f_min,i                                    (where the caller floors a paw)
 //!        −max(0, cap⁻_j + g_j) ≤ (Jᵢᵀ Fᵢ)_j ≤ max(0, cap⁺_j − g_j)   (each hinge, design rev 3.3 §9.1 item 3)
-//! S = diag(1/(m g) ×3, 1/(m g ℓ) ×3) × 10³
+//! S = diag(1/(m g) ×3;  1/(m g ℓ_p) about the right, 1/(m g ℓ) about the up, 1/(m g ℓ_r) about the heading) × 10³
 //! ```
 //!
 //! A F is the wrench the paw forces put on the body about its centre of mass, w* the wrench the postural
-//! loops want. The 10³ makes tracking dominate, so effort only chooses within what tracks; an unreachable
+//! loops want. Each moment axis has its own lever: ℓ_p pitch's, ℓ yaw's (the girdle separation), ℓ_r roll's. A
+//! single moment scale for all three weights a miss about a short lever (ℓ/lever)² too little, so an
+//! unreachable wrench gives up that axis first; the caller picks the levers (a walk's stance: pitch on the
+//! half girdle separation, roll on the paws' half-track). The 10³ makes tracking dominate, so effort only chooses within what tracks; an unreachable
 //! wrench gets the closest feasible forces, and its miss shows in the residual.
 //!
 //! **Torque rows.** The caps are the muscle's at the hinge's measured angle and rate; g_j is the torque that
 //! holds up the limb below it, taken out of what the QP may ask. Every bound is floored at 0, so F = 0 is
 //! always feasible: the solver's start, and no weight trading torque excess against wrench error. A hinge
 //! whose limb needs more than its cap gets bound 0 (gravity-limited; the caller counts it).
+//!
+//! **Normal floor.** A caller may floor a paw's normal force (`Problem::fz_min`) so that the effort optimum
+//! doesn't unload a paw it means to keep down. The floored paw starts at (0, f_min, 0) instead of F = 0
+//! when its warm start is below the floor; if its torque rows refuse that point, its floor is dropped for
+//! the step, so the problem stays feasible.
 //!
 //! **Solver.** An exact primal active-set method (Nocedal & Wright 2006, §16.5) over the paws' five pyramid
 //! rows each, dense and in f64, warm-started from the last step's forces and active rows. The amendment
@@ -75,15 +84,20 @@ pub struct Problem {
     /// Wanted force and moment about `com`, world, N and N·m.
     pub force: Vec3,
     pub moment: Vec3,
-    /// Body weight m·g, N, and the girdle separation ℓ, m.
+    /// Body weight m·g, N.
     pub weight: f32,
+    /// Each moment axis's lever, m: yaw's, the girdle separation ℓ; pitch's ℓ_p; roll's ℓ_r.
     pub girdles_m: f32,
+    pub pitch_m: f32,
+    pub roll_m: f32,
     pub friction: f32,
     /// The pyramid's horizontal axes: across and along the heading.
     pub right: Vec3,
     pub heading: Vec3,
     /// Per leg; `None` off the ground.
     pub paws: [Option<Paw>; 4],
+    /// Per leg: the least normal force the QP may give a paw on the ground, N; 0 is none.
+    pub fz_min: [f32; 4],
 }
 
 /// What one solve gave.
@@ -163,29 +177,35 @@ struct Setup {
     map: Vec<[[DVec3; 2]; 3]>,
     /// Per paw: hinge levers in its local frame, caps and support.
     hinges: Vec<Vec<(DVec3, f64, f64)>>,
-    /// Per paw: its rows `row · f ≥ b`, the pyramid's then two per hinge.
+    /// Per paw: its rows `row · f ≥ b`, the pyramid's, two per hinge, then the normal floor's if it has one.
     rows: Vec<Vec<(DVec3, f64)>>,
+    /// Per paw: its normal floor, N (0: none, and no row).
+    floor: Vec<f64>,
     support: Vec<f64>,
     /// S·w*.
     target: [DVec3; 2],
-    /// S's force and moment factors.
-    scale: [f64; 2],
+    /// S's force factor and moment matrix (world).
+    scale: (f64, DMat3),
     basis: DMat3,
 }
 
 impl Setup {
     fn new(p: &Problem) -> Self {
         let s_f = TRACKING / f64::from(p.weight);
-        let s_m = TRACKING / (f64::from(p.weight) * f64::from(p.girdles_m));
         let basis = DMat3::from_cols(p.right.as_dvec3(), DVec3::Y, p.heading.as_dvec3());
+        let per = |lever: f32| TRACKING / (f64::from(p.weight) * f64::from(lever));
+        let s_m = basis
+            * DMat3::from_diagonal(DVec3::new(per(p.pitch_m), per(p.girdles_m), per(p.roll_m)))
+            * basis.transpose();
         let mut setup = Setup {
             legs: Vec::new(),
             map: Vec::new(),
             hinges: Vec::new(),
             rows: Vec::new(),
+            floor: Vec::new(),
             support: Vec::new(),
-            target: [p.force.as_dvec3() * s_f, p.moment.as_dvec3() * s_m],
-            scale: [s_f, s_m],
+            target: [p.force.as_dvec3() * s_f, s_m * p.moment.as_dvec3()],
+            scale: (s_f, s_m),
             basis,
         };
         let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
@@ -195,7 +215,7 @@ impl Setup {
             setup.legs.push(leg);
             setup.map.push(std::array::from_fn(|c| {
                 let axis = basis.col(c);
-                [axis * s_f, r.cross(axis) * s_m]
+                [axis * s_f, s_m * r.cross(axis)]
             }));
             setup.hinges.push(
                 paw.hinges
@@ -215,6 +235,11 @@ impl Setup {
                 rows.push((lever, -f64::from(h.bound_minus)));
                 rows.push((-lever, -f64::from(h.bound_plus)));
             }
+            let floor = f64::from(p.fz_min[leg].max(0.0));
+            if floor > 0.0 {
+                rows.push((DVec3::Y, floor));
+            }
+            setup.floor.push(floor);
             setup.rows.push(rows);
             setup.support.push(f64::from(paw.support));
         }
@@ -383,7 +408,7 @@ fn active_set(
 
 impl Solver {
     pub fn solve(&mut self, p: &Problem) -> Solution {
-        let setup = Setup::new(p);
+        let mut setup = Setup::new(p);
         if setup.legs.is_empty() {
             self.warm = [DVec3::ZERO; 4];
             self.active = Default::default();
@@ -391,24 +416,39 @@ impl Solver {
         }
         let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
         // The warm start, put back on the pyramid, then pulled toward F = 0 (feasible: every bound is ≥ 0)
-        // until its torque rows hold; keeping the rows that were active and still hold.
-        let mut x: Vec<DVec3> = setup
-            .legs
-            .iter()
-            .zip(&setup.rows)
-            .map(|(&leg, rows)| {
-                let f = self.warm[leg];
-                let up = f.y.max(0.0);
-                let bound = edge * up;
-                let f = DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound));
-                let t = rows[PYRAMID..]
+        // until its torque rows hold; keeping the rows that were active and still hold. A floored paw left
+        // below its floor starts on it, at (0, f_min, 0), if its torque rows hold there; if not, its floor
+        // is dropped for this step.
+        let mut x: Vec<DVec3> = Vec::with_capacity(setup.legs.len());
+        for k in 0..setup.legs.len() {
+            let torque = PYRAMID..PYRAMID + 2 * setup.hinges[k].len();
+            let holds = |f: DVec3| {
+                setup.rows[k][torque.clone()]
                     .iter()
-                    .filter(|(row, b)| row.dot(f) < *b)
-                    .map(|(row, b)| b / row.dot(f))
-                    .fold(1.0_f64, f64::min);
-                f * t
-            })
-            .collect();
+                    .all(|(row, b)| row.dot(f) >= *b - 1e-12)
+            };
+            let f = self.warm[setup.legs[k]];
+            let up = f.y.max(0.0);
+            let bound = edge * up;
+            let f = DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound));
+            let t = setup.rows[k][torque.clone()]
+                .iter()
+                .filter(|(row, b)| row.dot(f) < *b)
+                .map(|(row, b)| b / row.dot(f))
+                .fold(1.0_f64, f64::min);
+            let mut f = f * t;
+            let floor = setup.floor[k];
+            if floor > 0.0 && f.y < floor {
+                let on = DVec3::new(0.0, floor, 0.0);
+                if holds(on) {
+                    f = on;
+                } else {
+                    setup.rows[k].pop();
+                    setup.floor[k] = 0.0;
+                }
+            }
+            x.push(f);
+        }
         let mut active: Vec<Vec<bool>> = setup
             .legs
             .iter()
@@ -458,8 +498,8 @@ impl Solver {
             forces,
             residual: (miss[0].length_squared() + miss[1].length_squared()).sqrt() as f32,
             miss: [
-                (miss[0] / setup.scale[0]).as_vec3(),
-                (miss[1] / setup.scale[1]).as_vec3(),
+                (miss[0] / setup.scale.0).as_vec3(),
+                (setup.scale.1.inverse() * miss[1]).as_vec3(),
             ],
             changes,
             capped: !converged,
@@ -505,6 +545,8 @@ mod tests {
             moment,
             weight: 40.0,
             girdles_m: 0.3,
+            pitch_m: 0.15,
+            roll_m: 0.06,
             friction: 1.0,
             right: Vec3::X,
             heading: Vec3::NEG_Z,
@@ -514,7 +556,69 @@ mod tests {
                 paw(-0.075, 0.15),
                 paw(0.075, 0.15),
             ],
+            fz_min: [0.0; 4],
         }
+    }
+
+    /// The normal floor: a sideways force with no roll moment needs a load transfer across the paws. Unfloored,
+    /// the effort optimum unloads a paw; floored at 1.2 N, every paw keeps the floor, the fores take a share of
+    /// the transfer, and the wrench still tracks.
+    #[test]
+    fn the_floor_keeps_every_paw_loaded() {
+        let free = stance(Vec3::new(8.0, 40.0, 0.0), Vec3::ZERO);
+        let floored = Problem {
+            fz_min: [1.2; 4],
+            ..free.clone()
+        };
+        let a = Solver::default().solve(&free);
+        let b = Solver::default().solve(&floored);
+        let normals = |s: &Solution| s.forces.map(|f| f.y);
+        eprintln!(
+            "free {:?} floored {:?} miss {:?}",
+            normals(&a),
+            normals(&b),
+            b.miss
+        );
+        assert!(normals(&a).iter().any(|n| *n < 1.2), "{:?}", normals(&a));
+        assert!(
+            normals(&b).iter().all(|n| *n >= 1.2 - 1e-4),
+            "{:?}",
+            normals(&b)
+        );
+        assert!(
+            b.miss[0].length() < 0.05 && b.miss[1].length() < 0.01,
+            "{:?}",
+            b.miss
+        );
+        let fores = |s: &Solution| (s.forces[0].y - s.forces[1].y).abs();
+        assert!(fores(&b) > fores(&a), "the fores take more of the transfer");
+    }
+
+    /// A floored paw whose torque rows refuse its floor point (a gravity-limited hinge: no torque either
+    /// way) loses the floor for the step: the solve starts feasible and stays so, the torque row holding.
+    #[test]
+    fn a_floor_the_torque_rows_refuse_falls_back() {
+        let mut p = stance(Vec3::new(0.0, 40.0, 0.0), Vec3::ZERO);
+        p.fz_min = [1.2; 4];
+        if let Some(paw) = &mut p.paws[2] {
+            paw.hinges[0].bound_plus = 0.0;
+            paw.hinges[0].bound_minus = 0.0;
+        }
+        let s = Solver::default().solve(&p);
+        let lever = p.paws[2].as_ref().expect("paw").hinges[0].lever;
+        assert!(s.forces.iter().all(|f| f.is_finite()));
+        assert!(lever.dot(s.forces[2]).abs() < 1e-4, "the torque row holds");
+        assert!(
+            lever.y.abs() > 1e-3,
+            "the floor point (0, 1.2, 0) asks the bound-0 hinge for torque, so its start is refused"
+        );
+        assert!(!s.capped);
+        assert!(
+            s.forces
+                .iter()
+                .enumerate()
+                .all(|(l, f)| l == 2 || f.y >= 1.2 - 1e-4)
+        );
     }
 
     #[test]
@@ -541,6 +645,30 @@ mod tests {
             again.changes, 0,
             "a warm start at the optimum moves nothing"
         );
+    }
+
+    #[test]
+    fn each_moment_axis_is_scaled_by_its_own_lever() {
+        // The same 1 N·m miss about each axis: pitch's scaled over m·g·ℓ_p, yaw's over m·g·ℓ, roll's over m·g·ℓ_r.
+        let p = stance(Vec3::ZERO, Vec3::ZERO);
+        let setup = Setup::new(&p);
+        let per = |lever: f32| TRACKING / f64::from(p.weight * lever);
+        for (axis, lever) in [
+            (p.right, p.pitch_m),
+            (Vec3::Y, p.girdles_m),
+            (p.heading, p.roll_m),
+        ] {
+            let scaled = setup.scale.1 * axis.as_dvec3();
+            assert!(
+                (scaled - axis.as_dvec3() * per(lever)).length() < 1e-6 * per(lever),
+                "{axis}: {scaled}"
+            );
+        }
+        // So a roll miss weighs (ℓ_p/ℓ_r)² a pitch miss of the same moment.
+        let ratio = (setup.scale.1 * p.heading.as_dvec3()).length_squared()
+            / (setup.scale.1 * p.right.as_dvec3()).length_squared();
+        let want = f64::from(p.pitch_m / p.roll_m).powi(2);
+        assert!((ratio / want - 1.0).abs() < 1e-6, "{ratio} vs {want}");
     }
 
     #[test]
