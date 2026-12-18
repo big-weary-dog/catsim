@@ -12,8 +12,8 @@
 //!    opens from crouch toward the take-off angles (`jump.joint_angles_deg.takeoff`). A limb whose paws
 //!    leave the ground lifts (fore) or opens toward take-off (hind).
 //! 4. **Flight**, from the hind paws' lift-off: the hind limb tucks, the fore limb reaches up and forward.
-//! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold, the hind limb
-//!    folds under and the stance hold returns.
+//! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold and the hind
+//!    limb stays tucked for `Plan::land_tuck_s`, then the stance hold stands the cat.
 //!
 //! The push never asks a hinge for more than its cap, so the controller never asks more than a muscle can
 //! give. On the Hill caps, read at every hinge's rate, it takes off at up to about 2 m/s and lands on a
@@ -546,6 +546,7 @@ impl Controller {
                 for joint in fore {
                     set(&mut drives, joint, stand_deg(joint), None);
                 }
+                // The hind limb stays tucked so its paws come over the edge, then the stance hold stands it.
                 let landed = self.land_at.unwrap_or(t);
                 for (j, joint) in hind.iter().enumerate() {
                     if t - landed < p.land_tuck_s {

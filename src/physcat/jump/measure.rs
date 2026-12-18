@@ -318,6 +318,11 @@ pub struct Landing {
     pub upright: f64,
     /// The fore paws' most horizontal travel over the run's last `SETTLED_S`, m.
     pub slide: f64,
+    /// The fore paws' mean lead over the hind paws' at the end, and standing as the run began, m: with no
+    /// step to walk them apart, a stance much shorter than standing's is a hunch (reported, not scored: no
+    /// plan found lands spread and stays upright; REPORT.md).
+    pub spread: f64,
+    pub stance: f64,
 }
 
 /// The run's last this long counts as settled on the ledge, s.
@@ -331,6 +336,15 @@ pub const SLIDE_M: f64 = 0.01;
 pub const COM_OVER_M: f64 = 0.1;
 /// Upright: the trunk's up axis at least this close to vertical [E: 37°].
 pub const UPRIGHT: f64 = 0.8;
+/// Not hunched: the paws' fore–hind spread at least this share of standing's [E].
+pub const SPREAD_SHARE: f64 = 0.8;
+
+impl Landing {
+    /// Whether the end stance is a hunch: the paws' spread under `SPREAD_SHARE` of standing's.
+    pub fn hunched(&self) -> bool {
+        self.spread < SPREAD_SHARE * self.stance
+    }
+}
 
 impl Landing {
     /// The end of `log` against a ledge `height` m tall whose near face is at z = `face` (the cat faces −Z).
@@ -349,7 +363,11 @@ impl Landing {
                 slide = slide.max(p.distance(at[0]));
             }
         }
+        // The cat faces −Z: the fore paws lead at the lesser z.
+        let lead = |p: &[DVec3; 4]| 0.5 * (p[2].z + p[3].z - p[0].z - p[1].z);
         Self {
+            spread: lead(&end.paw_at),
+            stance: lead(&s[0].paw_at),
             sole: std::array::from_fn(|leg| end.paw_at[leg].y - radii[leg] - height),
             behind: std::array::from_fn(|leg| face - end.paw_at[leg].z),
             com_over: end.com.y - height,

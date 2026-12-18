@@ -20,9 +20,9 @@ fn stance_paws() -> (f64, [f64; 4]) {
     (p[0].0.z.min(p[1].0.z), p.map(|x| x.1))
 }
 
-/// A run's seconds: the plan's launch and 1.8 s after.
+/// A run's seconds: the plan's launch and 4 s after, time for the stance hold to stand the cat and settle.
 fn seconds(plan: &Plan) -> f64 {
-    plan.settle_s + plan.crouch_s + plan.hold_s + 1.8
+    plan.settle_s + plan.crouch_s + plan.hold_s + 4.0
 }
 
 /// The ballistic height the centre of mass reaches over standing from the launch on: its height plus
@@ -688,6 +688,8 @@ fn onto_ledge_25() {
     let l = j.launch.expect("a take-off");
     let landing = j.landing.expect("a ledge");
     assert_eq!(landing.violation(), 0.0, "not on the ledge: {landing:?}");
+    // The known gap: it stands hunched, its paws bunched near the edge (REPORT.md).
+    assert!(landing.hunched(), "no longer hunched: tighten this test");
     assert!(
         l.worst_over_cap < 1e-6,
         "{} is {} N·m over its cap",
