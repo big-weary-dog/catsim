@@ -248,7 +248,8 @@ impl Skin {
     }
 
     /// How many triangles are measured.
-    pub fn triangle_count(&self) -> usize {
+    #[cfg(test)]
+    fn triangle_count(&self) -> usize {
         self.tris.len()
     }
 
@@ -2284,7 +2285,8 @@ mod tests {
             .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| {
                 (l.min(*p), h.max(*p))
             });
-        let views: [(&str, fn(Vec3) -> Vec2); 2] = [
+        type Project = fn(Vec3) -> Vec2;
+        let views: [(&str, Project); 2] = [
             ("side", |p| Vec2::new(p.z, p.y)),
             ("front", |p| Vec2::new(p.x, p.y)),
         ];
