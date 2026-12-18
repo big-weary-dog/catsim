@@ -973,15 +973,15 @@ impl Controller {
         };
         let (mut ff_force, mut ff_moment) = (0.0, 0.0);
         for (leg, state) in legs.iter().enumerate() {
-            let Leg::Stance { t_st, s_st } = *state else {
+            let Leg::Stance { .. } = *state else {
                 continue;
             };
+            // Each paw's planned load where the paw stands. The plan's own model (the girdle arm, the paw
+            // carried back at v_g over its stance) asks a moment the stance can't make once a paw is off it:
+            // a fore 0.2 m short asked LF for the whole moment, and the QP gave up the lateral force for it.
             let f = self.gait.planned_load(leg) as f32 * m * G;
-            let arm = self.arms[usize::from(LEGS[leg].1 == Limb::Hind)];
             ff_force += f;
-            if t_st.is_finite() {
-                ff_moment += f * (arm + v_g * t_st as f32 * (0.5 - s_st as f32));
-            }
+            ff_moment += f * (contact_of(leg) - com).dot(heading);
         }
         let [pitch_plan, pitch_rate_plan, height_plan, height_rate_plan] =
             self.plan.at(phase_delayed);
@@ -1171,7 +1171,10 @@ impl Controller {
             moment: right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
             weight: m * G,
             girdles_m: x_fore - x_hind,
-            roll_m: (self.roll_inertia / m).sqrt(),
+            // Roll's miss weighed as pitch's, over the girdle length, not the paws' half-track: on a walk's
+            // narrow stance (paws within ±0.04 m across) a lateral force's roll moment can't be cancelled, and
+            // at the half-track roll's row outweighed the lateral force about 24×, so the QP gave it up.
+            roll_m: x_fore - x_hind,
             friction: super::FRICTION,
             right,
             heading,
