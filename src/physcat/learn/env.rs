@@ -121,6 +121,9 @@ struct Setup {
     /// With goals: a course of this many (`--course n`), then the last is held; 0 draws a new goal each time
     /// one is reached.
     course: usize,
+    /// With goals: each drawn within this arc (rad, centred) of the cat's facing when it is drawn
+    /// (`--goal-arc`, degrees; 360, any direction, by default). A turning curriculum.
+    goal_arc: f64,
     /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
@@ -177,6 +180,7 @@ impl Setup {
             speeds: None,
             goals: None,
             course: 0,
+            goal_arc: std::f64::consts::TAU,
             paws: std::array::from_fn(|l| {
                 let i = *body.legs[l].last().unwrap();
                 let s = &body.segments[i];
@@ -262,15 +266,17 @@ impl Env {
             let at = (s[0].0 + s[1].0) * 0.5;
             let mut from = DVec2::new(at.x, at.z);
             for _ in 0..setup.course.max(1) {
-                from = self.draw_goal(from, range);
+                // The cat faces −Z at the start (bearing 0); a course's later goals bear from the last leg.
+                from = self.draw_goal(from, range, 0.0, setup.goal_arc);
             }
         }
     }
 
-    /// A goal `range` (m, uniform) from `from` in a uniform direction, appended to the course.
-    fn draw_goal(&mut self, from: DVec2, range: (f64, f64)) -> DVec2 {
+    /// A goal `range` (m, uniform) from `from`, its bearing uniform within `arc` of `facing` (bearings
+    /// from −Z towards +X, rad), appended to the course.
+    fn draw_goal(&mut self, from: DVec2, range: (f64, f64), facing: f64, arc: f64) -> DVec2 {
         let d = range.0 + (range.1 - range.0) * self.rng.next();
-        let a = std::f64::consts::TAU * self.rng.next();
+        let a = facing + arc * (self.rng.next() - 0.5);
         let g = from + DVec2::new(a.sin(), -a.cos()) * d;
         self.goals.push(g);
         g
@@ -285,7 +291,7 @@ impl Env {
     }
 
     /// Moves to the next goal if the asked one is reached; whether it was.
-    fn reach(&mut self, setup: &Setup, at: DVec3) -> bool {
+    fn reach(&mut self, setup: &Setup, at: DVec3, fwd: DVec3) -> bool {
         let Some(g) = self.goals.get(self.goal).copied() else {
             return false;
         };
@@ -295,7 +301,8 @@ impl Env {
         self.reached += 1;
         if setup.course == 0 {
             let range = setup.goals.expect("goals");
-            self.draw_goal(g, range);
+            let facing = fwd.x.atan2(-fwd.z);
+            self.draw_goal(g, range, facing, setup.goal_arc);
         }
         // Past the course's last goal none is asked (the start's heading, −Z).
         self.goal += 1;
@@ -445,7 +452,7 @@ impl Env {
         }
         let fwd = s[1].0 - s[0].0;
         let heading = (d.x * fwd.x + d.y * fwd.z) / fwd.x.hypot(fwd.z).max(1e-9);
-        let reached = f64::from(u8::from(self.reach(setup, at)));
+        let reached = f64::from(u8::from(self.reach(setup, at, fwd)));
         for (d, x) in terms.iter_mut().zip([
             vx,
             vz,
@@ -591,6 +598,7 @@ fn main() {
     setup.speeds = pair("--speeds");
     setup.goals = pair("--goals");
     setup.course = arg(&args, "--course", 0);
+    setup.goal_arc = (arg(&args, "--goal-arc", 360) as f64).to_radians();
     // The solve's sweeps (`Settings::iterations`, the shipped 30 unless `--sweeps` asks more), to test whether
     // a policy depends on the solve stopping short of convergence.
     let sweeps = arg(&args, "--sweeps", setup.proto.aba.settings.iterations);
