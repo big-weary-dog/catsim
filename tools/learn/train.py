@@ -162,6 +162,9 @@ def mirror_maps(info, dev):
     b += nh
     idx += [b, b + 1, b + 2]
     sign += [1, -1, 1]
+    b += 3
+    idx += [b + j for j in hp]
+    sign += [1] * nh
     assert len(idx) == info["obs"], (len(idx), info["obs"])
     ai = hp + [nh + j for j in hp]
     assert len(ai) == info["act"]
@@ -232,6 +235,7 @@ def reward(terms, names, stage):
         + stage["style"] * t["contact_ok"]
         + stage.get("reach", 0.0) * t["reached"]
         - stage.get("cap", 0.0) * t["over_cap"]
+        - stage.get("touch", 0.0) * t["body_touch"]
     )
     return r
 
@@ -242,6 +246,7 @@ def main():
     ap.add_argument("--envs", type=int, default=512)
     ap.add_argument("--threads", type=int, default=12)
     ap.add_argument("--horizon", type=int, default=32)
+    ap.add_argument("--norm-count", type=float, default=1e6, help="cap on a resumed normaliser's sample count")
     ap.add_argument("--iters", type=int, default=100000)
     ap.add_argument("--hours", type=float, default=23.0)
     ap.add_argument("--seed", type=int, default=1)
@@ -258,6 +263,9 @@ def main():
     envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(round(a.episode * 60)), *a.env_args.split()))
     names = envs.info["terms"]
     mo, ma = mirror_maps(envs.info, dev)
+    # The asked speed's place in the observation (after the clock and the last action's equilibria).
+    nh = len(envs.info["hinges"])
+    speed_at = 10 + 2 * nh + 4 + 2 + nh
     dt = envs.info["dt"]
     net = ActorCritic(envs.no, envs.na).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=3e-4)
@@ -272,6 +280,9 @@ def main():
         if a.stage:
             stage = json.loads(a.stage)
         start_it = ck.get("it", 0)
+        # A resumed normaliser's count (tens of millions) would barely move on a new stage's inputs (a new
+        # speed range, goals): weigh what it has seen as at most `--norm-count` samples (the audit of 18 Dec).
+        net.norm.count.clamp_(max=a.norm_count)
     envs.speed(stage["speed"])
     obs = torch.tensor(envs.reset(), device=dev)
 
@@ -362,10 +373,14 @@ def main():
                 loss = pg + 1.0 * vl - 0.003 * ent
                 if stage.get("mirror", 0.0) > 0:
                     # Symmetry loss (Yu, Turk and Liu 2018): the mean action of the mirrored state, mirrored
-                    # back, should be this state's.
+                    # back, should be this state's. Only for the symmetric gaits (walk, trot: asked below
+                    # 2 m/s), whose mirror is half a stride on the clock; a half-bound's or gallop's mirror is
+                    # the other lead, which the clock doesn't encode.
                     o_m = fo[idx][:, mo[0]] * mo[1]
                     mu_m = net.dist(o_m).mean[:, ma[0]] * ma[1]
-                    loss = loss + stage["mirror"] * ((mu_m - d.mean) ** 2).sum(-1).mean()
+                    sym = (fo[idx][:, speed_at] < 2.0).float()
+                    err = ((mu_m - d.mean) ** 2).sum(-1)
+                    loss = loss + stage["mirror"] * (err * sym).sum() / sym.sum().clamp(min=1.0)
                 opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)

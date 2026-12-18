@@ -81,7 +81,7 @@ fn gait(v: f64) -> (f64, [f64; 4], [f64; 4]) {
 }
 
 /// Reward terms the trainer weights.
-const TERMS: [&str; 17] = [
+const TERMS: [&str; 18] = [
     "vx",           // speed along the asked heading (to the goal, else the start's), m/s
     "vz",           // speed across it, m/s
     "height",       // trunk height over its standing height
@@ -98,6 +98,7 @@ const TERMS: [&str; 17] = [
     "stance_speed", // Σ over paws in the clock's stance window of the paw's horizontal speed, m/s
     "swing_load", // Σ over paws in the clock's swing window of their load, body weights (each ≤ 1)
     "reached", // goals reached this step (within `REACH_M`)
+    "body_touch", // 1 when a body other than a paw touches the floor this step
     "over_cap", // Σ over the step's substeps and hinges of how far the delivered torque passes its cap (ratio − 1)
 ];
 
@@ -282,7 +283,7 @@ struct Env {
     clearance: f64,
 }
 
-const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1 + 2;
+const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1 + 2 + 17;
 const ACT: usize = 17 * 2;
 
 impl Env {
@@ -409,6 +410,9 @@ impl Env {
             (d.x * fwd.z - d.y * fwd.x) / len,
             (d.x * fwd.x + d.y * fwd.z) / len,
         ]);
+        // The last action's stiffness half (its equilibrium half is above): `act_rate` and the activation lag
+        // act on all of it, so the policy must see it (the audit of 18 Dec).
+        o.extend(self.last.iter().skip(17));
         debug_assert_eq!(o.len(), OBS);
         for (d, x) in out.iter_mut().zip(o) {
             *d = x as f32;
@@ -530,6 +534,7 @@ impl Env {
             stance_speed,
             swing_load,
             reached,
+            f64::from(u8::from(touch > 0)),
             self.excess,
         ]) {
             *d = x as f32;
