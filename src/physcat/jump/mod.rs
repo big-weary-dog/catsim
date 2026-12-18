@@ -13,8 +13,7 @@
 //!    leave the ground lifts (fore) or opens toward take-off (hind).
 //! 4. **Flight**, from the hind paws' lift-off: the hind limb tucks, the fore limb reaches up and forward.
 //! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold and the hind
-//!    limb stays tucked for `Plan::land_tuck_s`; then the get-up (`getup::Getup`) stands the cat onto the
-//!    stance hold from however it came down.
+//!    limb stays tucked for `Plan::land_tuck_s`, then the stance hold stands the cat.
 //!
 //! The push never asks a hinge for more than its cap, so the controller never asks more than a muscle can
 //! give. On the Hill caps, read at every hinge's rate, it takes off at up to about 2 m/s and lands on a
@@ -41,14 +40,8 @@ use super::aba::model::{Tree, d3};
 use super::aba::solver::{Aba, Drive, Settings};
 use super::aba::world::Obstacle;
 use super::body::{BODY, REAR};
-use super::getup::{self, Getup};
 use super::muscle::{self, Group};
 use super::{DROP_M, PHYSICS_HZ};
-
-/// The get-up takes over once the centre of mass is slower than this after the landing, m/s [E], or this
-/// long after the first touch at the latest, s [E].
-const SETTLED_MPS: f64 = 0.1;
-const STAND_BY_S: f64 = 1.0;
 
 /// The engine's step and substeps: physcat's 240 Hz, 2 substeps (REPORT.md).
 pub const STEP_S: f64 = 1.0 / PHYSICS_HZ;
@@ -397,10 +390,6 @@ pub struct Controller {
     pub stand_com: Option<f64>,
     /// The push's memory.
     pub push: launch::Push,
-    /// The stand once landed (`getup::Getup`, built on the standing cat as the crouch begins), and when it
-    /// took over, s: the hind limb's `Plan::land_tuck_s` after the first touch.
-    pub getup: Option<Getup>,
-    pub stand_at: Option<f64>,
 }
 
 /// The smoothstep from 0 to 1 over `x` in 0..1.
@@ -423,8 +412,6 @@ impl Controller {
             ledge: None,
             stand_com: None,
             push: launch::Push::default(),
-            getup: None,
-            stand_at: None,
         }
     }
 
@@ -456,8 +443,6 @@ impl Controller {
         self.phase = match self.phase {
             Phase::Settle if t >= crouch_at => {
                 self.stand_com = Some(measure::com(aba).0.y);
-                let mut standing = aba.clone();
-                self.getup = Some(Getup::new(aba, &mut standing, getup::Tuning::default()));
                 Phase::Crouch
             }
             Phase::Crouch if t >= launch_at => {
@@ -476,34 +461,6 @@ impl Controller {
             }
             phase => phase,
         };
-        // Landed, the hind limb's tuck over and the centre of mass settled (or `STAND_BY_S` gone): the
-        // get-up stands the cat from however it came down, girdle by girdle onto the stance hold, the ledge's
-        // top as its ground. Engaged with a hind paw still coming over the edge, it gathers, then rolls.
-        let since = t - self.land_at.unwrap_or(t);
-        let settled = measure::com(aba).1.length() < SETTLED_MPS;
-        if self.phase == Phase::Land
-            && (self.stand_at.is_some()
-                || (since >= p.land_tuck_s && settled)
-                || since >= STAND_BY_S)
-            && let Some(getup) = self.getup.as_mut()
-        {
-            if self.stand_at.is_none() {
-                self.stand_at = Some(t);
-                getup.engage(aba);
-                let st = aba.states();
-                eprintln!(
-                    "TEMPGETUP engage t {t:.3} phase {:?} down {:?}",
-                    getup.phase(),
-                    getup.sense_down(aba, &st)
-                );
-            }
-            let before = getup.phase();
-            getup.step(aba, STEP_S);
-            if getup.phase() != before {
-                eprintln!("TEMPGETUP t {t:.3} -> {:?}", getup.phase());
-            }
-            return;
-        }
         let sides = ["l", "r"];
         let standing = self.cat.standing.clone();
         // Everything holds its standing angle unless the phase says otherwise.
@@ -589,9 +546,14 @@ impl Controller {
                 for joint in fore {
                     set(&mut drives, joint, stand_deg(joint), None);
                 }
-                // Until the get-up takes over, the hind limb stays tucked so its paws come over the edge.
+                // The hind limb stays tucked so its paws come over the edge, then the stance hold stands it.
+                let landed = self.land_at.unwrap_or(t);
                 for (j, joint) in hind.iter().enumerate() {
-                    set(&mut drives, *joint, p.tuck[j], Some(p.k_max));
+                    if t - landed < p.land_tuck_s {
+                        set(&mut drives, *joint, p.tuck[j], Some(p.k_max));
+                    } else {
+                        set(&mut drives, *joint, stand_deg(*joint), None);
+                    }
                 }
             }
         }
