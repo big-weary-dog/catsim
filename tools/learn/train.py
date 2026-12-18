@@ -153,6 +153,7 @@ def reward(terms, names, stage):
         - stage.get("slip", 1.0) * t["slip"]
         + stage.get("air", 3.0) * t["air"]
         + 0.5 * (t["heading"] - 1.0)
+        - stage.get("periodic", 0.0) * (t["stance_speed"] + t["swing_load"])
         + stage["style"] * t["contact_ok"]
     )
     return r

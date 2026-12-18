@@ -39,20 +39,22 @@ fn stride_hz(v: f64) -> f64 {
 }
 
 /// Reward terms the trainer weights.
-const TERMS: [&str; 13] = [
-    "vx",         // forward speed along the start heading, m/s
-    "vz",         // sideways speed, m/s
-    "height",     // trunk height over its standing height
-    "up",         // trunk up · world up
-    "power",      // Σ |τ·θ̇| over hinges, W
-    "act_rate",   // Σ (aₜ − aₜ₋₁)²
-    "yaw_rate",   // trunk yaw rate, rad/s
-    "saturated",  // share of hinges held at their cap
-    "contact_ok", // share of paws whose contact matches the walk's phase (a soft style prior)
-    "speed_ask",  // the asked speed, m/s
-    "slip",       // Σ over loaded paws of the paw's horizontal speed, m/s
-    "air",        // Σ over paws touching down this step of (its swing time − `SWING_S`), s
-    "heading",    // cos of the trunk's yaw from the start heading
+const TERMS: [&str; 15] = [
+    "vx",           // forward speed along the start heading, m/s
+    "vz",           // sideways speed, m/s
+    "height",       // trunk height over its standing height
+    "up",           // trunk up · world up
+    "power",        // Σ |τ·θ̇| over hinges, W
+    "act_rate",     // Σ (aₜ − aₜ₋₁)²
+    "yaw_rate",     // trunk yaw rate, rad/s
+    "saturated",    // share of hinges held at their cap
+    "contact_ok",   // share of paws whose contact matches the walk's phase (a soft style prior)
+    "speed_ask",    // the asked speed, m/s
+    "slip",         // Σ over loaded paws of the paw's horizontal speed, m/s
+    "air",          // Σ over paws touching down this step of (its swing time − `SWING_S`), s
+    "heading",      // cos of the trunk's yaw from the start heading
+    "stance_speed", // Σ over paws in the clock's stance window of the paw's horizontal speed, m/s
+    "swing_load", // Σ over paws in the clock's swing window of their load, body weights (each ≤ 1)
 ];
 
 /// The swing a touchdown is rewarded beyond: a 0.4 m/s walk's swing is about 0.3 of a 0.93 s stride [E].
@@ -265,6 +267,7 @@ impl Env {
         let (loads, _) = self.cat.paws();
         let offsets = [0.25, 0.75, 0.0, 0.5]; // LEGS order: LF, RF, LH, RH
         let mut ok = 0.0;
+        let mut stance_phase = [false; 4];
         for (leg, off) in offsets.iter().enumerate() {
             let ph = (self.phase - off + 1.0).fract();
             let duty = if leg < 2 {
@@ -273,16 +276,25 @@ impl Env {
                 0.888 - 0.173 * freq
             };
             let stance = ph < duty;
+            stance_phase[leg] = stance;
             let down = loads[leg] > DOWN;
             ok += f64::from(u8::from(stance == down)) * 0.25;
         }
         // Paw slip while loaded, and swing time rewarded at touchdown (Rudin 2021's feet air time).
-        let (mut slip, mut air) = (0.0, 0.0);
+        // And the periodic terms of Siekmann et al. 2021 (*Sim-to-real learning of all common bipedal gaits
+        // via periodic reward composition*), on the same clock: paw speed in the stance window and paw load
+        // in the swing window.
+        let (mut slip, mut air, mut stance_speed, mut swing_load) = (0.0, 0.0, 0.0, 0.0);
         let dt = DECIMATION as f64 / PHYSICS_HZ;
         for (leg, &(i, paw, com)) in setup.paws.iter().enumerate() {
             let (_, r, v, w) = s[i];
             let v_paw = v + w.cross(r * (paw - com));
             let down = loads[leg] > DOWN;
+            if stance_phase[leg] {
+                stance_speed += v_paw.x.hypot(v_paw.z);
+            } else {
+                swing_load += f64::from(loads[leg]).min(1.0);
+            }
             if down {
                 slip += v_paw.x.hypot(v_paw.z);
                 if !self.was_down[leg] {
@@ -297,8 +309,21 @@ impl Env {
         let fwd = s[1].0 - s[0].0;
         let heading = -fwd.z / fwd.x.hypot(fwd.z).max(1e-9);
         for (d, x) in terms.iter_mut().zip([
-            vx, vz, height, up, power, rate, s[1].3.y, saturated, ok, self.speed, slip, air,
+            vx,
+            vz,
+            height,
+            up,
+            power,
+            rate,
+            s[1].3.y,
+            saturated,
+            ok,
+            self.speed,
+            slip,
+            air,
             heading,
+            stance_speed,
+            swing_load,
         ]) {
             *d = x as f32;
         }
