@@ -1272,7 +1272,11 @@ impl Controller {
                     // θ̇_ref = J⁺J·θ̇ (stance-law review, damping only in internal directions): the damper acts
                     // on (I − J⁺J)·θ̇, the leg's motion that doesn't move the body over the paw, and holds the
                     // leg's shape; the wrench's `BODY_DAMPING_NSM` owns the body's motion. J·θ̇ is the
-                    // girdle's velocity over the planted paw, negated.
+                    // girdle's velocity over the planted paw, negated. Only a planted paw: a stance paw off the
+                    // ground (the stand's drop-in, a tipped side) has no body over it to move, and its leg is
+                    // damped whole; undamped, the JᵀF torque splayed the hind paws 2.7 mm each in the 50 ms
+                    // drop.
+                    let planted = self.contact[leg];
                     let v_girdle: Vec3 = -columns
                         .iter()
                         .zip(segs)
@@ -1292,7 +1296,7 @@ impl Controller {
                         let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
                         cmd.theta_eq = hinge_angle(body, s, seg).0
                             + (lever(seg, contact).dot(force) + weight(seg) + posture[j]) / cmd.k;
-                        cmd.theta_dot_ref = rates[j];
+                        cmd.theta_dot_ref = if planted { rates[j] } else { 0.0 };
                         if self.undamped {
                             cmd.c = 0.0;
                             cmd.theta_dot_ref = 0.0;
