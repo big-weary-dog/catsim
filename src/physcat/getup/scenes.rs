@@ -1400,7 +1400,8 @@ fn ingame_runs(nudges: &[Option<(usize, f64)>]) -> Vec<(&'static str, Option<f64
 
     let cases: [(&'static str, Option<Vec3>, Option<f32>); 3] = [
         ("physcat-shove-getup", Some(Vec3::new(0.5, 0.0, 0.0)), None),
-        ("physcat-tip-left", None, Some(0.50)),
+        // physview's `TIP_SIDE_NMS`, which says why 0.60.
+        ("physcat-tip-left", None, Some(0.60)),
         ("physcat-tip-back", None, Some(0.62)),
     ];
     let dt = 1.0 / PHYSICS_HZ;
