@@ -73,7 +73,7 @@ def main():
             pose = envs.pose()
             trunk = (pose[:, 0, :3] + pose[:, 1, :3]) / 2
             for k in range(m):
-                if alive[k]:
+                if alive[k] and t_done[k] == np.inf:
                     track[k].append((float(trunk[k, 0]), float(trunk[k, 2])))
             if 0 in ids:
                 k0 = ids.index(0)
@@ -124,7 +124,7 @@ def main():
     }
     print(json.dumps(summary, indent=1))
     json.dump({"summary": summary, "courses": results, "goals": goals_all}, open(f"{a.out}/course.json", "w"), indent=1)
-    json.dump({"dt": 2 * dt, "frames": tape}, open(f"{a.out}/course-tape.json", "w"))
+    json.dump({"dt": 2 * dt, "goals": goals_all[0], "frames": tape}, open(f"{a.out}/course-tape.json", "w"))
     draw_top(tracks, goals_all, results, f"{a.out}/course-top.png")
 
 

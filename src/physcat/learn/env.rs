@@ -265,9 +265,13 @@ impl Env {
             let s = self.cat.aba.states();
             let at = (s[0].0 + s[1].0) * 0.5;
             let mut from = DVec2::new(at.x, at.z);
+            // The cat faces −Z at the start (bearing 0); a course's later goals bear from the last leg,
+            // the way the cat faces on reaching it.
+            let mut bearing = 0.0;
             for _ in 0..setup.course.max(1) {
-                // The cat faces −Z at the start (bearing 0); a course's later goals bear from the last leg.
-                from = self.draw_goal(from, range, 0.0, setup.goal_arc);
+                let to = self.draw_goal(from, range, bearing, setup.goal_arc);
+                bearing = (to.x - from.x).atan2(-(to.y - from.y));
+                from = to;
             }
         }
     }

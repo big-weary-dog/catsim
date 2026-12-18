@@ -143,7 +143,7 @@ def main():
     every = max(1, round(1 / (20 * dt)))
     cam = -start[0, 2]
     paw_segs = [i for i, p in enumerate(info["paws"]) if p]
-    paw_track, loads, trunk = [], [], []
+    paw_track, loads, trunk, tape = [], [], [], []
     while t * dt < a.seconds:
         pose = envs.pose()[0]
         paw_track.append([pose[i, :3] + rotate(pose[i, 3:], np.array(info["paws"][i][:3])) for i in paw_segs])
@@ -152,6 +152,7 @@ def main():
         cam = 0.9 * cam + 0.1 * (-(pose[0, 2] + pose[1, 2]) / 2)
         if t % every == 0:
             frames.append(draw(pose, info, cam, f"{a.name}  t={t * dt:4.1f}s  x={dist:5.2f}m"))
+            tape.append(pose.tolist())
         with torch.no_grad():
             act = net.dist(obs).mean.clamp(-1, 1)
         o, terms, flags = envs.step(act.cpu().numpy())
@@ -168,6 +169,9 @@ def main():
     frames[0].save(
         os.path.join(a.out, f"{a.name}.gif"), save_all=True, append_images=frames[1:], duration=50, loop=0
     )
+    # Each body's pose at the clip's frames, for the game view (`--scene tape-side` with CATSIM_TAPE).
+    with open(os.path.join(a.out, f"{a.name}-tape.json"), "w") as f:
+        json.dump({"dt": every * dt, "goals": [], "frames": tape}, f)
     picks = frames[:: max(1, len(frames) // 10)][:10]
     page = Image.new("RGB", (W * 2, H * ((len(picks) + 1) // 2)), (255, 255, 255))
     for k, f in enumerate(picks):

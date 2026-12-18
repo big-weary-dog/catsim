@@ -13,6 +13,7 @@ mod physview;
 mod pose;
 #[allow(dead_code, reason = "reference data is consumed by later tasks")]
 mod reference;
+mod tapeview;
 mod telemetry;
 mod tuning;
 mod world;
@@ -57,6 +58,7 @@ pub fn run() -> AppExit {
             telemetry::TelemetryPlugin,
             analysis::AnalysisPlugin,
             physview::PhysViewPlugin,
+            tapeview::TapeViewPlugin,
         ))
         .run()
 }
