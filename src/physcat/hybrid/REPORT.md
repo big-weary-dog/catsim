@@ -1,7 +1,7 @@
 # Physcat hybrid walk: where it stands
 
 Status: **the cat stands, and walks about 2.5 strides before falling.** The walk does not yet pass its checks. This
-lands the controller, its harness and its measurement so that a parameter search can start from them. Estimates are
+lands the controller, its harness and its measurement as a baseline. Estimates are
 tagged [E]. Every tuned value and its band is in `shots/hybrid-walk/tuned-values.md`.
 
 ## What is here
@@ -59,11 +59,13 @@ About 15 rounds of hand probes (sway, sideways loop, roll and pitch loops, drive
 
 ## Next
 
-A CMA-ES search (`cma.rs`) over the controller's 10–20 parameters, each inside its band:
-- **objective:** survival to 20 s and clean strides;
-- **penalties:** joints outside the reference's band, and duty or frequency off the table.
-
-If it can't pass 10 s, the structure is wrong rather than the tuning.
+Hand-built walk controllers stop here (owner, 18 Dec); the walk moves to a learned controller. What this leaves for
+it:
+- the harness, which steps the plant from a settings value;
+- the standing gate;
+- the measurement and its checks;
+- the side-view clips;
+- the fall mechanism above, as a baseline.
 
 Known gaps in the plant:
 - the 18-body cat has no carpus, MCP or MTP hinge;
