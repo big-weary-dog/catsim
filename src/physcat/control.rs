@@ -55,6 +55,10 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 /// dampers gave the body before θ̇_ref took them off it (the open-loop probe's fade, e^(−t/85 ms), on the
 /// cat's 4 kg: m/0.085 ≈ 47), now on the undelayed kinematic body velocity in the wrench.
 pub const BODY_DAMPING_NSM: f32 = 47.0;
+/// The lumbar hinge's damping time, s [E]: the shipped `stance_damping_s` (P-tuned, physcat_gains.ron) when the
+/// stance legs and the trunk shared one. The legs' damper now acts only on their internal motion, so its
+/// gain is theirs; the trunk keeps this one.
+pub const LUMBAR_DAMPING_S: f32 = 0.0775;
 /// The delayed position loops' crossover cap, Hz [E] (stance-law review (b)): a P loop on the postural
 /// delay stays inside its delay margin, ω·τ ≲ 0.5, below about 1.5 Hz at `POSTURAL_DELAY_S`.
 pub const DELAYED_P_MAX_HZ: f32 = 1.5;
@@ -1299,7 +1303,7 @@ impl Controller {
             }
         }
         self.epaxial = self.epaxial_torque();
-        let mut lumbar = command(FRONT, g.stance_stiffness, g.stance_damping_s, 0.0);
+        let mut lumbar = command(FRONT, g.stance_stiffness, LUMBAR_DAMPING_S, 0.0);
         lumbar.theta_eq = (-a.dot(moment) + self.epaxial) / lumbar.k;
         out[FRONT] = Some(lumbar);
         out
