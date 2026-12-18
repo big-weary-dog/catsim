@@ -214,7 +214,10 @@ def reward(terms, names, stage):
     t = {n: terms[:, i] for i, n in enumerate(names)}
     v_ask = t["speed_ask"]
     # Speed: a narrow peak at the asked speed, and a linear pull up to it so standing still has a gradient.
-    track = torch.exp(-((t["vx"] - v_ask) / 0.25) ** 2)
+    # The speed match's width grows with the asked speed (`track_rel` × v*, at least 0.25 m/s): a fixed
+    # 0.25 m/s gives no gradient at all to a cat asked 1.5 m/s going 0.35 (r18).
+    width = torch.clamp(stage.get("track_rel", 0.0) * v_ask, min=0.25)
+    track = torch.exp(-((t["vx"] - v_ask) / width) ** 2)
     pull = torch.minimum(t["vx"].clamp(min=-0.2), v_ask) / v_ask.clamp(min=0.1)
     upright = torch.clamp((t["up"] - 0.6) / 0.4, 0, 1)
     height = torch.exp(-((t["height"] - 0.95) / 0.12) ** 2)
