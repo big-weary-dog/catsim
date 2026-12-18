@@ -98,8 +98,6 @@ pub struct Settings {
     /// How far the sideways sway target goes from the stance paws' centroid toward the lifting paw's
     /// tripod's (0 none, 1 all the way).
     pub sway: f32,
-    /// 1 drives toward standing still while a lift waits on its gate; 0 keeps driving.
-    pub drive_hold: f32,
     /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
     /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
     pub rate_s: f32,
@@ -141,7 +139,6 @@ impl Default for Settings {
             blend_early: 1.0,
             ramp_always: 1.0,
             sway: 1.0,
-            drive_hold: 1.0,
             rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
@@ -572,14 +569,7 @@ impl Controller {
             ));
         let heading = forward;
         let speed = trunk.com_vel.dot(heading);
-        // While a lift waits on its gate the trunk is not driven on: it would carry the COM away from the
-        // held paw (a held hind trailed to 290 mm behind the COM against 160 mm standing).
-        let waiting = self.held_s.iter().any(|h| *h > 0.0);
-        let push = if waiting && set.drive_hold > 0.0 {
-            -m * G * set.drive_p * speed
-        } else {
-            m * G * set.drive_p * (v_star - speed)
-        };
+        let push = m * G * set.drive_p * (v_star - speed);
         // The support the COM is held over (Coros §5.3): the stance paws' centroid, each paw's weight
         // fading to 0 over the last `LIFT_FADE` of its stance, so the COM moves onto the paws that stay
         // before a paw lifts.

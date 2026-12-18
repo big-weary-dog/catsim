@@ -143,7 +143,6 @@ fn settings(list: &str) -> Settings {
             "blend_early" => set.blend_early = v,
             "ramp_always" => set.ramp_always = v,
             "sway" => set.sway = v,
-            "drive_hold" => set.drive_hold = v,
             "roll_zeta" => set.roll_zeta = v,
             "swing" => set.swing_stiffness = v,
             "damping" => set.damping_s = v,
