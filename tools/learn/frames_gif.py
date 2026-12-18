@@ -1,5 +1,5 @@
 """Turns a capture scene's numbered frames (<dir>/<scene>-<n>.png) into a GIF and an 8-frame sheet
-(<dir>/<scene>.gif, <dir>/<scene>-8.png), for the tape scenes' clips (no ffmpeg on this machine).
+(<dir>/<scene>.gif, <dir>/<scene>-sheet8.png), for the tape scenes' clips (no ffmpeg on this machine).
 
     tools/learn/.venv/bin/python tools/learn/frames_gif.py <dir> tape-side tape-34 [--fps 20 --width 640]
 """
@@ -30,7 +30,7 @@ def main():
         sheet = Image.new("RGB", (size[0] * 2, size[1] * 4), (255, 255, 255))
         for k, im in enumerate(picks):
             sheet.paste(im, ((k % 2) * size[0], (k // 2) * size[1]))
-        sheet.save(f"{a.dir}/{sc}-8.png")
+        sheet.save(f"{a.dir}/{sc}-sheet8.png")
         print(sc, len(fs), "frames", os.path.getsize(f"{a.dir}/{sc}.gif") // 1024, "KB")
 
 
