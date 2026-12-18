@@ -9,13 +9,13 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
    four legs), each node's radius sized from `assets/reference/cat-reference.json` (`body`,
    `body_shape.measures`), smoothed with subdivision; ellipsoid muscles (`muscles`) over them; and the
    head (`head_shapes`): cranium, cheeks, brows, nose, whisker pads, chin and jaw as ellipsoids sized in
-   head widths, and two cupped triangular ears (`Ear`). Each part, muscle and head shape becomes a
-   signed-distance field, and the fields are joined by a smooth union (`build_body`) into one closed
-   surface, meshed, smoothed and decimated;
+   head widths, two cupped triangular ears (`Ear`) and an orbit for each eye (`orbits`). Each part,
+   muscle and head shape becomes a signed-distance field; the fields are joined by a smooth union
+   (`build_body`), the orbits cut out of it, and the result meshed, smoothed and decimated;
 3. parents the body to the armature with automatic (bone heat) weights, limited to each region's bones;
 4. paints a plain ginger coat with a cream belly, chin and whisker pads, a pink nose leather and pink
    inside the ears into a colour attribute (the tabby texture is later work);
-5. sets two almond eyes with slit pupils into the face (`add_eyes`), carried by the head;
+5. sets two almond eyes with slit pupils into their orbits (`add_eyes`), under the lids, carried by the head;
 6. exports `assets/cat/cat.glb`: +Y up, so its vertices are in the game's `Cat` root space at rest.
 
 Coordinates: the game's root space is +Y up, facing -Z, left -X. Blender is +Z up; a game point
@@ -285,10 +285,11 @@ def skin_graph(joints, reference):
 class Muscle:
     """An ellipsoid of muscle laid over the skin graph's tubes, in game space: its centre, its unit axes
     (along the bone, front-back across it, out to the side) and its radii on them, and the bones that
-    may weigh on the skin it raises."""
+    may weigh on the skin it raises. A `carve` one is cut out of the skin instead (an eye's orbit)."""
 
-    def __init__(self, name, centre, along, radii, bones, blend=None):
+    def __init__(self, name, centre, along, radii, bones, blend=None, carve=False):
         self.name = name
+        self.carve = carve
         self.blend = MUSCLE_BLEND if blend is None else blend
         self.centre = Vector(centre)
         a = Vector(along).normalized()
@@ -355,7 +356,7 @@ def muscles(joints, reference):
                 s("shoulder"),
                 a.lerp(b, SHOULDER_AT) + lateral * SHOULDER_OUT,
                 d,
-                (d.length * 0.5, g("humerus_girth_top_m") * 0.8, g("humerus_girth_top_m") * 0.24),
+                (d.length * 0.5, g("humerus_girth_top_m") * 0.8, g("humerus_girth_top_m") * SHOULDER_THICK),
                 [s("scapula"), s("humerus"), "thoracic_4", "chest"],
                 blend=0.02,
             )
@@ -490,12 +491,14 @@ def muscles(joints, reference):
 # - the brisket's centre below and ahead of the shoulder joints, and the throat's half depth, m.
 SHOULDER_AT = 0.55
 SHOULDER_OUT = 0.0
+# The shoulder pad's half thickness out from the chest's side, in upper-arm radii.
+SHOULDER_THICK = 0.14
 TRICEPS_BACK = 0.55
 HAUNCH_DOWN = 0.012
 THIGH_OUT = 0.0
 NAPE_AT = 0.7
-NAPE_UP = 0.028
-WITHERS_UP = 0.012
+NAPE_UP = 0.024
+WITHERS_UP = 0.009
 NAPE_DEPTH = 0.026
 BRISKET_DOWN = 0.006
 BRISKET_AHEAD = 0.016
@@ -529,27 +532,27 @@ def head_point(j, w, a, u, x=0.0):
 CRANIUM = ((0.2, 0.29, 0.0), (0.42, 0.38, 0.41), ["head"], 0.012)
 HEAD_PARTS = [
     # The cheeks over the zygomatic arches, the head's widest part, just behind and below the eyes.
-    ("cheek", (0.52, -0.07, 0.25), (0.28, 0.28, 0.24), ["head"], 0.012),
+    ("cheek", (0.48, -0.07, 0.3), (0.24, 0.27, 0.25), ["head"], 0.012),
     # The forehead between and above the eyes, falling to the nose's bridge.
     ("forehead", (0.66, 0.22, 0.0), (0.26, 0.2, 0.26), ["head"], 0.012),
     # The brows' ridges over the eyes.
-    ("brow", (0.7, 0.3, 0.16), (0.1, 0.05, 0.12), ["head"], 0.008),
+    ("brow", (0.7, 0.31, 0.19), (0.1, 0.06, 0.14), ["head"], 0.006),
     # The nose's bridge, from the forehead's stop to the leather.
     ("bridge", (0.8, 0.02, 0.0), (0.16, 0.09, 0.12), ["head", "nose"], 0.008),
-    # The whisker pads either side of the philtrum.
-    ("pad", (0.9, -0.15, 0.085), (0.12, 0.12, 0.125), ["head", "nose"], 0.006),
+    # The whisker pads: two round lobes either side of the philtrum.
+    ("pad", (0.9, -0.14, 0.095), (0.1, 0.1, 0.1), ["head", "nose"], 0.003),
     # The nose leather.
     ("leather", (0.99, -0.05, 0.0), (0.05, 0.055, 0.075), ["nose"], 0.004),
     # The chin, under the pads.
-    ("chin", (0.8, -0.31, 0.0), (0.18, 0.09, 0.13), ["jaw", "head"], 0.006),
+    ("chin", (0.79, -0.31, 0.0), (0.13, 0.08, 0.1), ["jaw", "head"], 0.005),
     # The lower jaw's underside, from the chin back to the throat.
-    ("jaw", (0.42, -0.26, 0.0), (0.4, 0.19, 0.3), ["jaw", "head"], 0.012),
+    ("jaw", (0.42, -0.28, 0.0), (0.4, 0.2, 0.3), ["jaw", "head"], 0.012),
 ]
 
 
 def head_shapes(joints, reference):
     """The head: a cranium, cheeks, forehead and brows, the nose's bridge and leather, the whisker pads,
-    chin and jaw as ellipsoids (`HEAD_PARTS`), and two ears (`Ear`)."""
+    chin and jaw as ellipsoids (`HEAD_PARTS`), two ears (`Ear`) and the eyes' orbits (`orbits`)."""
     j = joints
     w = head_width(reference)
     ahead, up = head_frame(j)
@@ -568,6 +571,41 @@ def head_shapes(joints, reference):
             )
     for side, sx in (("l", -1), ("r", 1)):
         out.append(Ear(j, w, side, sx))
+    out += orbits(j, w, out)
+    return out
+
+
+def eye_gaze(sx):
+    """An eye's gaze, in game space: ahead level with the ground, turned out and up a little."""
+    return (Vector((0, 0, -1)) + Vector((sx * EYE_TURN, EYE_LIFT, 0))).normalized()
+
+
+def orbits(j, w, shapes):
+    """Each eye's orbit, cut into the skin where the eye's gaze line leaves the head's shapes. It sits a
+    little low, so the skin over its top rim overhangs the eye's top as the upper lid."""
+    out = []
+    rx, ry = EYE_SIZE[0] * w, EYE_SIZE[1] * w
+    for side, sx in (("l", -1), ("r", 1)):
+        gaze = eye_gaze(sx)
+        at = head_point(j, w, EYE_AT[0], EYE_AT[1], EYE_AT[2] * sx)
+        skin = at
+        for k in range(200):
+            p = at + gaze * (k * 0.0005)
+            if min(float(m.sdf(np.array(p.x), np.array(p.y), np.array(p.z))) for m in shapes) > 0:
+                skin = p
+                break
+        up = Vector((1, 0, 0)).cross(gaze).normalized()
+        out.append(
+            Muscle(
+                f"orbit_{side}",
+                skin - up * ry * ORBIT_DOWN,
+                gaze,
+                (ORBIT_DEPTH, ry * ORBIT_ROOM, rx * ORBIT_ROOM),
+                [],
+                ORBIT_BLEND,
+                carve=True,
+            )
+        )
     return out
 
 
@@ -580,9 +618,9 @@ def head_width(reference):
 # The ear, in head widths: its base's centre (ahead, up, out) in the skull's frame (`head_point`), the
 # base's width and the height to the tip; the pinna's half thickness at the base and the tip, m; how far
 # its edges cup forward, in head widths; and how far it leans out and forward from straight up, rad.
-EAR_BASE = (0.27, 0.33, 0.21)
-EAR_WIDE = 0.52
-EAR_TALL = 0.6
+EAR_BASE = (0.27, 0.47, 0.23)
+EAR_WIDE = 0.5
+EAR_TALL = 0.62
 EAR_THICK = (0.003, 0.002)
 # The pinna's edges and tip are rounded this much, m.
 EAR_ROUND = 0.003
@@ -669,12 +707,18 @@ def triangle_sdf(px, py, tri):
 # The eyes, in head widths: the centre's (ahead, up, out) in the skull's frame, where a ray back along the
 # eye's gaze finds the skin; the almond's half width and half height; and how far the eye stands out of
 # the skin, m. The gaze looks ahead level with the ground, turned out a little.
-EYE_AT = (0.66, 0.19, 0.2)
-EYE_SIZE = (0.13, 0.105)
+EYE_AT = (0.64, 0.19, 0.235)
+EYE_SIZE = (0.115, 0.092)
 EYE_PROUD = 0.0015
 EYE_DEPTH = 0.006
 EYE_TURN = 0.22
 EYE_LIFT = 0.1
+# The orbit cut for each eye: its depth into the skin, m; its size over the eye's; how far its centre
+# sits below the eye's, in eye half heights; and its rim's fillet, m.
+ORBIT_DEPTH = 0.0045
+ORBIT_ROOM = 1.05
+ORBIT_DOWN = 0.22
+ORBIT_BLEND = 0.004
 # Eye colours, linear RGB: the lid's dark rim, the iris and the slit pupil.
 EYELID = (0.02, 0.015, 0.01, 1.0)
 IRIS = (0.55, 0.42, 0.03, 1.0)
@@ -683,21 +727,21 @@ PUPIL = (0.005, 0.005, 0.005, 1.0)
 
 
 def add_eyes(obj, joints, reference):
-    """Two almond eyes on the skull, each a flattened sphere set into the skin it sits on, coloured lid,
+    """Two almond eyes, each a flattened sphere set into the floor of its orbit (`orbits`), coloured lid,
     iris and slit pupil, carried by the head alone. Joined into the body's mesh."""
     j = joints
     w = head_width(reference)
     attr_name = obj.data.color_attributes.active_color.name
     eyes = []
     for sx in (-1, 1):
-        gaze = (Vector((0, 0, -1)) + Vector((sx * EYE_TURN, EYE_LIFT, 0))).normalized()
+        gaze = eye_gaze(sx)
         at = head_point(j, w, EYE_AT[0], EYE_AT[1], EYE_AT[2] * sx)
         start = game_to_blender(at + gaze * 0.05)
         hit, skin, *_ = obj.ray_cast(start, -game_to_blender(gaze))
         if not hit:
             sys.exit("cat_body: an eye's ray missed the head")
         centre = skin - game_to_blender(gaze) * (EYE_DEPTH - EYE_PROUD)
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=1.0)
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=64, ring_count=32, radius=1.0)
         eye = bpy.context.active_object
         # Blender's sphere: its +Z pole looks along the gaze, +X across and +Y up the eye.
         g = game_to_blender(gaze).normalized()
@@ -715,7 +759,7 @@ def add_eyes(obj, joints, reference):
             r = math.hypot(c.x, c.y)
             if c.z < 0.2 or r > 0.86:
                 col = EYELID
-            elif abs(c.x) < 0.12 * (1.0 - c.y * c.y) and c.z > 0:
+            elif abs(c.x) < 0.14 * (1.0 - c.y * c.y) and c.z > 0:
                 col = PUPIL
             else:
                 f = min(1.0, r / 0.86)
@@ -854,7 +898,10 @@ def build_body(nodes, edges, ms):
             indexing="ij",
         )
         d = m.sdf(bx, bz, -by).astype(np.float32)
-        sdf[tuple(box)] = smooth_union(sdf[tuple(box)], d, m.blend)
+        if getattr(m, "carve", False):
+            sdf[tuple(box)] = -smooth_union(-sdf[tuple(box)], d, m.blend)
+        else:
+            sdf[tuple(box)] = smooth_union(sdf[tuple(box)], d, m.blend)
 
     parts.sort(key=lambda p: p[1] != "trunk")
     sdf = None
@@ -862,7 +909,8 @@ def build_body(nodes, edges, ms):
         d = part_sdf(obj)
         sdf = d if sdf is None else smooth_union(sdf, d, BLEND[kind])
         bpy.data.objects.remove(obj)
-    for m in ms:
+    # The carved shapes (eye orbits) last, so nothing fills them again.
+    for m in sorted(ms, key=lambda m: getattr(m, "carve", False)):
         shape_sdf(m, sdf)
 
     # Mesh the zero level: Volume to Mesh takes the inside as above its threshold, so the grid holds the
@@ -1005,6 +1053,8 @@ def limit_weights(obj, nodes, edges, ms, nape, joints, children):
                 best = (gap, bones)
         game = Vector((p.x, p.z, -p.y))
         for m in ms:
+            if getattr(m, "carve", False):
+                continue
             gap = m.gap(game)
             if gap < best[0]:
                 best = (gap, m.bones)
