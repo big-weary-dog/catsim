@@ -203,7 +203,8 @@ Remaining stages, each checked against the gate:
    bones, trunk span, limit compliance and the gate's fit are gone. Tows now reach the ABA (its old harness
    dropped them). The command's θ̇_ref now reaches the ABA too: the harness sets `Aba::theta_dot_ref`, a
    per-hinge vector beside `drives` (zero by default), and every `Drive::Law` damps θ̇ − θ̇_ref, as avian's
-   motor does. Physcat's stance sets it to the planned body motion, which is zero while standing.
+   motor does. Physcat's stance sets it to J⁺J·θ̇, so its damper acts only on the leg's internal motion
+   and the wrench's body damping owns the body.
 2. **Retune on the new plant.** The gains, the stand height and the gait scheduler were tuned against
    avian's divided motor, so expect to re-fit G0g and G1, and the gait work that sits on them. This is the
    biggest and least predictable stage: 1–3 PRs [E]. The same refit is needed to switch on #74's carried

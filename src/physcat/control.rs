@@ -51,9 +51,6 @@ const CONTACT_BW: f32 = 0.02;
 const CONTACT_STEPS: u8 = 2;
 /// The postural (trunk) delay, s (prototype §3).
 pub const POSTURAL_DELAY_S: f32 = 0.050;
-/// The stance legs' kinematic delay, s [E]: the spinal stretch reflex's 10–25 ms latency (Nichols & Houk,
-/// J Neurophysiol 39:119, 1976). The stance damper's θ̇_ref reads the leg's own hinge rates this old.
-pub const STRETCH_DELAY_S: f32 = 0.015;
 /// The wrench's body damping, N·s/m per axis [E] (stance-law review (b)): the drag the stance joints'
 /// dampers gave the body before θ̇_ref took them off it (the open-loop probe's fade, e^(−t/85 ms), on the
 /// cat's 4 kg: m/0.085 ≈ 47), now on the undelayed kinematic body velocity in the wrench.
@@ -420,8 +417,6 @@ pub struct Controller {
     /// The trunk's state and the scheduler's phase Φ, `POSTURAL_DELAY_S` of each (oldest first).
     trunks: VecDeque<Trunk>,
     phases: VecDeque<f64>,
-    /// Every segment's hinge rate, `STRETCH_DELAY_S` of them (oldest first).
-    rates: VecDeque<Vec<f32>>,
     /// The speed error's integral, m: frozen while no paw is in contact Stance, and tracking what the
     /// stance can deliver (back-calculation, `Controller::step`).
     pub drive_integral: f32,
@@ -620,7 +615,6 @@ impl Controller {
             filtered: BODY.standing_loads().map(f64::from),
             recent: VecDeque::new(),
             trunks: VecDeque::new(),
-            rates: VecDeque::new(),
             phases: VecDeque::new(),
             drive_integral: 0.0,
             v_ref: 0.0,
@@ -865,11 +859,6 @@ impl Controller {
         // like the paws (stance-law review (b)).
         let now = self.trunks[self.trunks.len() - 1];
         let phase_delayed = self.phases[0];
-        self.rates
-            .push_back((0..s.len()).map(|i| hinge_angle(body, s, i).1).collect());
-        while self.rates.len() > steps(STRETCH_DELAY_S) + 1 {
-            self.rates.pop_front();
-        }
 
         // F_x* (coupling amendment §3.1).
         let heading = Vec3::new(-trunk.yaw.sin(), 0.0, -trunk.yaw.cos());
@@ -1235,15 +1224,14 @@ impl Controller {
                     let contact = contact_of(leg);
                     // The paw's velocity per hinge rate.
                     let columns: Vec<Vec3> = segs.iter().map(|&seg| -lever(seg, contact)).collect();
-                    // θ̇_ref = J⁺(−v̂_g) (stance-law review (a)): v̂_g is the girdle's velocity over the
-                    // planted paw from the leg's own hinge rates `STRETCH_DELAY_S` old, −J·θ̇. The damper
-                    // then resists only the leg's internal motion and slip, not the body's; the wrench
-                    // owns the body.
-                    let delayed = &self.rates[0];
+                    // θ̇_ref = J⁺J·θ̇ (stance-law review, damping only in internal directions): the damper acts
+                    // on (I − J⁺J)·θ̇, the leg's motion that doesn't move the body over the paw, and holds the
+                    // leg's shape; the wrench's `BODY_DAMPING_NSM` owns the body's motion. J·θ̇ is the
+                    // girdle's velocity over the planted paw, negated.
                     let v_girdle: Vec3 = -columns
                         .iter()
                         .zip(segs)
-                        .map(|(c, &seg)| *c * delayed[seg])
+                        .map(|(c, &seg)| *c * hinge_angle(body, s, seg).1)
                         .sum::<Vec3>();
                     let rates = reference_rates(&columns, v_girdle);
                     let pull: Vec<f32> = segs
