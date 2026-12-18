@@ -39,7 +39,7 @@ fn stride_hz(v: f64) -> f64 {
 }
 
 /// Reward terms the trainer weights.
-const TERMS: [&str; 10] = [
+const TERMS: [&str; 13] = [
     "vx",         // forward speed along the start heading, m/s
     "vz",         // sideways speed, m/s
     "height",     // trunk height over its standing height
@@ -50,7 +50,15 @@ const TERMS: [&str; 10] = [
     "saturated",  // share of hinges held at their cap
     "contact_ok", // share of paws whose contact matches the walk's phase (a soft style prior)
     "speed_ask",  // the asked speed, m/s
+    "slip",       // Σ over loaded paws of the paw's horizontal speed, m/s
+    "air",        // Σ over paws touching down this step of (its swing time − `SWING_S`), s
+    "heading",    // cos of the trunk's yaw from the start heading
 ];
+
+/// The swing a touchdown is rewarded beyond: a 0.4 m/s walk's swing is about 0.3 of a 0.93 s stride [E].
+const SWING_S: f64 = 0.2;
+/// A paw is down when it carries more than this share of body weight.
+const DOWN: f32 = 0.05;
 
 #[derive(Clone, Copy)]
 struct Rng(u64);
@@ -76,6 +84,8 @@ struct Setup {
     /// Hinged segments (all but the root), in action order.
     hinges: Vec<usize>,
     stand_height: f64,
+    /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
+    paws: [(usize, DVec3, DVec3); 4],
 }
 
 impl Setup {
@@ -112,6 +122,15 @@ impl Setup {
             k,
             hinges,
             stand_height: 0.0,
+            paws: std::array::from_fn(|l| {
+                let i = *body.legs[l].last().unwrap();
+                let s = &body.segments[i];
+                (
+                    i,
+                    (s.paw.unwrap().0 - s.origin).as_dvec3(),
+                    (s.com - s.origin).as_dvec3(),
+                )
+            }),
         };
         let mut cat = me.proto.clone();
         me.stand_height = trunk(&mut cat).0.y;
@@ -132,6 +151,9 @@ struct Env {
     last: Vec<f64>,
     phase: f64,
     speed: f64,
+    /// Each paw's time off the ground, s, and whether it was down last step.
+    air: [f64; 4],
+    was_down: [bool; 4],
     /// Self-check: worst torque over cap, hinge-steps over cap, checked.
     worst: f64,
     over: u64,
@@ -153,6 +175,8 @@ impl Env {
         self.last = vec![0.0; ACT];
         self.phase = self.rng.next();
         self.speed = speed;
+        self.air = [0.0; 4];
+        self.was_down = [true; 4];
     }
 
     fn obs(&mut self, setup: &Setup, out: &mut [f32]) {
@@ -249,11 +273,32 @@ impl Env {
                 0.888 - 0.173 * freq
             };
             let stance = ph < duty;
-            let down = loads[leg] > 0.05;
+            let down = loads[leg] > DOWN;
             ok += f64::from(u8::from(stance == down)) * 0.25;
         }
+        // Paw slip while loaded, and swing time rewarded at touchdown (Rudin 2021's feet air time).
+        let (mut slip, mut air) = (0.0, 0.0);
+        let dt = DECIMATION as f64 / PHYSICS_HZ;
+        for (leg, &(i, paw, com)) in setup.paws.iter().enumerate() {
+            let (_, r, v, w) = s[i];
+            let v_paw = v + w.cross(r * (paw - com));
+            let down = loads[leg] > DOWN;
+            if down {
+                slip += v_paw.x.hypot(v_paw.z);
+                if !self.was_down[leg] {
+                    air += self.air[leg] - SWING_S;
+                }
+                self.air[leg] = 0.0;
+            } else {
+                self.air[leg] += dt;
+            }
+            self.was_down[leg] = down;
+        }
+        let fwd = s[1].0 - s[0].0;
+        let heading = -fwd.z / fwd.x.hypot(fwd.z).max(1e-9);
         for (d, x) in terms.iter_mut().zip([
-            vx, vz, height, up, power, rate, s[1].3.y, saturated, ok, self.speed,
+            vx, vz, height, up, power, rate, s[1].3.y, saturated, ok, self.speed, slip, air,
+            heading,
         ]) {
             *d = x as f32;
         }
@@ -322,6 +367,8 @@ fn main() {
             last: vec![0.0; ACT],
             phase: 0.0,
             speed,
+            air: [0.0; 4],
+            was_down: [true; 4],
             worst: 0.0,
             over: 0,
             over_law: 0,
