@@ -2899,6 +2899,9 @@ mod tests {
             &vec![0.0; n],
         );
         aba.obstacles = obstacles;
+        // The broad phase alone: every shape asks parry as it is, in link order.
+        aba.mirror = None;
+        aba.order = (0..n).collect();
         aba.root_vel = Motion {
             w: DVec3::new(1.0, 2.0, -0.5),
             v: DVec3::new(0.3, 0.0, 0.2),
@@ -3724,6 +3727,74 @@ mod mirror {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stall {
+    use super::*;
+    use crate::physcat::aba::harness;
+    use crate::physcat::landing::{Landing, Tuning, centre_of_mass};
+
+    /// The landing drops' substeps, each a cold copy of its solver before it.
+    fn drop_tape(height: f64, converged: f64, iterations: usize) -> Vec<Aba> {
+        let s = Settings {
+            pad: Some(Pad::cat()),
+            caps: Caps::Hill,
+            substeps: 1,
+            converged,
+            iterations,
+            ..Settings::default()
+        };
+        let standing = || harness::stance(Tree::anatomy31(), s, Vec::new(), Vec3::ZERO);
+        let mut aba = standing();
+        let turn = DQuat::from_rotation_x(-0.25);
+        let states = aba.states();
+        let (_, com, _) = centre_of_mass(&aba, &states);
+        aba.root_at = com + turn * (aba.root_at - com);
+        aba.root_rot = (turn * aba.root_rot).normalize();
+        let control = Landing::new(&aba, &mut standing(), Tuning::default());
+        let states = aba.states();
+        let lowest = control
+            .paws(&aba, &states)
+            .iter()
+            .map(|p| p.0.y)
+            .fold(f64::INFINITY, f64::min);
+        aba.root_at.y += height - lowest;
+        aba.obstacles = vec![crate::physcat::plant::ground()];
+        let mut control = Landing::new(&aba, &mut standing(), Tuning::default());
+        let dt = 1.0 / 240.0;
+        let mut tape = Vec::new();
+        let steps = ((2.0 * height / 9.81).sqrt() / dt) as usize + 120;
+        for _ in 0..steps {
+            control.step(&mut aba, dt);
+            for _ in 0..2 {
+                aba.step(dt / 2.0);
+                tape.push(aba.clone());
+            }
+        }
+        tape
+    }
+
+    #[test]
+    #[ignore = "measurement: cargo test --release stall_probe -- --ignored --nocapture"]
+    fn stall_probe() {
+        crate::physcat::aba::caps::fill_now();
+        for height in [0.3, 0.5, 0.7, 1.0, 1.5] {
+            let tape = drop_tape(height, 1e-10, 20000);
+            let mut res = Vec::new();
+            for (k, a) in tape.iter().enumerate() {
+                if a.residual > 1e-3 {
+                    println!("{height} #{k}: residual {:.2e} sweeps {} rows {}", a.residual, a.sweeps, a.rows);
+                }
+                res.push((a.residual, a.sweeps));
+            }
+            let n = res.len();
+            let limit = res.iter().filter(|r| r.1 >= 20000).count();
+            let above = res.iter().filter(|r| r.0 > 1e-6).count();
+            let worst = res.iter().map(|r| r.0).fold(0.0, f64::max);
+            println!("{height} m: {n} solves, {limit} at the limit, {above} above 1e-6, worst {worst:.2e}");
         }
     }
 }
