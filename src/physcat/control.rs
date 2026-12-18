@@ -906,10 +906,14 @@ impl Controller {
             moment: right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
             weight: m * G,
             girdles_m: x_fore - x_hind,
+            // One lever for every moment axis, as before the per-axis levers.
+            pitch_m: x_fore - x_hind,
+            roll_m: x_fore - x_hind,
             friction: super::FRICTION,
             right,
             heading,
             paws: paws.clone(),
+            fz_min: [0.0; 4],
         });
         self.gravity_limited = gravity_limited;
         self.drive_delivered = self.forces.forces.iter().sum::<Vec3>().dot(heading) / (m * G);

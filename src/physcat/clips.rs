@@ -23,6 +23,7 @@ use super::aba::solver::{Aba, Drive, Pad, Settings};
 use super::aba::spatial::Force;
 use super::aba::world::Obstacle;
 use super::anatomy31::Table;
+use super::axial::{self, Axial};
 use super::body::{BODY, FRONT, REAR};
 use super::control::SegmentState;
 use super::getup::{self, DownState, Getup, Phase, Status};
@@ -188,13 +189,25 @@ impl super::Live {
             speed: Vec::new(),
             yaw: 0.0,
         };
+        let (live, next, report) = Self::on31_scene(gains, layout, &scene, None);
+        (live, next, report)
+    }
+
+    /// `Live::on31` running `scene`'s perturbations (its intent is `Live::step`'s), its axial hinges logged
+    /// to `axial_log`.
+    pub(crate) fn on31_scene(
+        gains: super::Gains,
+        layout: &super::plant::Layout,
+        scene: &super::Scene,
+        axial_log: Option<axial::Log>,
+    ) -> (Self, NextLevel, GetupHandle) {
         let bare = super::plant::Layout {
             boxes: Vec::new(),
             ..layout.clone()
         };
         let mut harness = super::Harness::new(
             super::plant::Engine::Aba,
-            &scene,
+            scene,
             gains,
             super::DROP_M,
             &bare,
@@ -214,8 +227,8 @@ impl super::Live {
             &st.angles,
             layout.boxes.clone(),
             next.clone(),
-            true,
             Some(report.clone()),
+            axial_log,
         ));
         (Self(harness), next, report)
     }
@@ -258,8 +271,8 @@ impl super::Live {
             &st.angles,
             aba.obstacles.clone(),
             next,
-            true,
             Some(report.clone()),
+            None,
         );
         cat.aba = aba;
         harness.getup = Some(report.clone());
@@ -321,21 +334,15 @@ fn hill_caps31(tree: &Tree) -> Arc<dyn CapModel> {
     Arc::clone(CAPS.get_or_init(|| Arc::new(HillCaps::new(tree))))
 }
 
-/// The 31-body cat (`Tree::anatomy31`) behind the 18-segment `Plant` seam, with `NextLevel` obstacle
-/// swapping and optional `physcat::getup` hand-off. Limb segments map 1-to-1 by name; `REAR` maps to
-/// `pelvis` and `FRONT` to `thorax_2` (where the forelimbs attach), offset-corrected to `BODY`'s trunk
-/// origins.
-///
-/// **Named deviation (axial hold):** `control::Controller` outputs only 1 axial command (`commands[FRONT]`,
-/// sagittal lumbar pitch) and none for the 42 axial hinges of `Tree::anatomy31` (`lumbar_1..3`,
-/// `thorax_1..2`, `neck_1..2`, `head`, `tail_1..6` × pitch/yaw/roll). While standing (`hold_axial = true`),
-/// those 42 axial hinges are held at rest (`theta_eq = 0`) with the production `FRONT` command's `(k, c)`
-/// capped by `Group::Lumbar` on pitch hinges and symmetric `Group::AxialRollYaw` on roll/yaw hinges. This
-/// is a deviation, not a controller; the cited fix is a spine/neck/tail controller (queued after).
 /// Duration over which a `torque_impulse` is spread across `aba.applied`, s (smooth enough to tip the
 /// cat cleanly onto its side or back without shocking individual spine/limb joints).
 const TORQUE_PULSE_STEPS: u32 = 29; // ~0.12 s at 240 Hz
 
+/// The 31-body cat (`Tree::anatomy31`) behind the 18-segment `Plant` seam, with `NextLevel` obstacle
+/// swapping and optional `physcat::getup` hand-off. Limb segments map 1-to-1 by name; `REAR` maps to
+/// `pelvis` and `FRONT` to `thorax_2` (where the forelimbs attach), offset-corrected to `BODY`'s trunk
+/// origins. `control::Controller` drives the limbs; its one axial command (`FRONT`, the 18-body cat's
+/// lumbar pitch) goes to `axial::Axial`, which drives the 42 spine, neck, head and tail hinges.
 pub(crate) struct AbaCat31 {
     aba: Aba,
     body_to_link: Vec<usize>,
@@ -345,10 +352,9 @@ pub(crate) struct AbaCat31 {
     front_lump: Vec<(usize, f64)>,
     trunk_core: Vec<(usize, f64)>,
     limb_groups: Vec<Option<Group>>,
-    axial_links: Vec<(usize, Group)>,
+    axial: Axial,
     weight: f64,
     next: NextLevel,
-    hold_axial: bool,
     pending_torque: Vec<(usize, DVec3, u32)>,
     getup: Option<Getup>,
     getup_active: bool,
@@ -362,8 +368,8 @@ impl AbaCat31 {
         angles18: &[f32],
         obstacles: Vec<Obstacle>,
         next: NextLevel,
-        hold_axial: bool,
         report: Option<GetupHandle>,
+        axial_log: Option<axial::Log>,
     ) -> Self {
         let tree = Tree::anatomy31();
         let caps = hill_caps31(&tree);
@@ -373,7 +379,6 @@ impl AbaCat31 {
         let mut body_to_link = vec![0usize; body.segments.len()];
         body_to_link[REAR] = pelvis;
         body_to_link[FRONT] = thorax;
-        let mut is_limb = vec![false; tree.links.len()];
         let mut limb_groups = vec![None; tree.links.len()];
         let mut angles = vec![0.0f64; tree.links.len()];
         for (seg, s) in body.segments.iter().enumerate().skip(2) {
@@ -381,22 +386,9 @@ impl AbaCat31 {
                 .index(s.name)
                 .unwrap_or_else(|| panic!("no anatomy31 link {}", s.name));
             body_to_link[seg] = link;
-            is_limb[link] = true;
             limb_groups[link] = s.hinge.map(|h| h.group);
             angles[link] = f64::from(angles18[seg]);
         }
-        let axial_links: Vec<(usize, Group)> = (1..tree.links.len())
-            .filter(|&i| !is_limb[i])
-            .map(|i| {
-                let name = &tree.links[i].name;
-                let group = if name.ends_with(".roll") || name.ends_with(".yaw") {
-                    Group::AxialRollYaw
-                } else {
-                    Group::Lumbar
-                };
-                (i, group)
-            })
-            .collect();
         let table = Table::get();
         let lump_of = |key: &str| -> Vec<(usize, f64)> {
             let ids = &table.lumps[key];
@@ -442,6 +434,7 @@ impl AbaCat31 {
         );
         aba.caps = caps;
         aba.obstacles = obstacles;
+        let axial = Axial::new(&mut aba, axial_log);
         let getup = report.as_ref().map(|_| {
             let mut standing_ref = aba.clone();
             Getup::new(&aba, &mut standing_ref, getup::Tuning::default())
@@ -455,10 +448,9 @@ impl AbaCat31 {
             front_lump,
             trunk_core,
             limb_groups,
-            axial_links,
+            axial,
             weight,
             next,
-            hold_axial,
             pending_torque: Vec::new(),
             getup,
             getup_active: false,
@@ -526,6 +518,7 @@ impl Plant for AbaCat31 {
                         handle.0.borrow_mut().handed_off_count += 1;
                     }
                 }
+                self.axial.pause();
                 self.update_report();
                 return;
             }
@@ -542,21 +535,7 @@ impl Plant for AbaCat31 {
                 None => Drive::Free,
             };
         }
-        for &(link, group) in &self.axial_links {
-            self.aba.drives[link] = if self.hold_axial {
-                match commands[FRONT] {
-                    Some(c) => Drive::Law {
-                        k: f64::from(c.k),
-                        c: f64::from(c.c),
-                        theta_eq: 0.0,
-                        group: Some(group),
-                    },
-                    None => Drive::Free,
-                }
-            } else {
-                Drive::Free
-            };
-        }
+        self.axial.drive(&mut self.aba, commands[FRONT]);
         self.update_report();
     }
 

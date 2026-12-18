@@ -41,7 +41,7 @@
 )]
 
 #[cfg(test)]
-mod draw;
+pub(crate) mod draw;
 #[cfg(test)]
 mod scenes;
 
@@ -592,6 +592,32 @@ pub fn choose_roll_dir(roll_rad: f64) -> f64 {
     if roll_rad >= 0.0 { -1.0 } else { 1.0 }
 }
 
+/// The roll-to-sternal tumble redirect: the new direction when tumbling momentum has carried the trunk over
+/// its back onto the other side, `None` to keep rolling in `dir`.
+///
+/// It fires only when both girdles sit between lateral and supine (75°–155°) on the side `dir` no longer
+/// takes the short way from, *and* the thorax has rolled through ±180° since the roll began
+/// (`thorax_travel_rad`, its roll unwrapped from the phase's start). The second clause keeps one direction
+/// per fall: `Gather` picks `dir` with the trunk's momentum, the long way over the back when it predicts
+/// the roll will carry past ±180°. Without that clause, the first check read that deliberate choice as a
+/// tumble and turned the roll against the momentum, and the second, once the trunk crossed, turned it
+/// back. The in-game shove did this in all 81 round-off runs (roll phase 1.52 s with two flips against
+/// 1.33 s with none).
+pub fn tumble_redirect(
+    dir: f64,
+    pelvis_roll: f64,
+    thorax_roll: f64,
+    thorax_travel_rad: f64,
+) -> Option<f64> {
+    let between = |r: f64| (75.0_f64.to_radians()..155.0_f64.to_radians()).contains(&r.abs());
+    (between(pelvis_roll)
+        && between(thorax_roll)
+        && choose_roll_dir(pelvis_roll) != dir
+        && choose_roll_dir(thorax_roll) != dir
+        && thorax_travel_rad.abs() > std::f64::consts::PI)
+        .then(|| choose_roll_dir(pelvis_roll))
+}
+
 /// Girdle geometry for vertical lifting during stand.
 #[derive(Debug, Clone, Copy)]
 struct Girdle {
@@ -635,6 +661,10 @@ pub struct Getup {
     gather_tucked: bool,
     /// Continuous time standing criteria have held, s.
     stood_for: f64,
+    /// The thorax roll unwrapped since `RollToSternal` began (`tumble_redirect`), and its last wrapped value,
+    /// rad.
+    thorax_travel: f64,
+    last_thorax_roll: f64,
 }
 
 fn legs_of(aba: &Aba) -> ([Leg; 4], Vec<Option<Group>>) {
@@ -747,6 +777,8 @@ impl Getup {
             fore_t0: 0.0,
             gather_tucked: false,
             stood_for: 0.0,
+            thorax_travel: 0.0,
+            last_thorax_roll: 0.0,
         }
     }
 
@@ -913,6 +945,15 @@ impl Getup {
         let thorax_up = (states[self.thorax].1 * DVec3::Y).y;
         let (_, _, com_v) = centre_of_mass(aba, &states);
         let pelvis_ang = states[self.pelvis].3.length();
+        if matches!(self.phase, Phase::RollToSternal { .. }) && self.phase_t > 0.0 {
+            let step = (thorax_roll - self.last_thorax_roll + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            self.thorax_travel += step;
+        } else {
+            self.thorax_travel = thorax_roll;
+        }
+        self.last_thorax_roll = thorax_roll;
         // Sternal reached by trunk roll and pitch (both girdles flat < 24°, upright, level pitch).
         let sternal = pelvis_up > 0.50
             && thorax_up > 0.50
@@ -929,18 +970,14 @@ impl Getup {
                     // Cephalocaudal sequence (Pellis et al. 1991, 1997): forequarters past lateral,
                     // now untwist spine so hindquarters follow to sternal.
                     self.phase = Phase::RollToSternal { dir, untwist: true };
-                } else if self.phase_t > 0.12
-                    && pelvis_roll.abs() > 75.0_f64.to_radians()
-                    && thorax_roll.abs() > 75.0_f64.to_radians()
-                    && pelvis_roll.abs() < 155.0_f64.to_radians()
-                    && thorax_roll.abs() < 155.0_f64.to_radians()
-                    && choose_roll_dir(pelvis_roll) != dir
-                    && choose_roll_dir(thorax_roll) != dir
+                } else if let Some(next) = (self.phase_t > 0.12)
+                    .then(|| tumble_redirect(dir, pelvis_roll, thorax_roll, self.thorax_travel))
+                    .flatten()
                 {
                     // Tumbling momentum carried both girdles past ±180° onto the other side:
                     // abort and retry toward the new shortest path.
                     self.set_phase(Phase::RollToSternal {
-                        dir: choose_roll_dir(pelvis_roll),
+                        dir: next,
                         untwist: false,
                     });
                 } else if self.phase_t > ROLL_FAIL_S {
@@ -956,6 +993,7 @@ impl Getup {
                         untwist: false,
                     };
                     self.phase_t = 0.0;
+                    self.thorax_travel = thorax_roll;
                 }
             }
             Phase::Gather => {
@@ -1851,5 +1889,43 @@ impl Getup {
                 };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tumble_redirect;
+
+    /// One direction per fall when `Gather` sends the roll the long way, with the momentum, and a redirect
+    /// once a roll has really been carried over the back.
+    #[test]
+    fn tumble_redirect_needs_a_crossing() {
+        let deg = f64::to_radians;
+        // The in-game shove: `Gather` at −80°, rolling fast toward −180°, picks −1. Before the trunk
+        // crosses, both girdles' short way is +1, but the roll keeps its direction.
+        assert_eq!(
+            tumble_redirect(-1.0, deg(-148.0), deg(-136.0), deg(-136.0)),
+            None
+        );
+        // Past ±180° the short way agrees with −1 again.
+        assert_eq!(
+            tumble_redirect(-1.0, deg(154.0), deg(149.0), deg(-211.0)),
+            None
+        );
+        // A shortest-way roll from +100° (−1) that momentum carried over the back to −150°: redirected.
+        assert_eq!(
+            tumble_redirect(-1.0, deg(-150.0), deg(-150.0), deg(210.0)),
+            Some(1.0)
+        );
+        // Mirrored.
+        assert_eq!(
+            tumble_redirect(1.0, deg(150.0), deg(150.0), deg(-210.0)),
+            Some(-1.0)
+        );
+        // Supine past 155° is the retry's (the stuck-supine flip), not the redirect's.
+        assert_eq!(
+            tumble_redirect(-1.0, deg(-170.0), deg(-170.0), deg(190.0)),
+            None
+        );
     }
 }

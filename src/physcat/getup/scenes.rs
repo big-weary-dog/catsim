@@ -839,34 +839,89 @@ fn mirror_aba(src: &Aba) -> Aba {
 }
 
 /// Gate: mirroring a gated pose across the sagittal plane (`X = 0`) gives the same outcome. Each pose and its
-/// mirror run as an 81-run ensemble over `MIRROR_EPS`; both sides must re-stand cleanly in every run, their
-/// 95th-percentile hand-off times must agree within 0.10 s (just above one `settle_s = 0.08 s` debounce
-/// window), and their median final COM height shares within 0.03. Skips `BackSupineCenter`, whose exact ±180°
-/// tie-break always rolls left.
+/// mirror run as an 81-run ensemble over `MIRROR_EPS`; both sides must re-stand cleanly in every run, and
+/// their outcome mixes must agree: the two sides' hand-off times, pooled, split into modes at gaps over
+/// `MODE_GAP_S`, and each mode's share on the two sides within a binomial bound, `|p_a − p_b| ≤ 3·√(2·p·(1 −
+/// p)/n)` with `p` the pooled share (`binomial_mismatch`). Their median final COM height shares must agree
+/// within 0.03. Skips `BackSupineCenter`, whose exact ±180° tie-break always rolls left.
 ///
 /// Both sides are built by `mirror_aba` (the unmirrored side mirrored twice, which is exact), so both start with
-/// the solver's warm-start caches empty. The physics step itself is not mirror-symmetric: stepped in lockstep
-/// with every drive free, a pose and its mirror drift apart by more than 1e-8 m after one step and 1e-5 m
-/// within 0.03 s, consistent with an order-dependent contact solve. With the prop reflex
-/// (`Getup::drive_gather`) the get-up ends in one of a few discrete outcomes about 0.1 s apart, and that
-/// drift shifts which one a run lands in, so the ensemble nudges at the drift's own scale (`MIRROR_EPS`)
-/// rather than at round-off, and the gate compares each side's p95 rather than its outcome mix.
-///
-/// TODO: once the solver sweeps contacts symmetrically (alternating-direction Gauss-Seidel), tighten this to
-/// an outcome-mix check. Cluster each side's hand-off times into modes (sorted, split at gaps > 0.04 s), pair
-/// modes across sides within 0.02 s, and require each mode's share to agree within a binomial bound,
-/// `|p_a - p_b| <= 3 * sqrt(2 * p * (1 - p) / 81)` with `p` the pooled share. Today that fails on the
-/// solver's bias alone: for example right-side-rest's slow mode takes 37 of 81 runs against 1 of 81
-/// mirrored.
+/// the solver's warm-start caches empty. The solver steps a pose and its mirror as reflections (`aba::solver`'s
+/// `mirror` test), but the get-up amplifies round-off, so their runs part within a second; with the prop reflex
+/// (`Getup::drive_gather`) it ends in one of a few discrete outcomes about 0.1 s apart, and the gate compares
+/// how often each side lands in each. Before the solver was symmetric, its left/right bias failed this check:
+/// right-side-rest's slow mode took 37 of 81 runs against 1 of 81 mirrored.
 #[test]
 fn getup_mirror_symmetry() {
     let failed = mirror_failures();
     assert!(failed.is_empty(), "\n{}", failed.join("\n"));
 }
 
-/// Hinge-rate scalings `1 ± eps` for `getup_mirror_symmetry`'s ensemble: at the 1e-6 to 1e-5 scale of the
-/// solver's own left/right drift (see there), not round-off.
+/// `binomial_mismatch` catches the old solver's bias (right-side-rest's slow mode in 37 of 81 runs against
+/// 1 of 81 mirrored) and passes a mix that differs by chance (40 against 44).
+#[test]
+fn the_outcome_mix_check_catches_a_bias() {
+    let side = |slow: usize| -> Vec<f64> {
+        (0..81)
+            .map(|k| {
+                if k < slow {
+                    2.44
+                } else {
+                    2.30 + 1e-4 * k as f64
+                }
+            })
+            .collect()
+    };
+    let biased = binomial_mismatch(&side(37), &side(1), 81);
+    assert_eq!(biased.len(), 2, "{biased:?}");
+    assert!(binomial_mismatch(&side(40), &side(44), 81).is_empty());
+}
+
+/// Hinge-rate scalings `1 ± eps` for `getup_mirror_symmetry`'s ensemble.
 const MIRROR_EPS: [f64; 4] = [1e-6, 2e-6, 5e-6, 1e-5];
+
+/// Hand-off times further apart than this start another outcome mode, s [E: the modes sit about 0.1 s apart].
+const MODE_GAP_S: f64 = 0.04;
+
+/// For each outcome mode of the hand-off times `a` and `b` (pooled, sorted, split at gaps over `MODE_GAP_S`),
+/// a description of it if its shares of the `n` runs on each side differ by more than three standard
+/// deviations of a pooled binomial, `3·√(2·p·(1 − p)/n)`.
+fn binomial_mismatch(a: &[f64], b: &[f64], n: usize) -> Vec<String> {
+    let mut pooled: Vec<(f64, bool)> = a
+        .iter()
+        .map(|&t| (t, false))
+        .chain(b.iter().map(|&t| (t, true)))
+        .collect();
+    pooled.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut modes: Vec<Vec<(f64, bool)>> = Vec::new();
+    for &(t, side) in &pooled {
+        match modes.last_mut() {
+            Some(mode) if t - mode.last().expect("a mode has a time").0 <= MODE_GAP_S => {
+                mode.push((t, side))
+            }
+            _ => modes.push(vec![(t, side)]),
+        }
+    }
+    let n = n as f64;
+    modes
+        .iter()
+        .filter_map(|mode| {
+            let on_b = mode.iter().filter(|m| m.1).count() as f64;
+            let on_a = mode.len() as f64 - on_b;
+            let (pa, pb) = (on_a / n, on_b / n);
+            let p = (on_a + on_b) / (2.0 * n);
+            let bound = 3.0 * (2.0 * p * (1.0 - p) / n).sqrt();
+            ((pa - pb).abs() > bound).then(|| {
+                format!(
+                    "mode {:.2}–{:.2} s: {on_a} of {n} runs against {on_b} mirrored (bound ±{:.0} runs)",
+                    mode[0].0,
+                    mode[mode.len() - 1].0,
+                    bound * n
+                )
+            })
+        })
+        .collect()
+}
 
 /// The median of `xs`.
 fn median(xs: &mut [f64]) -> f64 {
@@ -938,11 +993,8 @@ fn mirror_failures() -> Vec<String> {
                 kind.name()
             ));
         }
-        if (ta - tb).abs() > 0.10 || (ta - tb).is_nan() {
-            errs.push(format!(
-                "{}: hand-off p95 mismatch ({ta:.3}s vs {tb:.3}s)",
-                kind.name()
-            ));
+        for mode in binomial_mismatch(&t_a, &t_b, n) {
+            errs.push(format!("{}: {mode}", kind.name()));
         }
         if (ha - hb).abs() > 0.03 || (ha - hb).is_nan() {
             errs.push(format!(
