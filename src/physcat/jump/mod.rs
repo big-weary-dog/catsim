@@ -31,7 +31,7 @@ use measure::Log;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod view;
+pub(crate) mod view;
 
 use bevy::math::{DQuat, DVec3};
 

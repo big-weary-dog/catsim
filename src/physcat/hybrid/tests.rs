@@ -218,3 +218,21 @@ fn it_walks_two_strides() {
     assert!(strides >= 2, "{strides} strides");
     eprintln!("hybrid walk: fell at {fell:.2} s after {strides} strides");
 }
+
+/// The clips: `PHYSCAT_CLIPS=<dir> cargo test hybrid_clips -- --ignored`. Standing 3 s, and the walk from
+/// its start to half a second after its fall.
+#[test]
+#[ignore = "writes clips"]
+fn hybrid_clips() {
+    let dir =
+        std::path::PathBuf::from(std::env::var("PHYSCAT_CLIPS").expect("PHYSCAT_CLIPS=<dir>"));
+    std::fs::create_dir_all(&dir).expect("clips dir");
+    let mut stand = scene("h-walk");
+    stand.seconds = 3.0;
+    stand.speed = vec![(0.0, 0.0)];
+    let r = run(&stand, Settings::default(), Engine::current());
+    super::draw::clip(&r, 0.0, 3.0, "h-stand", &dir).expect("stand clip");
+    let r = run(&scene("h-walk"), Settings::default(), Engine::current());
+    let end = r.fell_at.map_or(20.0, |f| f + 0.5);
+    super::draw::clip(&r, 0.8, end, "h-walk", &dir).expect("walk clip");
+}
