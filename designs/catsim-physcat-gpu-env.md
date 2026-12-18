@@ -5,7 +5,8 @@ least 10× faster, so training can scale and a second simulator can make policie
 stays the judge: a policy counts only if it walks there.
 
 Status (18 Dec 18:00): exporter, MJCF, equivalence check, throughput, a drop-in env for learned-walk's
-trainer, the walking replay and a first GPU fine-tune judged on the ABA are done (below).
+trainer, the walking replay, and GPU fine-tunes judged on the ABA are done: g2 passes learned-walk's
+whole criterion on the ABA, gait included (below).
 
 ## Stack
 
@@ -126,6 +127,14 @@ cheaply than the ABA's. Without the 20 ms filter the fine-tuned policy falls on 
 it is the filter, not the engine. The early checkpoint (it 2880) still passes on the ABA without the
 filter (0 falls, 0.424 m/s, 0.9°).
 
+g2: g1 fine-tuned 30 min more (2 270 iterations, 160 000 steps/s) with the GPU env's floor-touch line
+at 1.5 mm (`--touch-mm 1.5`; the ABA env's is 0.5 mm). On the GPU, g1 kept its limb capsules above 1 mm
+in 99.8 % of steps yet touched the ABA's 0.5 mm line in 2.4 %: walking, the ABA's paws sink about 1 mm
+deeper than MuJoCo's (standing, both engines put the capsules 1.7–2.2 mm up). Judged on the ABA, 20 cats ×
+30 s, `--tau-ms 20 --friction 600 1200`: 0 falls, 0.334 m/s, heading 1.0°, drift 0.039 m, duty .75 .75
+.68 .68, touchdown phases .249 .751 0 .498, body on floor 2 of 36 000 steps: every learned-walk criterion
+passes, gait included. The cost: speed 0.334 against the 0.4 asked (r17 0.398).
+
 ## Throughput (bench.py, 18 Dec 15:35, host load ~20 from the learned-walk trainer, nice 10, 4 CPU threads)
 
 One control step = 8 physics substeps (60 Hz policy, 480 Hz physics, as the ABA's 240 Hz × 2) of the
@@ -146,8 +155,7 @@ of the time), 189 000 with the substeps captured as a CUDA graph (env 51 %): 15�
 
 ## Next
 
-- Close the body-on-floor gap: the GPU env's floor-contact term should see what the ABA's does (the same
-  clearance threshold and a stiffer contact for non-paw links), then fine-tune again and re-judge.
+- Win back the speed (0.334 → 0.4) without losing the floor margin.
 - Keep every policy judged on the ABA engine (20 cats × 30 s, learned-walk's `eval.py`); a policy that only
   walks on MuJoCo does not count.
 

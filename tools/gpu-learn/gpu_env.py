@@ -95,6 +95,10 @@ class Envs:
         self.episode = int(arg(extra, "--episode", 600))
         self.noise = arg(extra, "--noise", 30) / 1000.0
         self.tau = arg(extra, "--tau-ms", 0) / 1000.0
+        # How near the floor a non-paw shape counts as touching it, m (the ABA env's 0.5 mm by default). The
+        # ABA's paws sink about 1 mm deeper while walking than MuJoCo's, so training here with a margin
+        # (1.5 mm) keeps the limb capsules off the ABA's floor.
+        self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
         self.speeds = pair(extra, "--speeds")
         self.dr = "--dr" in extra
@@ -258,7 +262,7 @@ class Envs:
         q = self.geom_xquat[:, g]  # w x y z
         axis_y = 2.0 * (q[..., 2] * q[..., 3] - q[..., 0] * q[..., 1])  # world y of the geom's local z axis
         low = xp[..., 1] - r - torch.where(self.np_caps, hl * axis_y.abs(), torch.zeros_like(axis_y))
-        touch = (low < 0.0005).any(1)
+        touch = (low < self.touch_m).any(1)
         clear = torch.where(self.np_carries, torch.full_like(low, math.inf), low).min(1).values
         return touch, clear
 
