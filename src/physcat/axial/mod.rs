@@ -104,6 +104,10 @@ struct Hinge {
 
 /// One logged step, for the scene measurements.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the axial scenes' gates read the log")
+)]
 pub struct Sample {
     pub head: DQuat,
     pub thorax: DQuat,
