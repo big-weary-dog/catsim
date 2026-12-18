@@ -118,6 +118,63 @@ def glb_triangles(glb):
     return np.stack([blender[..., 0], blender[..., 2], -blender[..., 1]], axis=-1)
 
 
+# Face bands the reference (`assets/reference/cat-reference.json`) lacks, read off the front head photos
+# (tabby7-head-front, white1-front; bicolour1-front34 as a foreshortened lower bound): the eyes' centres'
+# spacing and the whisker pads' width, each over the head's widest width.
+FACE_BANDS = {
+    "eye_spacing_over_head_width": (0.38, 0.52),
+    "muzzle_width_over_head_width": (0.3, 0.45),
+}
+HEAD_BONES = ("head", "nose", "jaw")
+
+
+def is_eye(c):
+    """Whether a vertex colour is an eye's (`cat_body.add_eyes`): near black (lid, pupil) or the iris's
+    yellow-green, which no coat colour comes near."""
+    r, g, b = c[0], c[1], c[2]
+    return (r < 0.06 and g < 0.06) or (g > 0.25 and b < 0.1 and r < 0.6)
+
+
+def face_bands(joints):
+    """The glb's face measures against `FACE_BANDS`. The head's width is the widest span across the
+    head-carried skin; the eyes' centres are the means of each side's eye vertices; the muzzle's width is
+    the head skin's span across a slice through the whisker pads, square to the skull's axis halfway
+    from the eyes to the nose joint."""
+    obj = next(
+        o for o in bpy.context.scene.objects if o.type == "MESH" and any(m.type == "ARMATURE" for m in o.modifiers)
+    )
+    mesh = obj.data
+    # The importer reads vertex colours per face corner.
+    attr = mesh.color_attributes[0]
+    colors = {}
+    for loop in mesh.loops:
+        colors[loop.vertex_index] = attr.data[loop.index].color if attr.domain == "CORNER" else None
+    if attr.domain == "POINT":
+        colors = {i: d.color for i, d in enumerate(attr.data)}
+    names = {g.index: g.name for g in obj.vertex_groups}
+    head, eyes = [], {-1: [], 1: []}
+    for v in mesh.vertices:
+        w = (obj.matrix_world @ v.co)
+        p = np.array([w.x, w.z, -w.y])
+        top = max(v.groups, key=lambda g: g.weight, default=None)
+        if is_eye(colors[v.index]):
+            eyes[1 if p[0] > 0 else -1].append(p)
+        elif top is not None and names[top.group] in HEAD_BONES:
+            head.append(p)
+    head = np.array(head)
+    width = np.ptp(head[:, 0])
+    left, right = (np.mean(eyes[k], axis=0) for k in (-1, 1))
+    nose, skull = np.array(joints["nose"]), np.array(joints["head"])
+    ahead = (nose - skull) / np.linalg.norm(nose - skull)
+    pads = ((left + right) / 2 + nose) / 2
+    cut = head[np.abs((head - pads) @ ahead) < 0.002]
+    measures = {
+        "eye_spacing_over_head_width": float(np.linalg.norm(right - left)) / width,
+        "muzzle_width_over_head_width": float(np.ptp(cut[:, 0])) / width,
+    }
+    return {k: (round(v, 3), bool(FACE_BANDS[k][0] <= v <= FACE_BANDS[k][1])) for k, v in measures.items()}
+
+
 def rasterise(tris2d, shape):
     """Fills 2D triangles (pixel coordinates) into a mask of `shape`."""
     h, w = shape
@@ -253,6 +310,10 @@ def main():
         scores[name] = round(float(score), 3)
         overlay(rgb, photo, place(model, photo.shape, *placed), os.path.join(out, f"silhouette-{name}.png"))
     print("silhouette overlap:", json.dumps(scores))
+    face = face_bands(joints)
+    print("face bands:", json.dumps({k: {"value": v, "band": FACE_BANDS[k], "ok": ok} for k, (v, ok) in face.items()}))
+    if not all(ok for _, ok in face.values()):
+        sys.exit("silhouette: a face measure is outside its band")
 
 
 main()
