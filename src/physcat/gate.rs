@@ -996,10 +996,29 @@ fn start_strides() {
         |path| ron::from_str(&std::fs::read_to_string(&path).expect("gains file")).expect("gains"),
     );
     let name = std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-start".into());
-    let scene = scene(&name);
+    // `$PHYSCAT_YAWS`, degrees, comma-separated: the scene turned by each, one run apiece, so a change is
+    // ranked over runs that differ by the rounding a turn brings, not by one run's chaos.
+    let yaws: Vec<f32> = std::env::var("PHYSCAT_YAWS").map_or_else(
+        |_| vec![0.0],
+        |list| {
+            list.split(',')
+                .map(|d| d.trim().parse().expect("degrees"))
+                .collect()
+        },
+    );
+    for deg in yaws {
+        let mut scene = scene(&name);
+        scene.yaw += deg.to_radians();
+        eprintln!("{name}: turned {deg}°");
+        strides(&name, &scene, gains);
+    }
+}
+
+/// `start_strides` on one scene.
+fn strides(name: &str, scene: &super::Scene, gains: Gains) {
     let run = {
         let _slot = Slot::take();
-        run(&scene, gains, true)
+        run(scene, gains, true)
     };
     let trace = &run.trace;
     let heading = Vec3::new(-scene.yaw.sin(), 0.0, -scene.yaw.cos());
