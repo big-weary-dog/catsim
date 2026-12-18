@@ -136,13 +136,13 @@ def main():
     dt = info["dt"]
     frames, sheet = [], []
     dist, t, fell = 0.0, 0, False
-    start = envs.pose()
+    start = envs.pose()[0]
     every = max(1, round(1 / (20 * dt)))
     cam = -start[0, 2]
     paw_segs = [i for i, p in enumerate(info["paws"]) if p]
     paw_track, loads, trunk = [], [], []
     while t * dt < a.seconds:
-        pose = envs.pose()
+        pose = envs.pose()[0]
         paw_track.append([pose[i, :3] + rotate(pose[i, 3:], np.array(info["paws"][i][:3])) for i in paw_segs])
         loads.append(obs[0, 44:48].cpu().numpy())
         trunk.append(pose[:2].copy())
@@ -156,7 +156,7 @@ def main():
         if flags[0, 0] or flags[0, 1]:
             fell = bool(flags[0, 0])
             break
-        dist = float(-(envs.pose()[0, 2] - start[0, 2]))
+        dist = float(-(envs.pose()[0][0, 2] - start[0, 2]))
         obs = torch.tensor(o, device=dev)
     chk = envs.check()
     envs.close()

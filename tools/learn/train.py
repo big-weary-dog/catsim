@@ -39,9 +39,9 @@ def env_binary():
 class Envs:
     """The Rust env server: raw little-endian f32 arrays over its stdin and stdout."""
 
-    def __init__(self, n, threads, seed, binary=None):
+    def __init__(self, n, threads, seed, binary=None, extra=()):
         self.p = subprocess.Popen(
-            [binary or env_binary(), "--envs", str(n), "--threads", str(threads), "--seed", str(seed)],
+            [binary or env_binary(), "--envs", str(n), "--threads", str(threads), "--seed", str(seed), *extra],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -70,11 +70,11 @@ class Envs:
 
     def check(self):
         self._send(b"C")
-        return self._read(5)
+        return self._read(6)
 
     def pose(self):
         self._send(b"P")
-        return self._read(self.info["bodies"] * 7).reshape(-1, 7)
+        return self._read(self.n * self.info["bodies"] * 7).reshape(self.n, -1, 7)
 
     def speed(self, v):
         self._send(b"F", struct.pack("<f", v))

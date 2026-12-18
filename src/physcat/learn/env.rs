@@ -12,8 +12,8 @@
 //!   (N×O, the new episode's for an env that ended), reward terms (N×K) and flags (N×2: terminated,
 //!   truncated).
 //! - `C`: answers the self-check since the last `C`: [worst torque over cap ratio, hinge-steps over cap,
-//!   hinge-steps checked, steps, hinge-steps over cap while not boxed at it].
-//! - `P`: answers env 0's bodies (18 × [x y z qx qy qz qw]) for drawing.
+//!   hinge-steps checked, steps, hinge-steps over cap while not boxed at it, bodies with an outside force applied].
+//! - `P`: answers every env's bodies (N × 18 × [x y z qx qy qz qw]) for drawing and gait measures.
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
 
 use std::io::{BufWriter, Read, Write};
@@ -24,7 +24,7 @@ use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, 
 
 /// Physics steps per control step: the policy acts at 60 Hz.
 const DECIMATION: usize = 4;
-/// Episode length, control steps (10 s).
+/// Episode length, control steps (10 s), unless `--episode` sets another.
 const EPISODE: usize = 600;
 /// How far the policy may move a hinge's equilibrium from its standing angle, rad.
 const RANGE_RAD: f64 = 0.8;
@@ -86,6 +86,8 @@ struct Setup {
     /// Hinged segments (all but the root), in action order.
     hinges: Vec<usize>,
     stand_height: f64,
+    /// Episode length, control steps.
+    episode: usize,
     /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
@@ -124,6 +126,7 @@ impl Setup {
             k,
             hinges,
             stand_height: 0.0,
+            episode: EPISODE,
             paws: std::array::from_fn(|l| {
                 let i = *body.legs[l].last().unwrap();
                 let s = &body.segments[i];
@@ -161,6 +164,8 @@ struct Env {
     over: u64,
     over_law: u64,
     checked: u64,
+    /// Bodies found with a force applied from outside before a physics step (should stay 0).
+    external: u64,
 }
 
 const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1;
@@ -239,6 +244,14 @@ impl Env {
         let mut power = 0.0;
         let mut saturated = 0.0;
         for _ in 0..DECIMATION {
+            // No force from outside the cat: nothing may be applied to any body (the env never sets one).
+            self.external += self
+                .cat
+                .aba
+                .applied
+                .iter()
+                .filter(|f| f.n.length() + f.f.length() > 0.0)
+                .count() as u64;
             self.cat.step();
             self.check(setup);
             for &i in &setup.hinges {
@@ -328,7 +341,7 @@ impl Env {
             *d = x as f32;
         }
         let fallen = height < 0.6 || up < 0.6 || !at.is_finite();
-        (fallen, !fallen && self.t >= EPISODE)
+        (fallen, !fallen && self.t >= setup.episode)
     }
 
     /// The torques the engine delivered over the step's last substep against the Hill caps where the
@@ -381,7 +394,8 @@ fn main() {
     let n = arg(&args, "--envs", 64);
     let threads = arg(&args, "--threads", 8).max(1);
     let seed = arg(&args, "--seed", 1) as u64;
-    let setup = Setup::new();
+    let mut setup = Setup::new();
+    setup.episode = arg(&args, "--episode", EPISODE);
     assert_eq!(setup.hinges.len(), 17, "the 18-body cat has 17 hinges");
     let mut speed = 0.4;
     let mut envs: Vec<Env> = (0..n)
@@ -398,6 +412,7 @@ fn main() {
             over: 0,
             over_law: 0,
             checked: 0,
+            external: 0,
         })
         .collect();
     let mut steps = 0u64;
@@ -463,7 +478,7 @@ fn main() {
         out,
         "{}",
         serde_json::json!({"obs": OBS, "act": ACT, "terms": TERMS, "envs": n, "hinges": names,
-            "dt": DECIMATION as f64 / PHYSICS_HZ, "episode": EPISODE, "bodies": BODY.segments.len(),
+            "dt": DECIMATION as f64 / PHYSICS_HZ, "episode": setup.episode, "bodies": BODY.segments.len(),
             "parents": parents, "coms": coms, "paws": paws,
             "names": BODY.segments.iter().map(|s| s.name).collect::<Vec<_>>()})
     )
@@ -500,8 +515,9 @@ fn main() {
                 let over: u64 = envs.iter().map(|e| e.over).sum();
                 let checked: u64 = envs.iter().map(|e| e.checked).sum();
                 let over_law: u64 = envs.iter().map(|e| e.over_law).sum();
+                let external: u64 = envs.iter().map(|e| e.external).sum();
                 for e in &mut envs {
-                    (e.worst, e.over, e.over_law, e.checked) = (0.0, 0, 0, 0);
+                    (e.worst, e.over, e.over_law, e.checked, e.external) = (0.0, 0, 0, 0, 0);
                 }
                 let counts = [
                     worst as f32,
@@ -509,13 +525,14 @@ fn main() {
                     checked as f32,
                     steps as f32,
                     over_law as f32,
+                    external as f32,
                 ];
                 write_f32(&mut out, &counts);
             }
             b'P' => {
-                let s = envs[0].cat.aba.states();
-                let flat: Vec<f32> = s
-                    .iter()
+                let flat: Vec<f32> = envs
+                    .iter_mut()
+                    .flat_map(|e| e.cat.aba.states())
                     .flat_map(|(p, r, ..)| [p.x, p.y, p.z, r.x, r.y, r.z, r.w].map(|x| x as f32))
                     .collect();
                 write_f32(&mut out, &flat);
