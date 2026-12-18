@@ -536,7 +536,7 @@ HEAD_PARTS = [
     # The forehead between and above the eyes, falling to the nose's bridge.
     ("forehead", (0.66, 0.22, 0.0), (0.26, 0.2, 0.26), ["head"], 0.012),
     # The brows' ridges over the eyes.
-    ("brow", (0.7, 0.31, 0.19), (0.1, 0.06, 0.14), ["head"], 0.006),
+    ("brow", (0.68, 0.33, 0.19), (0.08, 0.04, 0.12), ["head"], 0.006),
     # The nose's bridge, from the forehead's stop to the leather.
     ("bridge", (0.8, 0.02, 0.0), (0.16, 0.09, 0.12), ["head", "nose"], 0.008),
     # The whisker pads: two round lobes either side of the philtrum.
@@ -584,7 +584,7 @@ def orbits(j, w, shapes):
     """Each eye's orbit, cut into the skin where the eye's gaze line leaves the head's shapes. It sits a
     little low, so the skin over its top rim overhangs the eye's top as the upper lid."""
     out = []
-    rx, ry = EYE_SIZE[0] * w, EYE_SIZE[1] * w
+    rx, ry = EYE_SIZE[0] / 2, EYE_SIZE[1] / 2
     for side, sx in (("l", -1), ("r", 1)):
         gaze = eye_gaze(sx)
         at = head_point(j, w, EYE_AT[0], EYE_AT[1], EYE_AT[2] * sx)
@@ -704,20 +704,27 @@ def triangle_sdf(px, py, tri):
     return -np.sqrt(d) * np.sign(sign)
 
 
-# The eyes, in head widths: the centre's (ahead, up, out) in the skull's frame, where a ray back along the
-# eye's gaze finds the skin; the almond's half width and half height; and how far the eye stands out of
-# the skin, m. The gaze looks ahead level with the ground, turned out a little.
+# The eyes: the centre's (ahead, up, out) in head widths in the skull's frame, where a ray back along the
+# eye's gaze finds the skin; the visible eye's width and height, m, the domestic cat's corneal diameters
+# (16.5 +- 0.6 mm across, 16.2 +- 0.6 mm tall: "Corneal thickness and diameter in the domestic cat",
+# Ophthalmic and Physiological Optics 6, 1986), so it is nearly round from the front; the globe's width
+# over the cornea's and its half depth along the gaze, m (a cat's globe is about 21 mm long); and how far
+# its front stands out of the orbit's floor, m. The gaze looks ahead level with the ground, turned out a
+# little.
 EYE_AT = (0.64, 0.19, 0.235)
-EYE_SIZE = (0.115, 0.092)
-EYE_PROUD = 0.0015
-EYE_DEPTH = 0.006
-EYE_TURN = 0.22
+EYE_SIZE = (0.0165, 0.0162)
+EYE_GLOBE = 1.15
+EYE_DEPTH = 0.0105
+EYE_PROUD = 0.005
+# How much the eye narrows to its corners (0: round).
+EYE_ALMOND = 0.08
+EYE_TURN = 0.12
 EYE_LIFT = 0.1
 # The orbit cut for each eye: its depth into the skin, m; its size over the eye's; how far its centre
 # sits below the eye's, in eye half heights; and its rim's fillet, m.
-ORBIT_DEPTH = 0.0045
+ORBIT_DEPTH = 0.0055
 ORBIT_ROOM = 1.05
-ORBIT_DOWN = 0.22
+ORBIT_DOWN = 0.08
 ORBIT_BLEND = 0.004
 # Eye colours, linear RGB: the lid's dark rim, the iris and the slit pupil.
 EYELID = (0.02, 0.015, 0.01, 1.0)
@@ -727,7 +734,7 @@ PUPIL = (0.005, 0.005, 0.005, 1.0)
 
 
 def add_eyes(obj, joints, reference):
-    """Two almond eyes, each a flattened sphere set into the floor of its orbit (`orbits`), coloured lid,
+    """Two eyes, each a globe set into the floor of its orbit (`orbits`) so the rim shows its cornea, coloured lid,
     iris and slit pupil, carried by the head alone. Joined into the body's mesh."""
     j = joints
     w = head_width(reference)
@@ -747,22 +754,23 @@ def add_eyes(obj, joints, reference):
         g = game_to_blender(gaze).normalized()
         across = Vector((0, 0, 1)).cross(g).normalized()
         upv = g.cross(across).normalized()
-        rx, ry = EYE_SIZE[0] * w, EYE_SIZE[1] * w
+        rx, ry = EYE_SIZE[0] / 2 * EYE_GLOBE, EYE_SIZE[1] / 2 * EYE_GLOBE
         mesh = eye.data
         attr = mesh.color_attributes.new(attr_name, "FLOAT_COLOR", "POINT")
         for v in mesh.vertices:
             c = v.co.copy()
-            # Almond: the corners pointed, the lids flatter.
-            c.y *= 1.0 - 0.25 * abs(c.x)
+            # A slight almond: the corners a little pointed.
+            c.y *= 1.0 - EYE_ALMOND * abs(c.x)
             p = centre + across * c.x * rx + upv * c.y * ry + g * c.z * EYE_DEPTH
             v.co = p
             r = math.hypot(c.x, c.y)
-            if c.z < 0.2 or r > 0.86:
+            # The cornea shows the iris; the globe round it is dark, under the lids' rims.
+            if c.z < 0.2 or r > 1.0 / EYE_GLOBE:
                 col = EYELID
             elif abs(c.x) < 0.14 * (1.0 - c.y * c.y) and c.z > 0:
                 col = PUPIL
             else:
-                f = min(1.0, r / 0.86)
+                f = min(1.0, r * EYE_GLOBE)
                 col = tuple(a + (b - a) * f for a, b in zip(IRIS, IRIS_EDGE))
             attr.data[v.index].color = col
         mesh.color_attributes.active_color = attr

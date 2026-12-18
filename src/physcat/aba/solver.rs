@@ -18,11 +18,13 @@
 //!    shapes against the world's obstacles (avian's narrowphase, `world::touches`) with Coulomb friction and
 //!    restitution from the shapes' materials, and hinge angle limits. Paws may instead meet the ground
 //!    through a compliant pad (`Pad`), a Hunt–Crossley force solved implicitly in the same sweep. Contacts
-//!    are searched for as far as each shape can move in the substep, beyond `Settings::margin`. Each row's
-//!    response through the articulated inertia (the test-impulse method, solved only along the row's path
-//!    to the root and down to the links the rows read; a body with many rows takes its six unit forces')
-//!    builds the Delassus matrix J·(M + h·D)⁻¹·Jᵀ, and projected Gauss–Seidel solves it, warm-started per
-//!    contact, limit and capped drive, until its error is under `Settings::converged` or
+//!    are searched for as far as each shape can move in the substep, beyond `Settings::margin`. Each row
+//!    keeps its Jacobian in the generalized velocities and its response to a unit impulse through the
+//!    articulated inertia (the test-impulse method, solved only along the row's path to the root and down
+//!    to the links the rows read, several at a time; a body with many rows takes its six unit forces'),
+//!    whose product is the Delassus matrix J·(M + h·D)⁻¹·Jᵀ (`Space`). Projected Gauss–Seidel solves it on
+//!    the generalized velocities' change, never forming the matrix, warm-started per contact, limit and
+//!    capped drive, until its error is under `Settings::converged` or
 //!    `Settings::iterations` sweeps. Every `Settings::limit_block_every` sweeps the limit rows, which fight
 //!    each other along the light chains, are solved together with the contacts held: subspace minimisation
 //!    with a primal-dual active-set update (`Settings::active_set_passes`), kept only if it lowers the error.
@@ -365,30 +367,40 @@ struct FvBox {
     angle: f64,
 }
 
+/// A hinge's caps, down then up, by its rate (`CapModel::by_rate`).
+type ByRate<'a> = Box<dyn Fn(f64) -> [f64; 2] + 'a>;
+
 impl FvBox {
-    /// The impulse bounds at end rate `rate`, the plant's other hinges at `rates`.
-    fn bounds(&self, caps: &dyn CapModel, rate: f64, rates: &[f64]) -> (f64, f64) {
-        let [down, up] = caps.caps_moving(self.link, self.group, self.angle, rate, 1.0, rates);
+    /// The hinge's caps by its rate, the plant's other hinges at `rates`.
+    fn curve<'a>(&self, caps: &'a dyn CapModel, rates: &'a [f64]) -> ByRate<'a> {
+        caps.by_rate(self.link, self.group, self.angle, 1.0, rates)
+    }
+
+    /// The impulse bounds at end rate `rate`, from the hinge's `curve`.
+    fn bounds(&self, curve: &ByRate, rate: f64) -> (f64, f64) {
+        let [down, up] = curve(rate);
         (-self.h * down, self.h * up)
     }
 
     /// The impulse `free` (the row's unclamped one) clamped to the bound at the rate the clamped impulse
     /// gives: the rate is `rate` at impulse `lambda` and moves `rigid` per unit impulse. The bound is the
-    /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method.
+    /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method, to `tol` (an impulse:
+    /// the solve's callers take a hundredth of the error it stops at, which reads a motor's impulse as a rate
+    /// through its row's diagonal).
     #[allow(clippy::too_many_arguments)]
     fn clamp(
         &self,
-        caps: &dyn CapModel,
+        curve: &ByRate,
         free: f64,
         lambda: f64,
         rate: f64,
         rigid: f64,
-        rates: &[f64],
+        tol: f64,
     ) -> f64 {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
-            let [down, up] = caps.caps_moving(self.link, self.group, self.angle, at, 1.0, rates);
+            let [down, up] = curve(at);
             if pulls_up {
                 l - self.h * up
             } else {
@@ -404,7 +416,6 @@ impl FvBox {
         if ga == 0.0 {
             return 0.0;
         }
-        let tol = 1e-12 * self.h;
         let mut side = 0;
         for _ in 0..60 {
             let c = (a * gb - b * ga) / (gb - ga);
@@ -520,6 +531,38 @@ fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec
 
 /// The ground's push on each paw over the last substep, world, N.
 pub type PawForces = [DVec3; 4];
+
+/// The constraint rows in generalized velocities: the root's motion (`w` then `v`), then the rate of each
+/// hinge any row reads or sits beyond, `dim` in all. Each row's Jacobian (its rate from those velocities,
+/// sparse: `index` and `value` from `start[r]` to `start[r + 1]`) and its response (`resp`, a row of `dim`
+/// each), the change in them its unit impulse makes through the articulated inertias. The Delassus matrix
+/// J·(M + h·D)⁻¹·Jᵀ is their product and is never formed: PGS keeps the velocities' change instead of
+/// every row's rate, so an impulse's change costs `dim`, not the row count (as Bullet's multibody solver
+/// keeps its "delta velocities").
+struct Space {
+    dim: usize,
+    start: Vec<usize>,
+    index: Vec<usize>,
+    value: Vec<f64>,
+    resp: Vec<f64>,
+}
+
+impl Space {
+    /// Row `r`'s rate from velocities `x`.
+    fn read(&self, r: usize, x: &[f64]) -> f64 {
+        let span = self.start[r]..self.start[r + 1];
+        self.index[span.clone()]
+            .iter()
+            .zip(&self.value[span])
+            .map(|(&k, v)| v * x[k])
+            .sum()
+    }
+
+    /// Row `r`'s response.
+    fn resp(&self, r: usize) -> &[f64] {
+        &self.resp[r * self.dim..(r + 1) * self.dim]
+    }
+}
 
 /// An obstacle's bounds and the pose and shape they were built for.
 #[derive(Clone)]
@@ -838,65 +881,73 @@ impl Aba {
         Response { root, joints: dq }
     }
 
-    /// The Delassus matrix (row-major), a column per row's test impulse. A body's response is linear in the
-    /// spatial force on it, so a body with more than six rows answers all of them from its six unit forces'
-    /// responses.
-    fn delassus(&self, rows: &[Row]) -> Vec<f64> {
+    /// The rows in generalized velocities (`Space`). A body's response is linear in the spatial force on
+    /// it, so a body with more than six rows answers all of them from its six unit forces' responses.
+    fn generalized(&self, rows: &[Row]) -> Space {
         let (n, m) = (self.n(), rows.len());
-        let mut w = vec![0.0; m * m];
-        // The links the rows read, with their ancestors, in tree order: all a response needs.
+        let parts: Vec<Vec<Part>> = rows
+            .iter()
+            .map(|row| match row {
+                Row::Body { body, force, .. } => vec![Part::Body(*body, *force)],
+                Row::Joint { joint, sign } => vec![Part::Joint(*joint, *sign)],
+                Row::Parts(parts) => parts.clone(),
+            })
+            .collect();
+        // The links the rows read, with their ancestors, in tree order: all a response needs, and the
+        // only hinges a row's rate reads.
         let mut needed = vec![false; n];
-        for row in rows {
-            let links = match row {
-                Row::Body { body, .. } => vec![*body],
-                Row::Joint { joint, .. } => vec![*joint],
-                Row::Parts(parts) => parts.iter().map(Part::link).collect(),
-            };
-            for mut i in links {
-                while !needed[i] {
-                    needed[i] = true;
-                    match self.tree.links[i].parent {
-                        Some(p) => i = p,
-                        None => break,
-                    }
+        for part in parts.iter().flatten() {
+            let mut i = part.link();
+            while !needed[i] {
+                needed[i] = true;
+                match self.tree.links[i].parent {
+                    Some(p) => i = p,
+                    None => break,
                 }
             }
         }
         let order: Vec<usize> = (1..n).filter(|&i| needed[i]).collect();
-        let (mut u, mut dv, mut dq) = (vec![0.0; n], vec![Motion::ZERO; n], vec![0.0; n]);
-        let (mut dv2, mut dq2) = (vec![Motion::ZERO; n], vec![0.0; n]);
-        let mut respond =
-            |link: usize, force: Force, torque: f64, dv: &mut Vec<Motion>, dq: &mut Vec<f64>| {
-                self.respond_along(link, force, torque, &order, &mut u, dv, dq);
-            };
+        let mut place = vec![usize::MAX; n];
+        for (k, &i) in order.iter().enumerate() {
+            place[i] = 6 + k;
+        }
+        let dim = 6 + order.len();
+        // The Jacobians, sparse: a body's force reads the root's motion and the hinges on its path.
+        let mut start = vec![0];
+        let (mut index, mut value) = (Vec::new(), Vec::new());
+        let mut dense = vec![0.0; dim];
+        for row_parts in &parts {
+            for part in row_parts {
+                match *part {
+                    Part::Body(body, force) => {
+                        let spatial = [force.n, force.f].map(|v| v.to_array()).concat();
+                        for (d, x) in dense.iter_mut().zip(spatial) {
+                            *d += x;
+                        }
+                        let mut i = body;
+                        while i > 0 {
+                            dense[place[i]] += force.dot(&self.s[i]);
+                            i = self.tree.links[i].parent.expect("a hinge");
+                        }
+                    }
+                    Part::Joint(joint, share) => dense[place[joint]] += share,
+                }
+            }
+            for (k, d) in dense.iter_mut().enumerate() {
+                if *d != 0.0 {
+                    index.push(k);
+                    value.push(*d);
+                    *d = 0.0;
+                }
+            }
+            start.push(index.len());
+        }
+        // The test impulses to respond to: a body with more than six rows its six unit forces, any other
+        // row its parts, each into its row's response.
+        let mut jobs: Vec<(usize, Force, f64)> = Vec::new();
+        let mut into_row: Vec<Option<usize>> = Vec::new();
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut done = vec![false; m];
-        let units = [
-            Force {
-                n: DVec3::X,
-                f: DVec3::ZERO,
-            },
-            Force {
-                n: DVec3::Y,
-                f: DVec3::ZERO,
-            },
-            Force {
-                n: DVec3::Z,
-                f: DVec3::ZERO,
-            },
-            Force {
-                n: DVec3::ZERO,
-                f: DVec3::X,
-            },
-            Force {
-                n: DVec3::ZERO,
-                f: DVec3::Y,
-            },
-            Force {
-                n: DVec3::ZERO,
-                f: DVec3::Z,
-            },
-        ];
-        let mut unit_rows = vec![[0.0; 6]; m];
         for c in 0..m {
             if done[c] {
                 continue;
@@ -908,73 +959,113 @@ impl Aba {
                 Row::Joint { .. } | Row::Parts(_) => vec![c],
             };
             if let (Row::Body { body, .. }, true) = (&rows[c], cols.len() > 6) {
-                let body = *body;
-                for (k, unit) in units.iter().enumerate() {
-                    respond(body, *unit, 0.0, &mut dv, &mut dq);
-                    for (rr, row) in rows.iter().enumerate() {
-                        unit_rows[rr][k] = Self::measure(row, &dv, &dq);
-                    }
-                }
-                for &k in &cols {
-                    let Row::Body { force, .. } = rows[k] else {
-                        unreachable!()
+                groups.push((jobs.len(), cols.clone()));
+                for k in 0..6 {
+                    let mut axes = [DVec3::ZERO; 2];
+                    axes[k / 3][k % 3] = 1.0;
+                    let force = Force {
+                        n: axes[0],
+                        f: axes[1],
                     };
-                    let parts = [
-                        force.n.x, force.n.y, force.n.z, force.f.x, force.f.y, force.f.z,
-                    ];
-                    for rr in 0..m {
-                        w[rr * m + k] = (0..6).map(|u| parts[u] * unit_rows[rr][u]).sum();
-                    }
-                    done[k] = true;
+                    jobs.push((*body, force, 0.0));
+                    into_row.push(None);
                 }
             } else {
                 for &k in &cols {
-                    match rows[k] {
-                        Row::Body { body, force, .. } => {
-                            respond(body, force, 0.0, &mut dv, &mut dq)
-                        }
-                        Row::Joint { joint, sign } => {
-                            respond(joint, Force::ZERO, sign, &mut dv, &mut dq)
-                        }
-                        // The parts' responses, summed (the response is linear).
-                        Row::Parts(ref parts) => {
-                            for (p, part) in parts.iter().enumerate() {
-                                let (into_v, into_q) = if p == 0 {
-                                    (&mut dv, &mut dq)
-                                } else {
-                                    (&mut dv2, &mut dq2)
-                                };
-                                match *part {
-                                    Part::Body(body, force) => {
-                                        respond(body, force, 0.0, into_v, into_q)
-                                    }
-                                    Part::Joint(joint, share) => {
-                                        respond(joint, Force::ZERO, share, into_v, into_q)
-                                    }
-                                }
-                                if p > 0 {
-                                    dv[0] += dv2[0];
-                                    for &i in &order {
-                                        dv[i] += dv2[i];
-                                        dq[i] += dq2[i];
-                                    }
-                                }
-                            }
-                        }
+                    for part in &parts[k] {
+                        jobs.push(match *part {
+                            Part::Body(body, force) => (body, force, 0.0),
+                            Part::Joint(joint, share) => (joint, Force::ZERO, share),
+                        });
+                        into_row.push(Some(k));
                     }
-                    for (rr, row) in rows.iter().enumerate() {
-                        w[rr * m + k] = Self::measure(row, &dv, &dq);
-                    }
-                    done[k] = true;
+                }
+            }
+            for &k in &cols {
+                done[k] = true;
+            }
+        }
+        let answers = self.respond_batch(&jobs, &order, dim);
+        let mut resp = vec![0.0; m * dim];
+        for (answer, row) in answers.chunks(dim).zip(&into_row) {
+            if let Some(k) = *row {
+                for (o, g) in resp[k * dim..(k + 1) * dim].iter_mut().zip(answer) {
+                    *o += g;
                 }
             }
         }
-        w
+        for (first, cols) in &groups {
+            let unit = &answers[first * dim..(first + 6) * dim];
+            for &k in cols {
+                let Row::Body { force, .. } = rows[k] else {
+                    unreachable!()
+                };
+                let out = &mut resp[k * dim..(k + 1) * dim];
+                let spatial = [force.n, force.f].map(|v| v.to_array()).concat();
+                for (x, unit) in spatial.into_iter().zip(unit.chunks(dim)) {
+                    for (o, g) in out.iter_mut().zip(unit) {
+                        *o += x * g;
+                    }
+                }
+            }
+        }
+        Space {
+            dim,
+            start,
+            index,
+            value,
+            resp,
+        }
+    }
+
+    /// `respond_along` for each of `jobs` (a force on a link and a torque on its hinge), each answer in
+    /// generalized velocities (`Space`, `dim` wide: the root's motion, then `order`'s hinge rates). The jobs
+    /// run `LANES` at a time down the tree, so each link's arithmetic for them overlaps: one response is a
+    /// chain of dependent steps from the root out. Each lane does `respond_along`'s arithmetic exactly.
+    fn respond_batch(&self, jobs: &[(usize, Force, f64)], order: &[usize], dim: usize) -> Vec<f64> {
+        const LANES: usize = 4;
+        let n = self.n();
+        let mut out = vec![0.0; jobs.len() * dim];
+        let mut u = vec![[0.0; LANES]; n];
+        let mut dv = vec![[Motion::ZERO; LANES]; n];
+        for (batch, answers) in jobs.chunks(LANES).zip(out.chunks_mut(LANES * dim)) {
+            for (k, &(link, force, torque)) in batch.iter().enumerate() {
+                let mut pa = Force::ZERO - force;
+                let mut i = link;
+                while let Some(p) = self.tree.links[i].parent {
+                    u[i][k] = if i == link { torque } else { 0.0 } - pa.dot(&self.s[i]);
+                    pa += self.uf[i] * (u[i][k] / self.d[i]);
+                    i = p;
+                }
+                dv[0][k] = -self.ia[0].solve(&pa);
+                let root = [dv[0][k].w, dv[0][k].v].map(|v| v.to_array()).concat();
+                answers[k * dim..k * dim + 6].copy_from_slice(&root);
+            }
+            for (place, &i) in order.iter().enumerate() {
+                let p = self.tree.links[i].parent.expect("a hinge");
+                let (from, d, uf, s) = (dv[p], self.d[i], self.uf[i], self.s[i]);
+                for k in 0..batch.len() {
+                    let dq = (u[i][k] - uf.dot(&from[k])) / d;
+                    dv[i][k] = from[k] + s * dq;
+                    answers[k * dim + 6 + place] = dq;
+                }
+            }
+            for (k, &(link, ..)) in batch.iter().enumerate() {
+                let mut i = link;
+                while let Some(p) = self.tree.links[i].parent {
+                    u[i][k] = 0.0;
+                    i = p;
+                }
+            }
+        }
+        out
     }
 
     /// `respond` to one force on `link` and torque on its hinge, solved only along the link's path to the
     /// root (the only links a single force touches on the way up) and down to the links of `order` (in tree
-    /// order, closed under parents). `u` is zero outside the path, and left so.
+    /// order, closed under parents). `u` is zero outside the path, and left so. One at a time, the reference
+    /// `respond_batch` is checked against.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn respond_along(
         &self,
@@ -1496,12 +1587,24 @@ impl Aba {
         }
         let model = self.caps.clone();
         let rates = std::mem::take(&mut self.cap_rates);
-        let mut w = self.delassus(&rows);
-        for (r, kind) in kinds.iter().enumerate() {
-            if let Some(gamma) = kind.soft() {
-                w[r * m + r] += gamma;
-            }
-        }
+        let space = self.generalized(&rows);
+        let dim = space.dim;
+        let resp_of = |r: usize| space.resp(r);
+
+        // Each row's compliance, and the Delassus matrix's diagonal with it.
+        let mut soft: Vec<f64> = kinds.iter().map(|k| k.soft().unwrap_or(0.0)).collect();
+        let mut diag: Vec<f64> = (0..m)
+            .map(|r| space.read(r, resp_of(r)) + soft[r])
+            .collect();
+        // Each motor row's caps by its rate.
+        let curves: Vec<Option<ByRate>> = kinds
+            .iter()
+            .map(|kind| match kind {
+                Kind::Motor { caps, .. } => Some(caps.curve(&*model, &rates)),
+                _ => None,
+            })
+            .collect();
+        let curve = |r: usize| curves[r].as_ref().expect("a motor row");
         let free: Vec<f64> = rows
             .iter()
             .map(|row| {
@@ -1533,7 +1636,7 @@ impl Aba {
                 }
                 Kind::Motor { joint, caps, .. } => {
                     if let Some((_, l)) = self.warm_motors.iter().find(|(j, _)| j == joint) {
-                        let (lo, hi) = caps.bounds(&*model, free[r], &rates);
+                        let (lo, hi) = caps.bounds(curve(r), free[r]);
                         lambda[r] = l.clamp(lo, hi);
                     }
                     continue;
@@ -1558,8 +1661,22 @@ impl Aba {
         self.solves = 0;
         let mut exact: Vec<f64>;
         loop {
-            let vel_of = |r: usize, lambda: &[f64]| -> f64 {
-                free[r] + (0..m).map(|c| w[r * m + c] * lambda[c]).sum::<f64>()
+            // The solve keeps the generalized velocities' change `x` from the impulses, Σ G·λ: a row's rate
+            // is its free rate, its Jacobian's reading of `x`, and its compliance's share. An impulse's
+            // change moves `x` by its response, n + 5 numbers, where the rows' rates would be m.
+            let moved_by = |lambda: &[f64]| -> Vec<f64> {
+                let mut x = vec![0.0; dim];
+                for (c, &l) in lambda.iter().enumerate() {
+                    if l != 0.0 {
+                        for (v, g) in x.iter_mut().zip(resp_of(c)) {
+                            *v += g * l;
+                        }
+                    }
+                }
+                x
+            };
+            let vel_at = |r: usize, lambda: &[f64], x: &[f64]| {
+                free[r] + space.read(r, x) + soft[r] * lambda[r]
             };
             let pad = cfg.pad.unwrap_or(Pad::cat());
             // A pad row's impulse: λ = h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, by bisection (the right side
@@ -1591,31 +1708,24 @@ impl Aba {
                     _ => 0.0,
                 }
             };
-            // Each row's velocity, kept as the impulses change (a changed impulse adds its column of `w`).
-            let mut vel: Vec<f64> = (0..m).map(|r| vel_of(r, &lambda)).collect();
-            let mut columns = vec![0.0; m * m];
-            for r in 0..m {
-                for c in 0..m {
-                    columns[c * m + r] = w[r * m + c];
-                }
-            }
+            let mut x = moved_by(&lambda);
             // Sets row `r`'s impulse.
-            let set = |r: usize, l: f64, lambda: &mut [f64], vel: &mut [f64]| {
+            let set = |r: usize, l: f64, lambda: &mut [f64], x: &mut [f64]| {
                 let d = l - lambda[r];
                 if d == 0.0 {
                     return;
                 }
                 lambda[r] = l;
-                for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
-                    *v += c * d;
+                for (v, g) in x.iter_mut().zip(resp_of(r)) {
+                    *v += g * d;
                 }
             };
             // The rigid rows' complementarity error: a normal or limit below its target with force, or above
             // it with none, and a sticking tangent's slip.
-            let error = |lambda: &[f64], vel: &[f64]| -> f64 {
+            let error = |lambda: &[f64], x: &[f64]| -> f64 {
                 let mut worst = 0.0f64;
                 for r in 0..m {
-                    let v = vel[r];
+                    let v = vel_at(r, lambda, x);
                     let err = match kinds[r] {
                         Kind::Normal { .. } | Kind::Limit { .. } => {
                             if lambda[r] > 0.0 {
@@ -1643,8 +1753,8 @@ impl Aba {
                         // Inside its box a motor meets its target; at a bound (at the rate it gives) it may
                         // fall short.
                         Kind::Motor { caps, gamma, .. } => {
-                            let wrr = w[r * m + r];
-                            let (lo, hi) = caps.bounds(&*model, v - gamma * lambda[r], &rates);
+                            let wrr = diag[r];
+                            let (lo, hi) = caps.bounds(curve(r), v - gamma * lambda[r]);
                             // How far the row's own update would move its impulse, as a rate: its
                             // shortfall inside the box, nothing at a bound it pushes on, and the
                             // excess of an impulse past a bound at the rate the others leave it.
@@ -1658,53 +1768,59 @@ impl Aba {
             };
             // One projected Gauss–Seidel sweep: each contact's normal then its tangents, each limit and each
             // capped drive.
-            let sweep = |lambda: &mut [f64], vel: &mut [f64]| {
+            let sweep = |lambda: &mut [f64], x: &mut [f64]| {
                 let mut r = 0;
                 while r < m {
                     match kinds[r] {
                         Kind::Normal { .. } | Kind::PadNormal { .. } => {
-                            let wrr = w[r * m + r];
+                            let wrr = diag[r];
+                            let v = vel_at(r, lambda, x);
                             let l = match kinds[r] {
                                 Kind::PadNormal { delta, .. } => {
-                                    pad_impulse(delta, vel[r] - wrr * lambda[r], wrr)
+                                    pad_impulse(delta, v - wrr * lambda[r], wrr)
                                 }
-                                _ => (lambda[r] + (target[r] - vel[r]) / wrr).max(0.0),
+                                _ => (lambda[r] + (target[r] - v) / wrr).max(0.0),
                             };
-                            set(r, l, lambda, vel);
+                            set(r, l, lambda, x);
                             let cone = friction_of(r) * lambda[r];
                             for t in [r + 1, r + 2] {
-                                let l = lambda[t] - vel[t] / w[t * m + t];
-                                set(t, l, lambda, vel);
+                                let l = lambda[t] - vel_at(t, lambda, x) / diag[t];
+                                set(t, l, lambda, x);
                             }
                             let (a, b) = (lambda[r + 1], lambda[r + 2]);
                             let mag = (a * a + b * b).sqrt();
                             if mag > cone {
                                 let scale = if mag > 0.0 { cone / mag } else { 0.0 };
-                                set(r + 1, a * scale, lambda, vel);
-                                set(r + 2, b * scale, lambda, vel);
+                                set(r + 1, a * scale, lambda, x);
+                                set(r + 2, b * scale, lambda, x);
                             }
                             r += 3;
                         }
-                        Kind::Pull { .. } => {
-                            let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
-                            set(r, l, lambda, vel);
-                            r += 1;
-                        }
                         Kind::Held { .. } => {
-                            set(r, target[r], lambda, vel);
+                            set(r, target[r], lambda, x);
                             r += 1;
                         }
                         Kind::Motor { caps, gamma, .. } => {
-                            let wrr = w[r * m + r];
-                            let free = lambda[r] + (target[r] - vel[r]) / wrr;
-                            let rate = vel[r] - gamma * lambda[r];
-                            let l = caps.clamp(&*model, free, lambda[r], rate, wrr - gamma, &rates);
-                            set(r, l, lambda, vel);
+                            let wrr = diag[r];
+                            let v = vel_at(r, lambda, x);
+                            let free = lambda[r] + (target[r] - v) / wrr;
+                            let rate = v - gamma * lambda[r];
+                            let l = caps.clamp(
+                                curve(r),
+                                free,
+                                lambda[r],
+                                rate,
+                                wrr - gamma,
+                                1e-2 * cfg.converged / wrr,
+                            );
+                            set(r, l, lambda, x);
                             r += 1;
                         }
+                        // Pulls and limits.
                         _ => {
-                            let l = (lambda[r] + (target[r] - vel[r]) / w[r * m + r]).max(0.0);
-                            set(r, l, lambda, vel);
+                            let v = vel_at(r, lambda, x);
+                            let l = (lambda[r] + (target[r] - v) / diag[r]).max(0.0);
+                            set(r, l, lambda, x);
                             r += 1;
                         }
                     }
@@ -1724,50 +1840,59 @@ impl Aba {
             let limits: Vec<usize> = (0..m)
                 .filter(|&r| matches!(kinds[r], Kind::Limit { .. } | Kind::Motor { .. }))
                 .collect();
-            let moved = |from: &[f64], to: &[f64], vel: &mut [f64]| {
+            let moved = |from: &[f64], to: &[f64], x: &mut [f64]| {
                 for &r in &limits {
                     let d = to[r] - from[r];
                     if d != 0.0 {
-                        for (v, c) in vel.iter_mut().zip(&columns[r * m..(r + 1) * m]) {
-                            *v += c * d;
+                        for (v, g) in x.iter_mut().zip(resp_of(r)) {
+                            *v += g * d;
                         }
                     }
                 }
             };
+            // The Delassus matrix's block on the limit and motor rows, by their place in `limits`.
+            let nl = limits.len();
+            let mut wl = vec![0.0; nl * nl];
+            for (i, &r) in limits.iter().enumerate() {
+                for (j, &c) in limits.iter().enumerate() {
+                    wl[i * nl + j] = space.read(r, resp_of(c));
+                }
+                wl[i * nl + i] += soft[r];
+            }
             // A row's place in the block: solved, or held: a limit that neither pushes nor is short at 0, a
             // motor whose own update would pass a bound at that bound. A motor's bound moves with its own
             // rate (force–velocity), steeply near rest on a light link, so it is held at the bound
             // linearised in its rate: `Bound(b, s)`, b + s·Δrate.
-            let held = |r: usize, lambda: &[f64], vel: &[f64]| -> BlockRow {
+            let held = |r: usize, lambda: &[f64], x: &[f64]| -> BlockRow {
+                let v = vel_at(r, lambda, x);
                 match kinds[r] {
                     Kind::Motor { caps, gamma, .. } => {
-                        let rate = vel[r] - gamma * lambda[r];
-                        let (lo, hi) = caps.bounds(&*model, rate, &rates);
-                        let free = lambda[r] + (target[r] - vel[r]) / w[r * m + r];
+                        let rate = v - gamma * lambda[r];
+                        let (lo, hi) = caps.bounds(curve(r), rate);
+                        let free = lambda[r] + (target[r] - v) / diag[r];
                         let up = free >= hi;
                         if !up && free > lo {
                             return BlockRow::Solve;
                         }
                         let eps = 1e-6 * rate.abs().max(1.0);
-                        let (lo2, hi2) = caps.bounds(&*model, rate + eps, &rates);
+                        let (lo2, hi2) = caps.bounds(curve(r), rate + eps);
                         if up {
                             BlockRow::Bound(hi, (hi2 - hi) / eps)
                         } else {
                             BlockRow::Bound(lo, (lo2 - lo) / eps)
                         }
                     }
-                    _ if lambda[r] > 0.0 || vel[r] < target[r] - cfg.converged => BlockRow::Solve,
+                    _ if lambda[r] > 0.0 || v < target[r] - cfg.converged => BlockRow::Solve,
                     _ => BlockRow::Zero,
                 }
             };
-            let block = |lambda: &mut Vec<f64>, vel: &mut Vec<f64>| -> bool {
+            let block = |lambda: &mut Vec<f64>, x: &mut Vec<f64>| -> bool {
                 if limits.is_empty() {
                     return false;
                 }
-                let before = error(lambda, vel);
-                let mut state: Vec<BlockRow> =
-                    limits.iter().map(|&r| held(r, lambda, vel)).collect();
-                let (mut cur, mut cvel) = (lambda.clone(), vel.clone());
+                let before = error(lambda, x);
+                let mut state: Vec<BlockRow> = limits.iter().map(|&r| held(r, lambda, x)).collect();
+                let (mut cur, mut cx) = (lambda.clone(), x.clone());
                 for _ in 0..cfg.active_set_passes {
                     let mut next = cur.clone();
                     for (k, &r) in limits.iter().enumerate() {
@@ -1775,15 +1900,18 @@ impl Aba {
                             next[r] = 0.0;
                         }
                     }
-                    let mut nvel = cvel.clone();
-                    moved(&cur, &next, &mut nvel);
+                    let mut nx = cx.clone();
+                    moved(&cur, &next, &mut nx);
                     let ks: Vec<usize> = (0..limits.len())
                         .filter(|&k| state[k] != BlockRow::Zero)
                         .collect();
                     let set: Vec<usize> = ks.iter().map(|&k| limits[k]).collect();
                     let step = if ks.iter().all(|&k| state[k] == BlockRow::Solve) {
-                        let rhs = set.iter().map(|&r| target[r] - nvel[r]).collect();
-                        cholesky_solve(&w, m, &set, rhs)
+                        let rhs = set
+                            .iter()
+                            .map(|&r| target[r] - vel_at(r, &next, &nx))
+                            .collect();
+                        cholesky_solve(&wl, nl, &ks, rhs)
                     } else {
                         // A held motor's row: λ + Δλ = b + s·(Σ W·Δλ − γ·Δλ), its rate's change.
                         let n = set.len();
@@ -1795,17 +1923,17 @@ impl Aba {
                                     let Kind::Motor { gamma, .. } = kinds[r] else {
                                         unreachable!()
                                     };
-                                    for (j, &c) in set.iter().enumerate() {
-                                        a[i * n + j] = -slope * w[r * m + c];
+                                    for (j, &c) in ks.iter().enumerate() {
+                                        a[i * n + j] = -slope * wl[k * nl + c];
                                     }
                                     a[i * n + i] += 1.0 + slope * gamma;
                                     rhs[i] = b - next[r];
                                 }
                                 _ => {
-                                    for (j, &c) in set.iter().enumerate() {
-                                        a[i * n + j] = w[r * m + c];
+                                    for (j, &c) in ks.iter().enumerate() {
+                                        a[i * n + j] = wl[k * nl + c];
                                     }
-                                    rhs[i] = target[r] - nvel[r];
+                                    rhs[i] = target[r] - vel_at(r, &next, &nx);
                                 }
                             }
                         }
@@ -1815,14 +1943,13 @@ impl Aba {
                     for (k, &r) in set.iter().enumerate() {
                         next[r] += step[k];
                     }
-                    moved(&base, &next, &mut nvel);
-                    let now: Vec<BlockRow> =
-                        limits.iter().map(|&r| held(r, &next, &nvel)).collect();
+                    moved(&base, &next, &mut nx);
+                    let now: Vec<BlockRow> = limits.iter().map(|&r| held(r, &next, &nx)).collect();
                     let settled = now
                         .iter()
                         .zip(&state)
                         .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
-                    (cur, cvel, state) = (next, nvel, now);
+                    (cur, cx, state) = (next, nx, now);
                     if settled {
                         break;
                     }
@@ -1832,16 +1959,17 @@ impl Aba {
                 for &r in &limits {
                     next[r] = match kinds[r] {
                         Kind::Motor { caps, gamma, .. } => {
-                            let (lo, hi) = caps.bounds(&*model, cvel[r] - gamma * cur[r], &rates);
+                            let rate = vel_at(r, &cur, &cx) - gamma * cur[r];
+                            let (lo, hi) = caps.bounds(curve(r), rate);
                             cur[r].clamp(lo, hi)
                         }
                         _ => cur[r].max(0.0),
                     };
                 }
-                let mut nvel = cvel;
-                moved(&cur, &next, &mut nvel);
-                if error(&next, &nvel) < before {
-                    (*lambda, *vel) = (next, nvel);
+                let mut nx = cx;
+                moved(&cur, &next, &mut nx);
+                if error(&next, &nx) < before {
+                    (*lambda, *x) = (next, nx);
                     true
                 } else {
                     false
@@ -1849,18 +1977,18 @@ impl Aba {
             };
             let mut swept = 0;
             while swept < cfg.iterations {
-                sweep(&mut lambda, &mut vel);
+                sweep(&mut lambda, &mut x);
                 swept += 1;
                 self.sweeps += 1;
-                if error(&lambda, &vel) < cfg.converged {
+                if error(&lambda, &x) < cfg.converged {
                     break;
                 }
                 if cfg.limit_block_every > 0
                     && swept.is_multiple_of(cfg.limit_block_every)
-                    && block(&mut lambda, &mut vel)
+                    && block(&mut lambda, &mut x)
                 {
                     self.solves += 1;
-                    if error(&lambda, &vel) < cfg.converged {
+                    if error(&lambda, &x) < cfg.converged {
                         break;
                     }
                 }
@@ -1870,14 +1998,22 @@ impl Aba {
             // rate it reaches, as a sweep puts it.
             for r in 0..m {
                 if let Kind::Motor { caps, gamma, .. } = kinds[r] {
-                    let rate = vel[r] - gamma * lambda[r];
-                    let rigid = w[r * m + r] - gamma;
-                    let l = caps.clamp(&*model, lambda[r], lambda[r], rate, rigid, &rates);
-                    set(r, l, &mut lambda, &mut vel);
+                    let rate = vel_at(r, &lambda, &x) - gamma * lambda[r];
+                    let rigid = diag[r] - gamma;
+                    let l = caps.clamp(
+                        curve(r),
+                        lambda[r],
+                        lambda[r],
+                        rate,
+                        rigid,
+                        1e-2 * cfg.converged / diag[r],
+                    );
+                    set(r, l, &mut lambda, &mut x);
                 }
             }
-            exact = (0..m).map(|r| vel_of(r, &lambda)).collect();
-            self.residual = error(&lambda, &exact);
+            let x = moved_by(&lambda);
+            exact = (0..m).map(|r| vel_at(r, &lambda, &x)).collect();
+            self.residual = error(&lambda, &x);
             if muscles.is_empty() || self.relinearised >= RELINEARISE_MAX {
                 break;
             }
@@ -1889,11 +2025,9 @@ impl Aba {
             for (r, kind) in kinds.iter().enumerate() {
                 match *kind {
                     Kind::Pull { pull, gamma } if pull >= first => {
-                        v_end[pull - first] = gamma * lambda[r] - vel_of(r, &lambda);
+                        v_end[pull - first] = gamma * lambda[r] - exact[r];
                     }
-                    Kind::Held { pull } if pull >= first => {
-                        v_end[pull - first] = -vel_of(r, &lambda)
-                    }
+                    Kind::Held { pull } if pull >= first => v_end[pull - first] = -exact[r],
                     _ => {}
                 }
             }
@@ -1930,7 +2064,8 @@ impl Aba {
                     *kind = Kind::Held { pull };
                     0.0
                 };
-                w[r * m + r] += gamma - old;
+                soft[r] = gamma;
+                diag[r] += gamma - old;
             }
         }
         self.apply_rows(rows.iter().zip(lambda.iter().copied()));
@@ -1946,7 +2081,7 @@ impl Aba {
             }
             if let Kind::Motor { joint, caps, gamma } = *kind {
                 self.warm_motors.push((joint, *l));
-                let (lo, hi) = caps.bounds(&*model, exact[r] - gamma * l, &rates);
+                let (lo, hi) = caps.bounds(curve(r), exact[r] - gamma * l);
                 let tol = 1e-9 * h;
                 self.capped[joint] = *l >= hi - tol || *l <= lo + tol;
                 self.drive_torque[joint] = *l / h;
@@ -1964,6 +2099,7 @@ impl Aba {
                 self.paw_forces[leg] += (nrm * l[0] + t1 * l[1] + t2 * l[2]) / h;
             }
         }
+        drop(curves);
         self.cap_rates = rates;
     }
 
@@ -2177,6 +2313,7 @@ mod tests {
         use crate::physcat::aba::harness;
         use crate::physcat::body::BODY;
         let dt = 1.0 / 240.0;
+        crate::physcat::aba::caps::fill_now();
         for (name, tree) in [("18", Tree::cat()), ("31", Tree::anatomy31())] {
             for (label, turn) in [("standing", 0.0f64), ("side", 90.0), ("back", 175.0)] {
                 let ground = vec![crate::physcat::plant::ground()];
@@ -2234,7 +2371,7 @@ mod tests {
                     aba.step(dt);
                 }
                 let mut best = f64::MAX;
-                let (mut sweeps, mut residuals) = (0, Vec::new());
+                let (mut sweeps, mut residuals, mut pen) = (0, Vec::new(), 0.0f64);
                 for round in 0..4 {
                     let t = std::time::Instant::now();
                     for a in &tape {
@@ -2243,6 +2380,7 @@ mod tests {
                         if round == 0 {
                             sweeps += a.sweeps;
                             residuals.push(a.residual);
+                            pen = pen.max(a.max_penetration);
                         }
                     }
                     best = best.min(t.elapsed().as_secs_f64());
@@ -2255,14 +2393,62 @@ mod tests {
                 residuals.sort_by(f64::total_cmp);
                 let (n, frames) = (residuals.len(), tape.len() as f64 / 4.0);
                 println!(
-                    "{name} {label}: {:.3} ms/frame | sweeps {:.1} | residual median {:.5} p90 {:.5} worst {:.4}",
+                    "{name} {label}: {:.3} ms/frame | sweeps {:.1} | residual median {:.5} p90 {:.5} worst {:.4} | penetration {:.2} mm",
                     (best - copy) * 1e3 / frames,
                     sweeps as f64 / n as f64,
                     residuals[n / 2],
                     residuals[n * 9 / 10],
                     residuals[n - 1],
+                    pen * 1e3,
                 );
             }
+        }
+    }
+
+    /// The batched response is the one-row response to the bit, for every lane of a part-filled batch.
+    #[test]
+    fn batched_response_is_the_single_one() {
+        let ground = vec![crate::physcat::plant::ground()];
+        let mut aba = super::super::harness::stance(
+            Tree::anatomy31(),
+            Settings::default(),
+            ground,
+            Vec3::ZERO,
+        );
+        for _ in 0..10 {
+            aba.step(1.0 / 240.0);
+        }
+        let n = aba.n();
+        let order: Vec<usize> = (1..n).collect();
+        let dim = 6 + order.len();
+        let jobs: Vec<(usize, Force, f64)> = (1..n)
+            .step_by(7)
+            .map(|l| {
+                let f = Force::at(
+                    DVec3::new(0.3, -1.0, 0.2 * l as f64),
+                    DVec3::new(0.0, 0.01, 0.02),
+                );
+                (l, f, 0.1 * l as f64)
+            })
+            .collect();
+        assert_ne!(jobs.len() % 4, 0, "a part-filled batch");
+        let batch = aba.respond_batch(&jobs, &order, dim);
+        let (mut u, mut dv, mut dq) = (vec![0.0; n], vec![Motion::ZERO; n], vec![0.0; n]);
+        for (k, &(link, force, torque)) in jobs.iter().enumerate() {
+            aba.respond_along(link, force, torque, &order, &mut u, &mut dv, &mut dq);
+            let root = [dv[0].w, dv[0].v].map(|v| v.to_array()).concat();
+            let single: Vec<f64> = root
+                .into_iter()
+                .chain(order.iter().map(|&i| dq[i]))
+                .collect();
+            let got = &batch[k * dim..(k + 1) * dim];
+            assert!(
+                got.iter()
+                    .zip(&single)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "job {k} on link {link}"
+            );
+            assert!(single.iter().all(|v| v.is_finite()));
         }
     }
 

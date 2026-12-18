@@ -56,6 +56,22 @@ pub trait CapModel: Debug + Send + Sync {
     ) -> [f64; 2] {
         self.caps(link, group, theta, theta_dot, activation)
     }
+
+    /// `caps_moving` at `theta` with the other hinges at `rates`, as a function of this hinge's rate
+    /// alone, giving the same values: for a solve that reads one hinge's caps at many of its rates, so what
+    /// the rate does not change is worked out once.
+    fn by_rate<'a>(
+        &'a self,
+        link: usize,
+        group: Group,
+        theta: f64,
+        activation: f64,
+        rates: &'a [f64],
+    ) -> Box<dyn Fn(f64) -> [f64; 2] + 'a> {
+        Box::new(move |theta_dot| {
+            self.caps_moving(link, group, theta, theta_dot, activation, rates)
+        })
+    }
 }
 
 /// Which cap model a plant uses.
@@ -139,7 +155,7 @@ pub(super) struct HillHinge {
 
 /// The table a hinge's full-activation caps are read from, in Hill's angle (`TABLE_ANGLE_STEP` from 0 to
 /// π) and rate (steps of `TABLE_RATE_STEP` in asinh(q̇ / `TABLE_RATE_SCALE`), to ± `TABLE_RATE_NODES`
-/// steps): all filled when the first `HillCaps` is made (`prefill`), and bilinear between nodes [E: a Hill
+/// steps): filled from when the first `HillCaps` is made (`prefill`), and bilinear between nodes [E: a Hill
 /// cap call costs about 10 µs, the solver asks for each capped hinge's twice a substep].
 const TABLE_ANGLE_STEP: f64 = 2.0 * std::f64::consts::PI / 180.0;
 const TABLE_ANGLES: usize = 91;
@@ -250,36 +266,89 @@ pub struct HillCaps {
 /// A leg's hinges by Hill joint: the tree's link turning it and its slope.
 type Leg = [Option<(usize, f64)>; 5];
 
-/// Fill every node of `GROUPS`' tables, on all cores, once: a cat's first fall then reads no cold node
-/// [E: a lazily filled node cost about 0.1 ms, and a cold fallen cat fills hundreds a frame].
+/// How far from a hinge's standing node `prefill` fills before it returns, in angle nodes then rate nodes
+/// (±16°, and ±2.35 rad/s at the hinge's own rate): a standing or walking cat reads only these, about 5% of
+/// the nodes [E: the game's 2 s load rule; the full fill took 1.6–3.6 s at load, 4 to 16 cores].
+const NEAR_ANGLES: usize = 8;
+const NEAR_RATES: usize = 8;
+
+/// Fill `GROUPS`' tables, once: the nodes near each hinge's standing pose (`NEAR_ANGLES`, `NEAR_RATES`) on
+/// all cores before returning, then the rest on background threads nearest first, leaving a core to the
+/// game. A node read before it is filled is computed by its reader, as `table_node` does; the values are
+/// the same whoever fills them [E: a lazily filled node cost about 0.1 ms, and a cold fallen cat reads
+/// hundreds a frame].
 fn prefill() {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
-        let nodes: Vec<_> = GROUPS
+        let rates = 2 * TABLE_RATE_NODES + 1;
+        let mut nodes: Vec<_> = GROUPS
             .iter()
             .flat_map(|(_, hinge, tables)| {
+                let stand = (hinge.rest[hinge.joint.index()] / TABLE_ANGLE_STEP).round() as usize;
                 hinge
                     .parts
                     .iter()
                     .zip(tables)
                     .flat_map(move |(part, table)| {
-                        (0..table.0.len()).map(move |i| (hinge, part.as_slice(), table, i))
+                        (0..table.0.len()).map(move |i| {
+                            let a = (i / rates).abs_diff(stand);
+                            let r = (i % rates).abs_diff(TABLE_RATE_NODES);
+                            // Rings around the standing node, scaled so the near box is ring 0.
+                            let ring = (a.saturating_sub(1) / NEAR_ANGLES)
+                                .max(r.saturating_sub(1) / NEAR_RATES);
+                            let near = a <= NEAR_ANGLES && r <= NEAR_RATES;
+                            (
+                                !near as usize * (1 + ring),
+                                hinge,
+                                part.as_slice(),
+                                table,
+                                i,
+                            )
+                        })
                     })
             })
             .collect();
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        std::thread::scope(|scope| {
-            for t in 0..threads {
+        // Stable, so each ring keeps every group's nodes interleaved below.
+        nodes.sort_by_key(|n| n.0);
+        let split = nodes.partition_point(|n| n.0 == 0);
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let fill =
+            |nodes: &[(usize, &HillHinge, &[usize], &Table, usize)], t: usize, threads: usize| {
                 // Interleaved, so each thread gets every group's costly and cheap nodes alike.
-                let nodes = &nodes;
-                scope.spawn(move || {
-                    for &(hinge, part, table, i) in nodes.iter().skip(t).step_by(threads) {
-                        hinge.table_node(part, table, i);
-                    }
-                });
+                for &(_, hinge, part, table, i) in nodes.iter().skip(t).step_by(threads) {
+                    hinge.table_node(part, table, i);
+                }
+            };
+        let (near, far) = nodes.split_at(split);
+        std::thread::scope(|scope| {
+            for t in 0..cores {
+                scope.spawn(move || fill(near, t, cores));
             }
         });
+        let far: std::sync::Arc<[_]> = far.into();
+        let threads = cores.saturating_sub(1).max(1);
+        for t in 0..threads {
+            let far = std::sync::Arc::clone(&far);
+            std::thread::Builder::new()
+                .name("cap-tables".into())
+                .spawn(move || fill(&far, t, threads))
+                .expect("a cap-table thread");
+        }
     });
+}
+
+/// Every node of `GROUPS`' tables, filled now on this thread where the background has not reached it: for
+/// measurements that must not share the cores with the fill.
+#[cfg(test)]
+pub(crate) fn fill_now() {
+    prefill();
+    for (_, hinge, tables) in GROUPS.iter() {
+        for (part, table) in hinge.parts.iter().zip(tables) {
+            for i in 0..table.0.len() {
+                hinge.table_node(part, table, i);
+            }
+        }
+    }
 }
 
 impl HillCaps {
@@ -436,6 +505,64 @@ impl HillHinge {
         [(-tau[0]).max(0.0), tau[1].max(0.0)]
     }
 
+    /// `hinge_caps` from `tables` at full activation, at `theta` with the leg's other joints at Hill rates
+    /// `others`, as a function of the hinge's rate: each two-joint unit's moment arms at this angle are
+    /// read once, and its rate here (`part_rate`) summed from them in the same order, so the values are
+    /// `hinge_caps`'s to the bit.
+    fn table_by_rate(
+        &'static self,
+        theta: f64,
+        others: [f64; 5],
+        tables: &'static [Table],
+    ) -> Box<dyn Fn(f64) -> [f64; 2]> {
+        let j = self.joint.index();
+        let q = self.rest[j] + self.slope * theta;
+        let mut angles = self.rest;
+        angles[j] = q;
+        // By part: for a lone two-joint unit with an arm here, its arms (joint, value) in its own order.
+        let arms: Vec<Option<Vec<(usize, f64)>>> = self
+            .parts
+            .iter()
+            .map(|part| {
+                let [m] = part.as_slice() else {
+                    return None;
+                };
+                let m = &hill::model().muscles[*m];
+                let arms: Vec<(usize, f64)> = m
+                    .arms
+                    .iter()
+                    .map(|a| (a.joint.index(), a.shape.arm(angles[a.joint.index()])))
+                    .collect();
+                let here: f64 = arms.iter().filter(|(k, _)| *k == j).map(|(_, a)| *a).sum();
+                (here != 0.0).then_some(arms)
+            })
+            .collect();
+        Box::new(move |theta_dot| {
+            let mut rates = others;
+            rates[j] = self.slope * theta_dot;
+            let mut tau = [0.0; 2];
+            for ((part, table), arms) in self.parts.iter().zip(tables).zip(&arms) {
+                let rate = match arms {
+                    Some(arms) => {
+                        let here: f64 = arms.iter().filter(|(k, _)| *k == j).map(|(_, a)| *a).sum();
+                        let speed = -arms.iter().map(|(k, a)| a * rates[*k]).sum::<f64>();
+                        -speed / here
+                    }
+                    None => rates[j],
+                };
+                let t = self.table_read(part, table, q, rate);
+                tau = [tau[0] + t[0], tau[1] + t[1]];
+            }
+            let [closing, opening] = [(-tau[0]).max(0.0), tau[1].max(0.0)];
+            let scale = self.slope.abs();
+            if self.slope > 0.0 {
+                [closing * scale, opening * scale]
+            } else {
+                [opening * scale, closing * scale]
+            }
+        })
+    }
+
     /// `table`'s node `i` (angle node by rate node) for `part`, computed the first time it is read.
     fn table_node(&self, part: &[usize], table: &Table, i: usize) -> [f64; 2] {
         *table.0[i].get_or_init(|| {
@@ -519,6 +646,25 @@ impl CapModel for HillCaps {
         let (_, hinge, tables) = &GROUPS[*k];
         let others = leg_rates(leg, rates);
         hinge.hinge_caps(theta, theta_dot, others, activation, Some(tables))
+    }
+
+    fn by_rate<'a>(
+        &'a self,
+        link: usize,
+        group: Group,
+        theta: f64,
+        activation: f64,
+        rates: &'a [f64],
+    ) -> Box<dyn Fn(f64) -> [f64; 2] + 'a> {
+        match self.hinges.get(link).and_then(Option::as_ref) {
+            Some((k, leg)) if activation == 1.0 => {
+                let (_, hinge, tables) = &GROUPS[*k];
+                hinge.table_by_rate(theta, leg_rates(leg, rates), tables)
+            }
+            _ => Box::new(move |theta_dot| {
+                self.caps_moving(link, group, theta, theta_dot, activation, rates)
+            }),
+        }
     }
 }
 
