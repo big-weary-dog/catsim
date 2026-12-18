@@ -44,7 +44,7 @@ fn stride_hz(v: f64) -> f64 {
 }
 
 /// Reward terms the trainer weights.
-const TERMS: [&str; 16] = [
+const TERMS: [&str; 17] = [
     "vx",           // speed along the asked heading (to the goal, else the start's), m/s
     "vz",           // speed across it, m/s
     "height",       // trunk height over its standing height
@@ -61,6 +61,7 @@ const TERMS: [&str; 16] = [
     "stance_speed", // Σ over paws in the clock's stance window of the paw's horizontal speed, m/s
     "swing_load", // Σ over paws in the clock's swing window of their load, body weights (each ≤ 1)
     "reached", // goals reached this step (within `REACH_M`)
+    "over_cap", // Σ over the step's substeps and hinges of how far the delivered torque passes its cap (ratio − 1)
 ];
 
 /// A goal counts as reached within this distance of the trunk's centre, m (on the floor plane).
@@ -221,6 +222,8 @@ struct Env {
     was_down: [bool; 4],
     /// Self-check: worst torque over cap, hinge-steps over cap, checked.
     worst: f64,
+    /// This step's Σ of (delivered torque / cap − 1) where above 1, for the `over_cap` term.
+    excess: f64,
     over: u64,
     over_law: u64,
     checked: u64,
@@ -364,6 +367,7 @@ impl Env {
     fn step(&mut self, setup: &Setup, act: &[f32], terms: &mut [f32]) -> (bool, bool) {
         let a: Vec<f64> = act.iter().map(|x| f64::from(*x).clamp(-1.0, 1.0)).collect();
         let mut power = 0.0;
+        self.excess = 0.0;
         let mut saturated = 0.0;
         for _ in 0..DECIMATION {
             // No force from outside the cat: nothing may be applied to any body (the env never sets one).
@@ -474,6 +478,7 @@ impl Env {
             stance_speed,
             swing_load,
             reached,
+            self.excess,
         ]) {
             *d = x as f32;
         }
@@ -561,6 +566,7 @@ impl Env {
             }
             if tau.abs() > 1e-3 {
                 self.worst = self.worst.max(ratio);
+                self.excess += (ratio - 1.0).max(0.0);
             }
         }
     }
@@ -624,6 +630,7 @@ fn main() {
             air: [0.0; 4],
             was_down: [true; 4],
             worst: 0.0,
+            excess: 0.0,
             over: 0,
             over_law: 0,
             checked: 0,

@@ -217,6 +217,7 @@ def reward(terms, names, stage):
         - stage.get("periodic", 0.0) * (t["stance_speed"] + t["swing_load"])
         + stage["style"] * t["contact_ok"]
         + stage.get("reach", 0.0) * t["reached"]
+        - stage.get("cap", 0.0) * t["over_cap"]
     )
     return r
 
