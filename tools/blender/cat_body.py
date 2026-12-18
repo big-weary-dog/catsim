@@ -147,9 +147,9 @@ def skin_graph(joints, reference):
     """The skin modifier's graph. Nodes are (game point, (radius, radius)); edges are (a, b, bones), where
     `bones` are the only bones that may weigh on the skin nearest that edge (see `limit_weights`).
 
-    The trunk and tail are one chain. The neck and head, each leg and each ear are chains of their own
-    that start inside the body: the skin modifier folds the skin where a branch leaves a node, so
-    `build_body` unites the parts with a smooth union of their distance fields instead."""
+    The trunk, the tail, the neck and head, each leg and each ear are chains of their own that start
+    inside the body: the skin modifier folds the skin where a branch leaves a node, so `build_body`
+    unites the parts with a smooth union of their distance fields instead."""
     j = joints
     nodes = []
     edges = []
@@ -526,12 +526,13 @@ BAND_VOXELS = 12
 
 def part_kind(names):
     """A skin-graph part's kind, from the bones of all its edges."""
+    # The tail's root edge also names the pelvis, so the tail is told apart first.
+    if "tail_" in names:
+        return "tail"
     if "pelvis" in names:
         return "trunk"
     if "ear_" in names:
         return "ear"
-    if "tail_" in names:
-        return "tail"
     if any(k in names for k in ("radius_", "tibia_", "scapula_")):
         return "leg"
     return "neck"
