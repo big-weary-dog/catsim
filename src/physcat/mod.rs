@@ -118,6 +118,11 @@ pub enum Perturbation {
     Platform(Vec3),
     /// A steady horizontal force on the trunk's centre of mass for `TOW_S`, in body weights along it.
     Tow(Vec3),
+    /// The wrench probe: a force added to the stance QP's target for `PROBE_S`, in body weights (world). Only
+    /// the controller sees it; the plant is untouched.
+    Bias(Vec3),
+    /// The stance hinges' damper zeroed (c = 0, θ̇_ref = 0) for `PROBE_S`: the probe's diagnostic arm.
+    Undamped,
 }
 
 impl Perturbation {
@@ -127,6 +132,8 @@ impl Perturbation {
             Perturbation::Push(_) => 1.0 / PHYSICS_HZ as f32,
             Perturbation::Platform(_) => PLATFORM_S,
             Perturbation::Tow(_) => TOW_S,
+            Perturbation::Bias(_) => PROBE_S,
+            Perturbation::Undamped => PROBE_S,
         }
     }
 }
@@ -144,6 +151,21 @@ pub const PLATFORM_S: f32 = 0.370;
 pub const PLATFORM_PEAK_MPS: f32 = 0.15;
 /// `p-walk`'s speed, m/s: where the reference's walk bands are measured (`walk_*_at_0.6`).
 pub const WALK_MPS: f32 = 0.6;
+
+/// When `p-start`'s v* leaves 0, s.
+pub const START_S: f32 = 3.0;
+/// How long after v* first asks for travel the start may take to release, s [E]: about one walk stride
+/// period, the time a cat at rest takes to start walking on the cue. G-start fails a later release, and P1
+/// scores one as a fall at the ask.
+pub const START_DEADLINE_S: f32 = 1.0;
+/// How long each wrench-probe step lasts, s, and its size, BW [E]: as big as the tow, long enough to see
+/// the realised force settle under the slow balance loops.
+pub const PROBE_S: f32 = 0.3;
+pub const PROBE_BW: f32 = 0.1;
+/// When the probe scenes' steps begin, s (after the drop has settled, as p-stand's quiet window).
+pub const PROBE_AT: [f32; 4] = [10.0, 12.0, 14.0, 16.0];
+/// The crawl scene's v*, m/s: the walk table's slowest row.
+pub const CRAWL_MPS: f32 = 0.2;
 
 /// The ground's long axis, +X, as a yaw (0 faces −Z, as the game's): a scene that travels heads this way,
 /// its ψ* = 0 (design §6), and the cat starts facing it.
@@ -231,6 +253,48 @@ pub fn scene(name: &str) -> Scene {
             ],
             speed: Vec::new(),
             yaw: 0.0,
+        },
+        // The start (coupling amendment §8): 3 s standing, then v* ramps 0 → 0.6 m/s over 1 s, held to 15 s.
+        "p-start" => Scene {
+            name: "p-start",
+            seconds: 15.0,
+            perturbations: Vec::new(),
+            speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 1.0, WALK_MPS)],
+            yaw: COURSE_YAW,
+        },
+        // The wrench probe (a measurement): standing, then the QP's target stepped by ±`PROBE_BW` across and
+        // along the course, one at a time; `-undamped` zeroes the stance damper through each step.
+        "p-probe" | "p-probe-undamped" => {
+            let undamped = name == "p-probe-undamped";
+            let steps = [Vec3::X, Vec3::NEG_X, Vec3::NEG_Z, Vec3::Z];
+            let mut perturbations: Vec<(f32, Perturbation)> = PROBE_AT
+                .iter()
+                .zip(steps)
+                .map(|(at, d)| (*at, Perturbation::Bias(d * PROBE_BW)))
+                .collect();
+            if undamped {
+                perturbations.extend(PROBE_AT.iter().map(|at| (*at, Perturbation::Undamped)));
+            }
+            Scene {
+                name: if undamped {
+                    "p-probe-undamped"
+                } else {
+                    "p-probe"
+                },
+                seconds: PROBE_AT[3] + 1.0,
+                perturbations,
+                speed: Vec::new(),
+                yaw: 0.0,
+            }
+        }
+        // The crawl (walk-start review step 1's check): 3 s standing, then v* = 0.2 m/s, the walk table's
+        // slowest row, to 40 s: about 20 strides at its 1.4 s period after the start. A measurement scene.
+        "p-crawl" => Scene {
+            name: "p-crawl",
+            seconds: 40.0,
+            perturbations: Vec::new(),
+            speed: vec![(0.0, 0.0), (START_S, 0.0), (START_S + 0.5, CRAWL_MPS)],
+            yaw: COURSE_YAW,
         },
         // A steady walk: 0.6 m/s along the course for 40 s, from the drop.
         "p-walk" => Scene {
@@ -372,6 +436,16 @@ pub struct Trace {
     pub gravity_limited: bool,
     /// Per segment: (Jᵀ F + g, the cap that way) for the QP's hinges, N·m.
     pub held: Vec<(f32, f32)>,
+    /// Each paw's filtered load n̂, BW (design §3.2).
+    pub filtered: [f64; 4],
+    /// The start's last release: its shift, n̂ at it and s (coupling amendment §4.2).
+    pub released: Option<(control::Start, f64, f32)>,
+    /// The scheduler's events this step, each leg's placement target (its contact in stance), the
+    /// extrapolated centre of mass (x–z) and F_x* (BW).
+    pub events: Vec<gait::Logged>,
+    pub planned: [Vec3; 4],
+    pub xcom: Vec2,
+    pub drive: f32,
     /// What the controller sensed of the segments, and the commands it gave.
     pub segments: Vec<SegmentState>,
     pub commands: Vec<Option<Command>>,
@@ -708,6 +782,23 @@ impl Harness {
         let t = self.step as f32 / PHYSICS_HZ as f32;
         let segments = self.plant.states();
         let intent = self.scene.intent(t);
+        let active = |p: &Perturbation, at: f32| (0.0..p.seconds()).contains(&(t - at));
+        self.controller.probe = self
+            .scene
+            .perturbations
+            .iter()
+            .filter_map(|(at, p)| match p {
+                Perturbation::Bias(f) if active(p, *at) => Some(*f),
+                _ => None,
+            })
+            .sum::<Vec3>()
+            * BODY.total_mass
+            * 9.81;
+        self.controller.undamped = self
+            .scene
+            .perturbations
+            .iter()
+            .any(|(at, p)| matches!(p, Perturbation::Undamped) && active(p, *at));
         self.commands = self.controller.step(
             &Sensed {
                 segments: segments.clone(),
@@ -771,6 +862,12 @@ impl Harness {
             drive_integral: c.drive_integral,
             gravity_limited: c.gravity_limited,
             held: c.held.clone(),
+            filtered: c.filtered,
+            released: c.released,
+            events: c.gait.events().to_vec(),
+            planned: c.planned,
+            xcom: c.xcom,
+            drive: c.drive,
             commands: self.commands.clone(),
             segments,
         });

@@ -504,3 +504,19 @@ translation or its stop: the cat's inertia carried by friction before the latera
 - The overdamped-damping fit uses the slow pole of the release, c = k/λ + I·λ. That fit is valid only for
   ζ ≫ 1. Rows with ζ < 1 use the gate's two-pole fit at the substep rate.
 - All costs are from a shared, loaded desktop, ±30 % as in PR #67.
+
+## Not carried from physcat-gait-start
+
+physcat-gait-start's branch changed this engine and the stand's stance law together with the walk start. Its
+get-up gates (`getup_ingame_postures`, `getup_ingame_live_scenarios`) and `axial_stand_and_push` failed on that
+mix, so the start landed without them:
+
+- the θ̇_ref fix in the motor's damping and its ankle and harness changes;
+- the stance-law core: the delayed loops' crossover cap, the wrench's own body damping, the θ̇_ref stance form;
+- free fall's zero hinge weight and the off-ground stance damping (4f72223);
+- the side-tip resize, the retuned gains and the tighter `Gains::feasible` bounds.
+
+The start's own terms (the stance normal floor, the lumbar's damping, the legs' reach, the sway, the per-girdle
+placement and the lateral anti-windup) act only while the cat is asked to walk, so a stand, a push's recovery
+step, a fall and a get-up run as on main, bit for bit on a traced get-up run. Each dropped piece comes back
+only with those gates passing.
