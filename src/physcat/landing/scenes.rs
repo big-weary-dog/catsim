@@ -3,8 +3,9 @@
 //! ground or over a ledge whose edge is `LEDGE_EDGE_M` ahead of where its fore paws touch down in the flat drop.
 //!
 //! It also runs, reported but not gated (`MOTION_MEASURED_UNTIL`), forward landings (`p-land-forward`,
-//! `FORWARD_MPS` from `FORWARD_M`) and a ledge catch (`p-land-catch`, `CATCH_*`: fore paws on the edge, hind
-//! paws hanging).
+//! `FORWARD_MPS` from `FORWARD_M`), a ledge catch (`p-land-catch`, `CATCH_*`: fore paws on the edge, hind
+//! paws hanging) and the jump onto the 0.25 m ledge handed to the landing once settled (`p-land-jumped`,
+//! `JUMP_*`).
 //!
 //! `landing_gates` runs every drop and asserts the gates; `landing_report` (ignored, with
 //! `PHYSCAT_LANDING_OUT` set) writes the table and the side-view clips:
@@ -50,6 +51,13 @@ pub const CATCH_IN_M: f64 = 0.06;
 pub const CATCH_ABOVE_M: f64 = 0.01;
 pub const CATCH_PITCH_RAD: f64 = 0.6;
 pub const CATCH_MPS: f64 = 0.5;
+/// The jumped scene (`p-land-jumped`): the jump module's first ledge (`Plan::ledge_25`, 0.25 m high, its face
+/// `JUMP_GAP_M` ahead of the standing fore paws as the jump's own tests place it), handed to the landing
+/// `JUMP_SETTLE_S` after the jump's first touch on the top: settled, sitting back on folded hind legs with the
+/// trunk pitched and the paws at uneven heights [E: from the jump's run].
+pub const JUMP_TOP_M: f64 = 0.25;
+pub const JUMP_GAP_M: f64 = 0.10;
+pub const JUMP_SETTLE_S: f64 = 0.45;
 /// The jump's gate G4c: both hind paws on the top within this of the fore paws, s (jump design §7).
 pub const HIND_ON_TOP_S: f64 = 0.5;
 /// Every drop runs this long after its first touchdown, s.
@@ -80,6 +88,8 @@ pub enum Surface {
     Ledge,
     /// The ledge catch: fore paws on the ledge's edge, hind paws hanging below it.
     Catch,
+    /// The jump onto a 0.25 m ledge (`p-jump-ledge-25`), handed to the landing once it has settled on the top.
+    Jumped,
 }
 
 impl Surface {
@@ -89,6 +99,7 @@ impl Surface {
             Surface::Flat => 0.0,
             Surface::Ledge => LEDGE_TOP_M,
             Surface::Catch => CATCH_TOP_M,
+            Surface::Jumped => JUMP_TOP_M,
         }
     }
 
@@ -97,6 +108,7 @@ impl Surface {
             Surface::Flat => "flat",
             Surface::Ledge => "ledge",
             Surface::Catch => "catch",
+            Surface::Jumped => "jumped",
         }
     }
 }
@@ -247,6 +259,43 @@ pub fn release_catch(settings: Settings) -> (Aba, f64) {
     (aba, edge)
 }
 
+/// The jumped scene's start (`JUMP_*`): the jump onto the 0.25 m ledge run to `JUMP_SETTLE_S` after its first
+/// touch on the top, on the jump's own engine settings.
+pub fn release_jumped() -> Aba {
+    use crate::physcat::jump::{self, Phase, Plan};
+    let plan = Plan::ledge_25();
+    let front = {
+        let mut a = jump::spawn(Settings::default(), vec![jump::ground()], 0.0, 0.0, 0.0);
+        let p = jump::measure::paws(&mut a);
+        p[0].0.z.min(p[1].0.z)
+    };
+    let face = front - JUMP_GAP_M;
+    let s = Settings {
+        caps: Caps::Hill,
+        ..settings()
+    };
+    let seconds = plan.settle_s + plan.crouch_s + plan.hold_s + 1.8;
+    let mut land: Option<f64> = None;
+    let mut out: Option<Aba> = None;
+    jump::run_each(
+        plan,
+        s,
+        vec![jump::ground(), jump::ledge(JUMP_TOP_M, face)],
+        Some((JUMP_TOP_M, face)),
+        seconds,
+        None,
+        |aba, ctl, t| {
+            if ctl.phase == Phase::Land {
+                let t0 = *land.get_or_insert(t);
+                if out.is_none() && t - t0 >= JUMP_SETTLE_S {
+                    out = Some(aba.clone());
+                }
+            }
+        },
+    );
+    out.expect("the jump lands on the ledge")
+}
+
 /// The cat posed for the drop: standing, turned `PITCH_RAD` nose down about its centre of mass, its lowest
 /// paw `height` over the landing surface; and the obstacles. A ledge's edge is at `edge_z`.
 pub fn release(height: f64, surface: Surface, edge_z: f64, settings: Settings) -> Aba {
@@ -314,12 +363,14 @@ pub fn drop_moving(
             )
         }
         Surface::Catch => release_catch(one),
+        Surface::Jumped => (release_jumped(), 0.0),
     };
     if surface != Surface::Catch {
         aba.root_vel.v += DVec3::NEG_Z * forward;
     }
     let (height, forward) = match surface {
         Surface::Catch => (CATCH_ABOVE_M, CATCH_MPS),
+        Surface::Jumped => (0.0, 0.0),
         _ => (height, forward),
     };
     let mut stand = standing(s);
@@ -359,6 +410,7 @@ pub fn drop_moving(
         version: SCHEMA_VERSION,
         scene: match surface {
             Surface::Catch => format!("p-land-catch-{:.0}cm", CATCH_TOP_M * 100.0),
+            Surface::Jumped => format!("p-land-jumped-{:.0}cm", JUMP_TOP_M * 100.0),
             _ if forward > 0.0 => format!(
                 "p-land-forward-{:.0}cm-{:.0}cmps",
                 height * 100.0,
@@ -564,15 +616,18 @@ pub const TRUNK_MEASURED: [(u32, Surface); 0] = [];
 /// serratus ventralis).
 pub const STERNUM_MEASURED: [(u32, Surface); 1] = [(100, Surface::Flat)];
 pub const MEASURED_UNTIL: &str = "until the slung scapula (#93, M6)";
-/// The forward landings and the ledge catch are reported, not gated: the landing has no pitch row, so with
-/// forward momentum the trunk pitches nose down over the planted fore paws and the hind paws lift off, and
-/// the scramble's joint-space tuck doesn't reach the ledge's face.
+/// The forward landings, the ledge catch and the jumped hand-off are reported, not gated. With forward
+/// momentum the centre of mass's capture point (v / √(g/h), Pratt 2006) passes the fore paws by the end of
+/// the absorb, so no paw force left under them stops the cat without pitching it nose down: real cats run such
+/// landings out into the next stride, which the landing has no step for. The catch's hind paws don't reach the
+/// top. The jumped hand-off sits on its rump with no load on its hind paws, which recovery doesn't push under it.
 pub const MOTION_MEASURED_UNTIL: &str =
-    "until the landing's pitch row, speed-scaled hind placement and task-space scramble reach";
+    "until a capture-point fore step, and a rump-to-stand for the catch and the jumped hand-off";
 
-/// Whether a drop is a forward landing or the ledge catch: measured (`MOTION_MEASURED_UNTIL`).
+/// Whether a drop is a forward landing, the ledge catch or the jumped hand-off: measured
+/// (`MOTION_MEASURED_UNTIL`).
 pub fn motion_measured(d: &Drop) -> bool {
-    d.forward > 0.0 || d.surface == Surface::Catch
+    d.forward > 0.0 || matches!(d.surface, Surface::Catch | Surface::Jumped)
 }
 
 /// Whether a drop is one of `MEASURED`.
@@ -591,7 +646,7 @@ pub fn failures(d: &Drop) -> Vec<String> {
     let limit = energy_limit(d.height, d.stroke);
     if d.surface == Surface::Catch {
         catch_failures(d, &mut out);
-    } else if d.total > limit {
+    } else if d.surface != Surface::Jumped && d.total > limit {
         out.push(format!(
             "total {:.2} BW over {limit:.2} for a {:.0} mm stroke",
             d.total,
@@ -617,7 +672,7 @@ pub fn failures(d: &Drop) -> Vec<String> {
     }
     let order = CatReference::get().check("landing_fore_first");
     match d.fore_lead {
-        _ if d.surface == Surface::Catch => {}
+        _ if matches!(d.surface, Surface::Catch | Surface::Jumped) => {}
         Some(l) if (order.min..=order.max).contains(&l) => {}
         other => out.push(format!(
             "fore lead {other:?} s outside {}–{}",
@@ -748,7 +803,7 @@ fn landing_report() {
         .into_iter()
         .map(|(h, s)| (h, s, 0.0))
         .chain(FORWARD_MPS.map(|v| (FORWARD_M, Surface::Flat, v)))
-        .chain([(0.0, Surface::Catch, 0.0)]);
+        .chain([(0.0, Surface::Catch, 0.0), (0.0, Surface::Jumped, 0.0)]);
     for (height, surface, forward) in runs {
         let d = drop_moving(height, surface, 0.0, forward, Tuning::default());
         text += &row(&d);
