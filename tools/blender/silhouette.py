@@ -10,11 +10,18 @@ overlap in purple.
 Only the head and trunk are scored: both outlines are cut at the elbows and, from the side, just
 behind the rump. The elbows stand at the chest's floor, so that is where the glb is cut. The
 photographed cats walk, so their legs and tails are a pose, not a shape; leg girths have bands of their
-own (`analysis::shape`). The cuts in each photo are pixel rows and columns read off
-it by eye (see `VIEWS`); the glb's are its chest floor and tail root from `assets/cat/skeleton.json`.
+own (`analysis::shape`). The cuts in each photo are pixel rows and columns read off it by eye (see
+`VIEWS`); the glb's are its chest floor and tail root from `assets/cat/skeleton.json`. The front photo's
+cat has its head turned off its body's midline, so the front is scored against the part of its outline
+that its mirror image shares (`symmetric_part`). Every view must reach OVERLAP_GATE.
+
+It also checks the face against bands the reference lacks (`FACE_BANDS`: eye spacing and whisker-pad
+width over head width) and reports the head carriage of the glb and the side photo (`head_carriage`),
+which is the skeleton's pose and not scored. It exits non-zero if a view or face band fails.
 """
 
 import json
+import math
 import os
 import sys
 
@@ -40,8 +47,34 @@ VIEWS = {
             (455, 150),
         ],
         "elbow_y": 545,
+        # The cat's head is turned off its body's midline, which no symmetric model can follow (the
+        # outline against its own mirror image is IoU 0.70), so it is scored against `symmetric_part`.
+        "symmetric": True,
     },
 }
+
+# The least overlap each view must reach.
+OVERLAP_GATE = 0.85
+# Head carriage, reported rather than scored (the glb's rest pose is the game's skeleton, not posed to a
+# photo): the drop from the withers' top to the nose tip, deg below horizontal. The side photo's points,
+# read off it by eye in pixels: (withers top, nose tip).
+CARRIAGE_PHOTO = {"tabby1-side.jpg": ((300, 122), (60, 242))}
+
+
+def head_carriage(tris, joints):
+    """The glb's head carriage: from the highest skin over the shoulder blades to the foremost skin."""
+    pts = tris.reshape(-1, 3)
+    blades = (joints["scapula_l"][2] + joints["scapula_r"][2]) / 2
+    over = pts[np.abs(pts[:, 2] - blades) < 0.01]
+    withers = over[np.argmax(over[:, 1])]
+    nose = pts[np.argmin(pts[:, 2])]
+    return math.degrees(math.atan2(withers[1] - nose[1], withers[2] - nose[2]))
+
+
+def photo_carriage(name):
+    (wx, wy), (nx, ny) = CARRIAGE_PHOTO[name]
+    return math.degrees(math.atan2(ny - wy, abs(wx - nx)))
+
 
 # Half the width of the strip along the chest's midline in which the glb's chest floor is found, m.
 CHEST_MIDLINE = 0.01
@@ -118,6 +151,63 @@ def glb_triangles(glb):
     return np.stack([blender[..., 0], blender[..., 2], -blender[..., 1]], axis=-1)
 
 
+# Face bands the reference (`assets/reference/cat-reference.json`) lacks, read off the front head photos
+# (tabby7-head-front, white1-front; bicolour1-front34 as a foreshortened lower bound): the eyes' centres'
+# spacing and the whisker pads' width, each over the head's widest width.
+FACE_BANDS = {
+    "eye_spacing_over_head_width": (0.38, 0.52),
+    "muzzle_width_over_head_width": (0.3, 0.45),
+}
+HEAD_BONES = ("head", "nose", "jaw")
+
+
+def is_eye(c):
+    """Whether a vertex colour is an eye's (`cat_body.add_eyes`): near black (lid, pupil) or the iris's
+    yellow-green, which no coat colour comes near."""
+    r, g, b = c[0], c[1], c[2]
+    return (r < 0.06 and g < 0.06) or (g > 0.25 and b < 0.1 and r < 0.6)
+
+
+def face_bands(joints):
+    """The glb's face measures against `FACE_BANDS`. The head's width is the widest span across the
+    head-carried skin; the eyes' centres are the means of each side's eye vertices; the muzzle's width is
+    the head skin's span across a slice through the whisker pads, square to the skull's axis halfway
+    from the eyes to the nose joint."""
+    obj = next(
+        o for o in bpy.context.scene.objects if o.type == "MESH" and any(m.type == "ARMATURE" for m in o.modifiers)
+    )
+    mesh = obj.data
+    # The importer reads vertex colours per face corner.
+    attr = mesh.color_attributes[0]
+    colors = {}
+    for loop in mesh.loops:
+        colors[loop.vertex_index] = attr.data[loop.index].color if attr.domain == "CORNER" else None
+    if attr.domain == "POINT":
+        colors = {i: d.color for i, d in enumerate(attr.data)}
+    names = {g.index: g.name for g in obj.vertex_groups}
+    head, eyes = [], {-1: [], 1: []}
+    for v in mesh.vertices:
+        w = (obj.matrix_world @ v.co)
+        p = np.array([w.x, w.z, -w.y])
+        top = max(v.groups, key=lambda g: g.weight, default=None)
+        if is_eye(colors[v.index]):
+            eyes[1 if p[0] > 0 else -1].append(p)
+        elif top is not None and names[top.group] in HEAD_BONES:
+            head.append(p)
+    head = np.array(head)
+    width = np.ptp(head[:, 0])
+    left, right = (np.mean(eyes[k], axis=0) for k in (-1, 1))
+    nose, skull = np.array(joints["nose"]), np.array(joints["head"])
+    ahead = (nose - skull) / np.linalg.norm(nose - skull)
+    pads = ((left + right) / 2 + nose) / 2
+    cut = head[np.abs((head - pads) @ ahead) < 0.002]
+    measures = {
+        "eye_spacing_over_head_width": float(np.linalg.norm(right - left)) / width,
+        "muzzle_width_over_head_width": float(np.ptp(cut[:, 0])) / width,
+    }
+    return {k: (round(v, 3), bool(FACE_BANDS[k][0] <= v <= FACE_BANDS[k][1])) for k, v in measures.items()}
+
+
 def rasterise(tris2d, shape):
     """Fills 2D triangles (pixel coordinates) into a mask of `shape`."""
     h, w = shape
@@ -181,6 +271,24 @@ def place(model, shape, s, ox, oy):
     out = np.zeros(shape, dtype=bool)
     out[np.ix_(ys_ok, xs_ok)] = model[np.ix_(ys[ys_ok], xs[xs_ok])]
     return out
+
+
+def symmetric_part(mask):
+    """The mask's part that its mirror image about its best vertical axis shares, and that axis's IoU of
+    the mask with its mirror image."""
+    w = mask.shape[1]
+    xs = np.arange(w)
+    cols = np.flatnonzero(mask.any(axis=0))
+    best = (-1.0, None)
+    for c in np.arange(cols[0], cols[-1] + 0.5, 0.5):
+        mx = np.rint(2 * c - xs).astype(int)
+        ok = (mx >= 0) & (mx < w)
+        mirror = np.zeros_like(mask)
+        mirror[:, ok] = mask[:, mx[ok]]
+        score = iou(mask, mirror)
+        if score > best[0]:
+            best = (score, mask & mirror)
+    return best[1], best[0]
 
 
 def iou(a, b):
@@ -248,11 +356,29 @@ def main():
         photo[view["elbow_y"] :] = False
         if "rump_x" in view:
             photo[:, view["rump_x"] :] = False
+        if view.get("symmetric"):
+            photo, self_mirror = symmetric_part(photo)
+            scores[f"{name}_photo_mirror_iou"] = round(float(self_mirror), 3)
         model = model_mask(view, tris, joints)
         placed, score = fit(model, photo)
         scores[name] = round(float(score), 3)
         overlay(rgb, photo, place(model, photo.shape, *placed), os.path.join(out, f"silhouette-{name}.png"))
     print("silhouette overlap:", json.dumps(scores))
+    print(
+        "head carriage (deg below horizontal, withers to nose; reported, not scored):",
+        json.dumps(
+            {
+                "glb": round(head_carriage(tris, joints), 1),
+                "photo": round(photo_carriage(VIEWS["side"]["photo"]), 1),
+            }
+        ),
+    )
+    face = face_bands(joints)
+    print("face bands:", json.dumps({k: {"value": v, "band": FACE_BANDS[k], "ok": ok} for k, (v, ok) in face.items()}))
+    if not all(ok for _, ok in face.values()):
+        sys.exit("silhouette: a face measure is outside its band")
+    if any(scores[name] < OVERLAP_GATE for name in VIEWS):
+        sys.exit(f"silhouette: a view's overlap is under {OVERLAP_GATE}")
 
 
 main()
