@@ -5,14 +5,18 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
 
 1. builds an armature from `assets/cat/skeleton.json`, one Blender bone per game bone with the same name,
    its head at the game joint and its tail at its main child's joint;
-2. builds skin-modifier parts along the skeleton (a trunk line under the spine, the neck, the head, the
-   tail, four legs and two ears), each node's radius sized from `assets/reference/cat-reference.json`
-   (`body`, `body_shape.measures`), smoothed with subdivision, and ellipsoid muscles (`muscles`) over
-   them; each part and muscle becomes a signed-distance field, and the fields are joined by a smooth
-   union (`build_body`) into one closed surface, meshed, smoothed and decimated;
-3. parents the body to the armature with automatic (bone heat) weights;
-4. paints a plain ginger coat with a cream belly into a colour attribute (the tabby texture is later work);
-5. exports `assets/cat/cat.glb`: +Y up, so its vertices are in the game's `Cat` root space at rest.
+2. builds skin-modifier parts along the skeleton (a trunk line under the spine, the neck, the tail and
+   four legs), each node's radius sized from `assets/reference/cat-reference.json` (`body`,
+   `body_shape.measures`), smoothed with subdivision; ellipsoid muscles (`muscles`) over them; and the
+   head (`head_shapes`): cranium, cheeks, brows, nose, whisker pads, chin and jaw as ellipsoids sized in
+   head widths, and two cupped triangular ears (`Ear`). Each part, muscle and head shape becomes a
+   signed-distance field, and the fields are joined by a smooth union (`build_body`) into one closed
+   surface, meshed, smoothed and decimated;
+3. parents the body to the armature with automatic (bone heat) weights, limited to each region's bones;
+4. paints a plain ginger coat with a cream belly, chin and whisker pads, a pink nose leather and pink
+   inside the ears into a colour attribute (the tabby texture is later work);
+5. sets two almond eyes with slit pupils into the face (`add_eyes`), carried by the head;
+6. exports `assets/cat/cat.glb`: +Y up, so its vertices are in the game's `Cat` root space at rest.
 
 Coordinates: the game's root space is +Y up, facing -Z, left -X. Blender is +Z up; a game point
 (x, y, z) is Blender (x, -z, y), which the glTF exporter's +Y-up conversion turns back.
@@ -52,8 +56,10 @@ NECK_ROOT_DOWN = 0.02
 CHEST_DEEP = 0.46
 # The waist's half width over the reference waist width: narrower than the haunch muscles and ribs.
 WAIST_IN = 0.55
+# The belly's half depth over the reference waist depth, at mid-loin and at the last rib.
+BELLY_DEEP = (0.56, 0.6)
 # The tail's root node sits this far below its first joint, so the croup slopes into the tail, m.
-TAIL_ROOT_DOWN = 0.004
+TAIL_ROOT_DOWN = 0.01
 # The thigh's top lies against the flank, this share of the hip joint's distance from the midline.
 THIGH_IN = 0.8
 
@@ -139,9 +145,10 @@ def skin_graph(joints, reference):
     """The skin modifier's graph. Nodes are (game point, (radius, radius)); edges are (a, b, bones), where
     `bones` are the only bones that may weigh on the skin nearest that edge (see `limit_weights`).
 
-    The trunk, the tail, the neck and head, each leg and each ear are chains of their own that start
-    inside the body: the skin modifier folds the skin where a branch leaves a node, so `build_body`
-    unites the parts with a smooth union of their distance fields instead."""
+    The trunk, the tail, the neck and each leg are chains of their own that start inside the body: the
+    skin modifier folds the skin where a branch leaves a node, so `build_body` unites the parts with a
+    smooth union of their distance fields instead. The neck ends in a core inside the cranium; the head
+    itself is `head_shapes`."""
     j = joints
     nodes = []
     edges = []
@@ -177,9 +184,9 @@ def skin_graph(joints, reference):
     for p, half_w, half_d, over in [
         (j["tail_1"] + Vector((0, 0.0, -0.004)), haunch_w * 0.3, waist_depth * 0.36, 0.012),
         (Vector((0, j["lumbar_1"].y, j["pelvis"].z)), haunch_w * 0.5, waist_depth * 0.85, 0.012),
-        (lerp("lumbar_1", "lumbar_2", 0.5), waist_w * WAIST_IN, waist_depth * 0.51, 0.014),
-        (j["thoracolumbar"], waist_w * WAIST_IN, waist_depth * 0.57, 0.012),
-        (j["thoracic_2"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.014),
+        (lerp("lumbar_1", "lumbar_2", 0.5), waist_w * WAIST_IN, waist_depth * BELLY_DEEP[0], 0.014),
+        (j["thoracolumbar"], waist_w * WAIST_IN, waist_depth * BELLY_DEEP[1], 0.012),
+        (j["thoracic_2"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.0165),
         (j["thoracic_4"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.009),
         (j["chest"], chest_w * 0.46, chest_depth * 0.46, 0.006),
     ]:
@@ -492,11 +499,11 @@ WITHERS_UP = 0.012
 NAPE_DEPTH = 0.026
 BRISKET_DOWN = 0.006
 BRISKET_AHEAD = 0.016
-THROAT_DEPTH = 0.02
+THROAT_DEPTH = 0.026
 # How far each part's skin blends into the rest (the smooth minimum's reach, `smooth_union`), m: a leg
-# into the trunk, the neck into the shoulders, the tail into the rump, an ear into the crown, and a
-# muscle into what lies under it.
-BLEND = {"neck": 0.02, "leg": 0.012, "tail": 0.008, "ear": 0.002, "trunk": 0.0}
+# into the trunk, the neck into the shoulders, the tail into the rump, and a muscle into what lies under
+# it (each head shape has its own, `HEAD_PARTS`, `Ear`).
+BLEND = {"neck": 0.02, "leg": 0.012, "tail": 0.008, "trunk": 0.0}
 MUSCLE_BLEND = 0.012
 # The signed-distance grid's band either side of the skin, in voxels: wider than any blend.
 BAND_VOXELS = 12
@@ -528,11 +535,11 @@ HEAD_PARTS = [
     # The brows' ridges over the eyes.
     ("brow", (0.7, 0.3, 0.16), (0.1, 0.05, 0.12), ["head"], 0.008),
     # The nose's bridge, from the forehead's stop to the leather.
-    ("bridge", (0.84, 0.05, 0.0), (0.17, 0.12, 0.12), ["head", "nose"], 0.008),
+    ("bridge", (0.8, 0.02, 0.0), (0.16, 0.09, 0.12), ["head", "nose"], 0.008),
     # The whisker pads either side of the philtrum.
-    ("pad", (0.92, -0.15, 0.08), (0.12, 0.11, 0.12), ["head", "nose"], 0.006),
+    ("pad", (0.9, -0.15, 0.085), (0.12, 0.12, 0.125), ["head", "nose"], 0.006),
     # The nose leather.
-    ("leather", (1.02, -0.03, 0.0), (0.05, 0.055, 0.075), ["nose"], 0.004),
+    ("leather", (0.99, -0.05, 0.0), (0.05, 0.055, 0.075), ["nose"], 0.004),
     # The chin, under the pads.
     ("chin", (0.8, -0.31, 0.0), (0.18, 0.09, 0.13), ["jaw", "head"], 0.006),
     # The lower jaw's underside, from the chin back to the throat.
@@ -607,7 +614,7 @@ class Ear:
         self.tall = EAR_TALL * w
         self.cup = EAR_CUP * w
         # Below the base, inside the head.
-        self.root = 0.3 * self.tall
+        self.root = 0.2 * self.tall
 
     def bounds(self):
         return self.base + self.up * self.tall * 0.4, self.tall + self.root
@@ -623,7 +630,7 @@ class Ear:
         half = self.wide / 2
         # The triangle from the root's foot (wider, inside the head) to the tip; the tip leans to the
         # outer edge a little.
-        tri = [(-half * 1.3, -self.root), (half * 1.3, -self.root), (half * 0.15, self.tall)]
+        tri = [(-half, -self.root), (half, -self.root), (half * 0.15, self.tall)]
         d2 = triangle_sdf(s, t, tri) - EAR_ROUND
         n = n + self.cup * (s / half) ** 2
         f = np.clip(t / self.tall, 0.0, 1.0)
@@ -740,8 +747,6 @@ def part_kind(names):
         return "tail"
     if "pelvis" in names:
         return "trunk"
-    if "ear_" in names:
-        return "ear"
     if any(k in names for k in ("radius_", "tibia_", "scapula_")):
         return "leg"
     return "neck"
