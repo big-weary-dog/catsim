@@ -1228,16 +1228,18 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         return max(0.0, min(1.0, 0.5 - side / (2 * reach)))
 
     seg = {}
-    spine = ["pelvis"] + SPINE
-    axis = (joints["neck_1"] - joints["pelvis"]).normalized()
-    stations = [(joints[n] - joints["pelvis"]).dot(axis) for n in spine + ["neck_1"]]
+    # The trunk's bones from the hip joint to the neck's root, and the neck's from the chest to the head.
+    spines = [["pelvis"] + SPINE + ["neck_1"], ["chest", "neck_1", "neck_2", "head", "nose"]]
 
-    def spine_weights(game):
-        """The trunk's weights at `game` by its station along the straight line from the hip joint to
-        the neck's root: the bone whose span holds it, shared with its neighbour within SPINE_BLEND of the
+    def spine_weights(game, line):
+        """The weights at `game` by its station along the straight line from the first joint of `line`
+        to its last: the bone whose span holds it, shared with its neighbour within SPINE_BLEND of the
         span from their joint, a half at it. The spine bends more tightly than the belly lies deep, so
         joint planes or the nearest bone would cross under it; a straight line's stations never do."""
-        x = (game - joints["pelvis"]).dot(axis)
+        axis = (joints[line[-1]] - joints[line[0]]).normalized()
+        stations = [(joints[n] - joints[line[0]]).dot(axis) for n in line]
+        spine = line[:-1]
+        x = (game - joints[line[0]]).dot(axis)
         i = 0
         while i < len(spine) - 1 and x >= stations[i + 1]:
             i += 1
@@ -1253,12 +1255,12 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
 
     def bone_weights(bones, game):
         if bones == "nape":
-            t = nape_share(game, nape)
-            return {"head": t, "neck_2": 1.0 - t}
-        if set(bones) <= set(spine):
-            # The back and belly: by station along the spine, the same all round it, so skin that two
-            # regions share does not pull two ways (`spine_weights`).
-            return spine_weights(game)
+            return spine_weights(game, spines[1])
+        for line in spines:
+            if set(bones) <= set(line[:-1]) - {"head"}:
+                # The back, belly and neck: by station along the spine, the same all round it, so skin
+                # that two regions share does not pull two ways (`spine_weights`).
+                return spine_weights(game, line)
         d = {}
         for n in bones:
             if n not in seg:
