@@ -33,3 +33,9 @@ dev = ["bevy/dynamic_linking"]
 
 [patch.crates-io]
 avian3d = { path = "vendor/avian3d" }
+
+# The learned walk's batched env server (src/physcat/learn): many headless ABA cats stepped for the
+# Python PPO trainer in tools/learn, over stdin/stdout.
+[[bin]]
+name = "physcat-learn-env"
+path = "src/physcat/learn/env.rs"
