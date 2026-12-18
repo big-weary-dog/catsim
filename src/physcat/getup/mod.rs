@@ -1511,7 +1511,8 @@ impl Getup {
             let w = states[link_idx].3.dot(z);
             let r_pred = r + PROP_LOOKAHEAD_S * w;
             let rolling_out = w * r_pred > 0.0 && w.abs() > PROP_RATE_RADS;
-            (!head_down && rolling_out && r_pred.abs() > PROP_ON_RAD).then_some((r_pred > 0.0, r_pred.abs()))
+            (!head_down && rolling_out && r_pred.abs() > PROP_ON_RAD)
+                .then_some((r_pred > 0.0, r_pred.abs()))
         };
         let prop_fore = prop(self.thorax);
         let prop_hind = prop(self.pelvis);
