@@ -367,71 +367,6 @@ struct FvBox {
     angle: f64,
 }
 
-/// The most points a body keeps against one obstacle: a manifold's corners carry its support, and more
-/// points only add rows (Bullet and Box2D keep 4 a pair).
-const MANIFOLD_POINTS: usize = 4;
-
-/// Which of `points` (a body, an obstacle and a touch each) to keep: each body's against each obstacle cut
-/// to a `manifold` when there are more than `MANIFOLD_POINTS`.
-fn manifolds(points: &[(usize, usize, Touch)]) -> Vec<bool> {
-    let mut keep = vec![true; points.len()];
-    let mut pairs: Vec<((usize, usize), Vec<usize>)> = Vec::new();
-    for (k, &(body, obstacle, _)) in points.iter().enumerate() {
-        match pairs.iter_mut().find(|(pair, _)| *pair == (body, obstacle)) {
-            Some((_, at)) => at.push(k),
-            None => pairs.push(((body, obstacle), vec![k])),
-        }
-    }
-    for (_, at) in pairs.iter().filter(|(_, at)| at.len() > MANIFOLD_POINTS) {
-        let touches: Vec<Touch> = at.iter().map(|&k| points[k].2).collect();
-        let kept = manifold(&touches);
-        for (j, &k) in at.iter().enumerate() {
-            keep[k] = kept.contains(&j);
-        }
-    }
-    keep
-}
-
-/// Which of `touches` (one body's against one obstacle, more than `MANIFOLD_POINTS`) a manifold keeps, by
-/// index: the deepest, the one farthest from it, the one making the largest triangle with those two, and
-/// the one farthest outside that triangle, if any is; measured across the deepest's normal (Gregorius,
-/// *Robust Contact Creation for Physics Simulations*, GDC 2015; Bullet's `sortCachedPoints`).
-fn manifold(touches: &[Touch]) -> Vec<usize> {
-    let deepest = (0..touches.len())
-        .min_by(|&a, &b| touches[a].gap.total_cmp(&touches[b].gap))
-        .expect("touches");
-    let n = touches[deepest].normal;
-    let flat = |k: usize| {
-        let p = touches[k].point - touches[deepest].point;
-        p - n * p.dot(n)
-    };
-    let best = |score: &dyn Fn(usize) -> f64| {
-        (0..touches.len())
-            .map(|k| (k, score(k)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .expect("touches")
-    };
-    let a = deepest;
-    let (b, _) = best(&|k| flat(k).length_squared());
-    let area = |u: usize, v: usize, w: usize| (flat(v) - flat(u)).cross(flat(w) - flat(u)).dot(n);
-    let (c, _) = best(&|k| area(a, b, k).abs());
-    let mut kept = vec![a, b, c];
-    // The triangle's edges turned so a point outside one has a negative area against it.
-    let turn = area(a, b, c).signum();
-    let (d, outside) = best(&|k| {
-        let edges = [(a, b), (b, c), (c, a)];
-        edges
-            .iter()
-            .map(|&(u, v)| -turn * area(u, v, k))
-            .fold(f64::MIN, f64::max)
-    });
-    if outside > 0.0 {
-        kept.push(d);
-    }
-    kept.dedup();
-    kept
-}
-
 /// A hinge's caps, down then up, by its rate (`CapModel::by_rate`).
 type ByRate<'a> = Box<dyn Fn(f64) -> [f64; 2] + 'a>;
 
@@ -2300,9 +2235,6 @@ impl Aba {
                 }
             }
         }
-        let points: Vec<_> = out.iter().map(|c| (c.body, c.key.2, c.touch)).collect();
-        let mut keep = manifolds(&points).into_iter();
-        out.retain(|_| keep.next().expect("a flag a contact"));
         out
     }
 
@@ -2646,9 +2578,8 @@ mod tests {
         assert!((v.y + 9.81 * 0.5).abs() < 1e-9, "{v}");
     }
 
-    /// The broad phase finds the contacts testing every shape against every obstacle finds (both cut to
-    /// manifolds), in the same order: the cat tumbling down through 64 boxes, some turned, every substep of
-    /// 1 s.
+    /// The broad phase finds the contacts testing every shape against every obstacle finds, in the same
+    /// order: the cat tumbling down through 64 boxes, some turned, every substep of 1 s.
     #[test]
     fn the_broad_phase_misses_no_contact() {
         use crate::physcat::aba::world::touches;
@@ -2721,9 +2652,6 @@ mod tests {
                     }
                 }
             }
-            let points: Vec<_> = want.iter().map(|&((i, _, oi, _), t)| (i, oi, t)).collect();
-            let mut keep = manifolds(&points).into_iter();
-            want.retain(|_| keep.next().expect("a flag a point"));
             assert_eq!(got, want);
             found += got.len();
             aba.step(h);

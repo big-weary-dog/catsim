@@ -218,6 +218,17 @@ residual moves with the order of round-off (31 side: 1.0e-2, against 4.5e-3). Wh
 Illinois steps), the rows' responses 0.42 ms, the stop test 0.2 ms and the block solve 0.23 ms. The
 1 ms target is still open.
 
+A motor's cap is now found to a hundredth of the error the solve stops at, not to 1e-12 of a substep,
+which cuts its root search by a third with the same residuals (the fallen tapes: 0.79–0.86 ms at 18
+bodies, 1.98–2.10 ms at 31). Three faster solves were tried and left out,
+since each changed what the cat does: cutting a body's points on an obstacle to four (as Bullet and Box2D
+keep a pair's manifold), 5 % faster, picks its corners by their order where depths nearly tie, so a pose
+and its mirror part; merging a body's repeated points (parry clips each face a shape meets, so a shape on
+an edge brings the same point once a face), 25 % faster, softens those contacts, and no get-up pose
+re-stood; and starting a drive that ended the last substep at or near its cap already boxed, 35 % faster,
+lands the 0.5 m fall 5 mm deeper (106 mm of stroke, past the landing's energy limit) at any stop
+tolerance.
+
 The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
 a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went
 missing, so its sink was never countered, nor counted in the penetration measure. A box now meets each
