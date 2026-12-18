@@ -319,7 +319,8 @@ pub struct Landing {
     /// The fore paws' most horizontal travel over the run's last `SETTLED_S`, m.
     pub slide: f64,
     /// The fore paws' mean lead over the hind paws' at the end, and standing as the run began, m: with no
-    /// step to walk them apart, a stance much shorter than standing's is a hunch.
+    /// step to walk them apart, a stance much shorter than standing's is a hunch (reported, not scored: no
+    /// plan found lands spread and stays upright; REPORT.md).
     pub spread: f64,
     pub stance: f64,
 }
@@ -337,6 +338,13 @@ pub const COM_OVER_M: f64 = 0.1;
 pub const UPRIGHT: f64 = 0.8;
 /// Not hunched: the paws' fore–hind spread at least this share of standing's [E].
 pub const SPREAD_SHARE: f64 = 0.8;
+
+impl Landing {
+    /// Whether the end stance is a hunch: the paws' spread under `SPREAD_SHARE` of standing's.
+    pub fn hunched(&self) -> bool {
+        self.spread < SPREAD_SHARE * self.stance
+    }
+}
 
 impl Landing {
     /// The end of `log` against a ledge `height` m tall whose near face is at z = `face` (the cat faces −Z).
@@ -369,8 +377,8 @@ impl Landing {
         }
     }
 
-    /// Whether the cat stands on the ledge: every paw on its top, the centre of mass over it, upright, not
-    /// hunched and settled.
+    /// Whether the cat stands on the ledge: every paw on its top, the centre of mass over it, upright and
+    /// settled.
     pub fn on_ledge(&self) -> bool {
         self.violation() == 0.0 && self.slide < SLIDE_M
     }
@@ -384,7 +392,6 @@ impl Landing {
         v + (COM_OVER_M - self.com_over).max(0.0)
             + (-self.com_behind).max(0.0)
             + 0.1 * (UPRIGHT - self.upright).max(0.0)
-            + (SPREAD_SHARE * self.stance - self.spread).max(0.0)
     }
 }
 

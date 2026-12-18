@@ -688,6 +688,8 @@ fn onto_ledge_25() {
     let l = j.launch.expect("a take-off");
     let landing = j.landing.expect("a ledge");
     assert_eq!(landing.violation(), 0.0, "not on the ledge: {landing:?}");
+    // The known gap: it stands hunched, its paws bunched near the edge (REPORT.md).
+    assert!(landing.hunched(), "no longer hunched: tighten this test");
     assert!(
         l.worst_over_cap < 1e-6,
         "{} is {} N·m over its cap",

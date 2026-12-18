@@ -212,6 +212,22 @@ ends in a hunched stance near the edge (trunk about 37° nose-up, hind paws 4 cm
 search's best from one seed; two other seeds stalled short of the top (chest on the edge, fore paws down
 the face). Clip: `ledge25-qp-s23.gif` in the shots folder.
 
+**Standing up on the ledge: the sit-back.** The 0.25 m plan stands hunched, its paws bunched near the edge
+(fore–hind spread under 80% of standing's, `Landing::hunched`). With no paw step on this engine, an
+unbunched stance means landing the fore paws a stance-length in (about 0.3 m, not the design's 0.06 m, which
+assumed a step after). What was tried, each with three seeds of 150 CMA-ES generations, runs 4 s past launch:
+
+- **The get-up stands it** (`getup::Getup`, engaged once the landing settles). The cat lands sitting back on
+  its tucked hind legs, trunk about 40° nose-up, with two paws bearing. The get-up reads that as down,
+  gathers, fails its gather and rolls the cat across the ledge.
+- **The landing controller's recovery stands it** (`landing::Landing`). It tips the sitting cat onto its back.
+- **The stance hold stands it, and the search must land the paws spread.** The fore paws land 0.42–0.48 m in,
+  but every seed's cat then goes over on its side (trunk up axis about horizontal) and slides about 0.6 m.
+
+So the blocker is the landing's pitch: a cat that comes down with its fore paws far in and its hind paws at
+the lip sits back, and nothing brings its trunk level. That row belongs to the landing's pitch control (the
+`landing-pitch` work), and this scene was handed to it. The stand stays the jump's stance hold after the tuck.
+
 ## Next
 
 1. Data: cited thigh units, the lateral gastrocnemius, the flexors hallucis and digitorum longus and an
