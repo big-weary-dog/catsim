@@ -11,13 +11,13 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
    head (`head_shapes`): cranium, cheeks, brows, nose, whisker pads, chin and jaw as ellipsoids sized in
    head widths, two cupped triangular ears (`Ear`) and an orbit for each eye (`orbits`). Each part,
    muscle and head shape becomes a signed-distance field; the trunk's fields (with neck, tail and head)
-   are joined by a smooth union, the orbits cut out of it, and each side's legs are a separate field
-   sunk into the trunk with no fillet, as the lofted body's legs are (`build_body`); the three pieces are
-   meshed, joined, smoothed and decimated;
+   are joined by a smooth union and the orbits cut out of it; each side's legs, and each side's paws,
+   are separate fields sunk into the piece above with no fillet, as the lofted body's tubes are
+   (`build_body`); the five pieces are meshed, joined, smoothed and decimated;
 3. parents the body to the armature with computed weights (`compute_weights`): trunk skin shared
-   softly between neighbouring regions, leg skin between its side's bones by distance, each joint
-   ramped across the plane bisecting its two bones. Posed, the skin still stretches about 2x from hock
-   to paw and folds at the elbow and wrist (docs/analysis/glb-skin.md);
+   softly between neighbouring regions, leg and paw skin along its chain as the lofted body's limb
+   tubes (`LEG_CHAINS`). Posed, the skin still stretches at the wrist and over the shoulders and loin,
+   and folds at the elbow (docs/analysis/glb-skin.md);
 4. paints a plain ginger coat with a cream belly, chin and whisker pads, a pink nose leather and pink
    inside the ears into a colour attribute (the tabby texture is later work);
 5. sets two almond eyes with slit pupils into their orbits (`add_eyes`), under the lids, carried by the head;
@@ -58,11 +58,11 @@ TRIANGLES = 16000
 NECK_ROOT_DOWN = 0.02
 # The chest's half depth over the reference chest depth: the brisket and throat (`muscles`) deepen its
 # front.
-CHEST_DEEP = 0.46
+CHEST_DEEP = 0.49
 # The waist's half width over the reference waist width: narrower than the haunch muscles and ribs.
 WAIST_IN = 0.55
 # The belly's half depth over the reference waist depth, at mid-loin and at the last rib.
-BELLY_DEEP = (0.56, 0.6)
+BELLY_DEEP = (0.50, 0.64)
 # The tail's root node sits this far below its first joint, so the croup slopes into the tail, m.
 TAIL_ROOT_DOWN = 0.01
 # The thigh's top lies against the flank, this share of the hip joint's distance from the midline.
@@ -188,12 +188,12 @@ def skin_graph(joints, reference):
     trunk = [node(j["tail_1"] + Vector((0, -0.03, 0.012)), 0.012)]
     for p, half_w, half_d, over in [
         (j["tail_1"] + Vector((0, 0.0, -0.004)), haunch_w * 0.3, waist_depth * 0.36, 0.012),
-        (Vector((0, j["lumbar_1"].y, j["pelvis"].z)), haunch_w * 0.5, waist_depth * 0.85, 0.012),
+        (Vector((0, j["lumbar_1"].y, j["pelvis"].z)), haunch_w * 0.5, waist_depth * 0.9, 0.012),
         (lerp("lumbar_1", "lumbar_2", 0.5), waist_w * WAIST_IN, waist_depth * BELLY_DEEP[0], 0.014),
         (j["thoracolumbar"], waist_w * WAIST_IN, waist_depth * BELLY_DEEP[1], 0.012),
-        (j["thoracic_2"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.0165),
-        (j["thoracic_4"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.009),
-        (j["chest"], chest_w * 0.46, chest_depth * 0.46, 0.006),
+        (j["thoracic_2"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.024),
+        (j["thoracic_4"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.013),
+        (j["chest"], chest_w * 0.46, chest_depth * 0.46 - 0.003, 0.024),
     ]:
         trunk.append(node(down(p, half_d - over), half_w, half_d))
     chain(trunk, trunk_bones)
@@ -1119,7 +1119,7 @@ def nape_share(p, nape):
 # How sharply a vertex's skin passes from one region to the next (`compute_weights`), in the gap's units
 # (radii): its share in a region falls by e for each REGION_SOFT it lies further out of it than out of
 # the nearest one.
-REGION_SOFT = 0.6
+REGION_SOFT = 0.35
 # How a region's skin passes from one bone to the next (`compute_weights`). Along a bone, a joint's two
 # bones share the skin within JOINT_BLEND of the shorter one's length either side of it, as the built-in body's
 # tubes do (`cat::mesh`); that spreads each joint's bend along the limb, however deep a crease lies. A
@@ -1150,8 +1150,8 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
     spreads each bone over whatever skin is nearest, so the thigh takes the flank and the tail root the
     rump, and it fails outright on the leg tubes inside the trunk.
 
-    The legs and the rest are separate pieces (`build_body`, the "piece" attribute). A leg's skin goes to
-    its own bones by the joint ramps below alone. On the rest, every skin-graph edge and muscle (`muscles`) is a region with the bones that may weigh on its skin.
+    The legs, the paws and the rest are separate pieces (`build_body`, the "piece" attribute). A leg's or
+    paw's skin goes to its own chain's bones alone (`LEG_CHAINS`). On the rest, every skin-graph edge and muscle (`muscles`) is a region with the bones that may weigh on its skin.
     A vertex's share in each region falls off with how much further out of it it lies than out of the
     nearest (REGION_SOFT), so the skin passes from one region to the next over a ramp, not a step.
     Within a region the vertex's weight goes to the region's bones along the chain (JOINT_BLEND), each
@@ -1295,16 +1295,6 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
     print(f"cat_body: computed the weights of {len(obj.data.vertices)} vertices")
 
 
-# Smoothing passes over the computed weights, to soften what is left of the cut where more than four
-# bones meet (`limit_influences`).
-WEIGHT_SMOOTH_REPEAT = 0
-WEIGHT_SMOOTH_FACTOR = 0.5
-
-
-def blended(obj):
-    return sum(1 for v in obj.data.vertices if sum(1 for g in v.groups if g.weight > 0.01) > 1)
-
-
 def limit_influences(obj, limit=4):
     """Keeps at most `limit` bones per vertex (glTF skins carry four) without a step: every weight
     loses the vertex's (limit + 1)th largest, so a bone fades to nothing as it drops out of the top
@@ -1322,35 +1312,6 @@ def limit_influences(obj, limit=4):
             groups[i].add([v.index], w / total, "REPLACE")
 
 
-def smooth_weights(obj):
-    """Laplacian smoothing of every bone's weights over the mesh's edges (WEIGHT_SMOOTH_REPEAT passes,
-    each moving a vertex WEIGHT_SMOOTH_FACTOR of the way to its neighbours' mean), then at most four
-    bones a vertex (`limit_influences`)."""
-    print(f"cat_body: before smoothing {blended(obj)} vertices blend bones")
-    mesh = obj.data
-    n = len(mesh.vertices)
-    groups = obj.vertex_groups
-    w = np.zeros((n, len(groups)), dtype=np.float64)
-    for v in mesh.vertices:
-        for g in v.groups:
-            w[v.index, g.group] = g.weight
-    e = np.array([ed.vertices[:] for ed in mesh.edges], dtype=np.int64)
-    a = np.concatenate([e[:, 0], e[:, 1]])
-    b = np.concatenate([e[:, 1], e[:, 0]])
-    degree = np.bincount(a, minlength=n).astype(np.float64)[:, None]
-    for _ in range(WEIGHT_SMOOTH_REPEAT):
-        mean = np.zeros_like(w)
-        np.add.at(mean, a, w[b])
-        w = w + WEIGHT_SMOOTH_FACTOR * (mean / np.maximum(degree, 1.0) - w)
-    for v in mesh.vertices:
-        for g in list(v.groups):
-            groups[g.group].remove([v.index])
-        for i in np.nonzero(w[v.index] > 1e-5)[0]:
-            groups[int(i)].add([v.index], float(w[v.index, i]), "REPLACE")
-    limit_influences(obj)
-    print(f"cat_body: after smoothing {blended(obj)} vertices blend bones")
-
-
 def main():
     if bpy.app.version != BLENDER_VERSION and os.environ.get("CAT_BODY_ANY_BLENDER") != "1":
         sys.exit(f"cat_body: built with Blender {BLENDER_VERSION}, this is {bpy.app.version}")
@@ -1366,7 +1327,7 @@ def main():
     for b in bones:
         children.setdefault(b["parent"], []).append(b["name"])
     compute_weights(obj, nodes, edges, ms, nape, joints, children)
-    smooth_weights(obj)
+    limit_influences(obj)
     add_eyes(obj, joints, reference)
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(

@@ -59,8 +59,8 @@ pub struct Skin {
 }
 
 /// Which triangles of a triangle list (`corners`, three per triangle) a camera can see: each closed piece
-/// (triangles joined by shared corners) loses those whose centroid lies inside another piece, by the
-/// parity of a ray's crossings along +X.
+/// (triangles joined by shared corners) loses those with all three corners inside one other piece, by
+/// the parity of a ray's crossings along +X. A triangle across a seam keeps the part that shows.
 fn outer_triangles(corners: &[Vec3]) -> Vec<bool> {
     let n = corners.len() / 3;
     // Pieces: union the triangles that share a corner position.
@@ -91,11 +91,11 @@ fn outer_triangles(corners: &[Vec3]) -> Vec<bool> {
     let mut seen = vec![true; n];
     for (i, piece) in pieces.iter().enumerate() {
         for &t in &piece.tris {
-            let c = (corners[3 * t] + corners[3 * t + 1] + corners[3 * t + 2]) / 3.0;
+            let tri = &corners[3 * t..3 * t + 3];
             if pieces
                 .iter()
                 .enumerate()
-                .any(|(j, other)| j != i && other.contains(corners, c))
+                .any(|(j, other)| j != i && tri.iter().all(|c| other.contains(corners, *c)))
             {
                 seen[t] = false;
             }
@@ -2231,6 +2231,73 @@ mod tests {
         assert_eq!(Skin::new(&mesh).triangle_count(), tubes);
     }
 
+    /// The pixels of a `w` by `h` grid over `lo..hi` that the triangles (three corners each, projected by
+    /// `project`) cover at their centres.
+    fn raster(
+        corners: &[Vec3],
+        keep: &[bool],
+        project: fn(Vec3) -> Vec2,
+        (lo, hi): (Vec2, Vec2),
+        (w, h): (usize, usize),
+    ) -> Vec<bool> {
+        let mut px = vec![false; w * h];
+        let cell = (hi - lo) / Vec2::new(w as f32, h as f32);
+        for (t, _) in keep.iter().enumerate().filter(|(_, k)| **k) {
+            let [a, b, c] = [0, 1, 2].map(|k| (project(corners[3 * t + k]) - lo) / cell);
+            let d = (b - a).perp_dot(c - a);
+            if d.abs() < 1e-12 {
+                continue;
+            }
+            let (min, max) = (a.min(b).min(c), a.max(b).max(c));
+            for y in (min.y.floor().max(0.0) as usize)..(max.y.ceil() as usize).min(h) {
+                for x in (min.x.floor().max(0.0) as usize)..(max.x.ceil() as usize).min(w) {
+                    let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let u = (p - a).perp_dot(c - a) / d;
+                    let v = (b - a).perp_dot(p - a) / d;
+                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                        px[y * w + x] = true;
+                    }
+                }
+            }
+        }
+        px
+    }
+
+    /// The glb's outer surface draws the same side and front silhouettes as all of its triangles, as a
+    /// camera renders them: the buried parts dropped from the measures are never seen.
+    #[test]
+    fn glb_outer_surface_keeps_the_silhouettes() {
+        let mesh = crate::cat::glb::build();
+        let corners: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect();
+        let outer = outer_triangles(&corners);
+        assert!(
+            outer.iter().any(|k| !k),
+            "the glb's pieces overlap, so some skin is buried"
+        );
+        let all = vec![true; outer.len()];
+        let (lo, hi) = corners
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), p| {
+                (l.min(*p), h.max(*p))
+            });
+        let views: [(&str, fn(Vec3) -> Vec2); 2] = [
+            ("side", |p| Vec2::new(p.z, p.y)),
+            ("front", |p| Vec2::new(p.x, p.y)),
+        ];
+        for (name, project) in views {
+            let bounds = (project(lo), project(hi));
+            let seen = raster(&corners, &all, project, bounds, (800, 400));
+            let kept = raster(&corners, &outer, project, bounds, (800, 400));
+            let differ = seen.iter().zip(&kept).filter(|(a, b)| a != b).count();
+            let covered = seen.iter().filter(|s| **s).count();
+            assert_eq!(differ, 0, "{name}: {differ} of {covered} pixels differ");
+        }
+    }
+
     /// An axis-aligned box's 12 triangles, three corners each.
     fn cube(min: Vec3, max: Vec3) -> Vec<Vec3> {
         let c = |i: usize| {
@@ -2255,8 +2322,8 @@ mod tests {
             .collect()
     }
 
-    /// Two boxes, the small one half sunk into the big one's +X face: exactly the small box's triangles
-    /// whose centroid is inside the big one are dropped, its buried -X face among them.
+    /// Two boxes, the small one half sunk into the big one's +X face: only the small box's buried -X face
+    /// is dropped; its sides cross the big box's face, so they show.
     #[test]
     fn outer_triangles_drop_only_what_another_piece_hides() {
         let mut corners = cube(Vec3::splat(-1.0), Vec3::splat(1.0));
@@ -2264,18 +2331,12 @@ mod tests {
         let seen = outer_triangles(&corners);
         // The big box's faces all have centroids outside the small box.
         assert!(seen[..12].iter().all(|&s| s));
-        let buried: Vec<usize> = (12..24)
-            .filter(|&t| {
-                (corners[3 * t].x + corners[3 * t + 1].x + corners[3 * t + 2].x) / 3.0 < 1.0
-            })
-            .collect();
         let hidden: Vec<usize> = (12..24).filter(|&t| !seen[t]).collect();
-        assert_eq!(hidden, buried);
-        assert!(hidden.starts_with(&[12, 13]));
+        assert_eq!(hidden, vec![12, 13]);
     }
 
     #[test]
-    #[ignore = "cat.glb fails 0.70..1.40 in all 14 scenes: worst 2.0..2.3, hock to paw and shoulder top, where linear blend skinning stretches the flexed joint; measured in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
+    #[ignore = "cat.glb fails 0.70..1.40 in all 14 scenes: worst 0.29 and 1.64..1.89 at the wrist, the trunk over the shoulders and loin, and the thigh; per scene in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
     fn glb_skin_stretch_ratio() {
         holds_on(
             posed_glb(),
@@ -2296,7 +2357,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "cat.glb inverts faces (normal_cos down to -0.93) in 11 of 14 scenes at the elbow and wrist under linear blend skinning; measured in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
+    #[ignore = "cat.glb inverts faces at the elbow (normal_cos -0.84..-0.96) in 9 of 14 scenes; per scene in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
     fn glb_skin_normal_cosine() {
         holds_on(
             posed_glb(),
