@@ -60,7 +60,7 @@ pub const TRUNK_DAMPING_S: f64 = 0.04;
 /// The tail's summed yaw per radian of the hips' sway over the hocks (sideways offset over height), toward
 /// the side they sway to [E] (Walker et al. 1998 give the direction, no gain).
 pub const TAIL_GAIN: f64 = 20.0;
-/// Low-pass time constant of the pelvis roll the tail answers, s [E]: the counter-roll is slow.
+/// Low-pass time constant of the hips' sway the tail answers, s [E]: the counter-roll is slow.
 pub const TAIL_LAG_S: f64 = 0.15;
 /// The tail's active yaw loop's natural frequency, Hz [E], and its damping ratio [E].
 pub const TAIL_HZ: f64 = 2.0;
@@ -126,7 +126,7 @@ pub struct Axial {
     head: usize,
     thorax: usize,
     pelvis: usize,
-    /// The head's and pelvis's orientation in the trunk's heading frame at the start.
+    /// The head's orientation in the trunk's heading frame at the start.
     head_ref: DQuat,
     /// The hind legs' hocks: the support under the hips.
     hocks: [usize; 2],
