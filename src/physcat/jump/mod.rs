@@ -638,10 +638,10 @@ pub fn run_each(
         let t = k as f64 * STEP_S;
         ctl.drive(&mut aba, t);
         for sub in 0..substeps {
-            let (q0, qd0) = (aba.q.clone(), aba.qd.clone());
+            let q0 = aba.q.clone();
             aba.step(h);
             let at = t + h * f64::from(sub + 1);
-            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, &qd0, h);
+            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, h);
         }
         ctl.ground = log.samples.last().map_or(DVec3::ZERO, |x| x.ground);
         each(&mut aba, &ctl, t + STEP_S);

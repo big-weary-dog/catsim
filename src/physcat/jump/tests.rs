@@ -480,9 +480,8 @@ fn unit_work(cat: &Cat, t: f64, start: Start) -> Work {
 }
 
 /// J0 (design `catsim-physcat-jump.md` §8): the take-off the Hill caps allow, read with both joints' rates
-/// (`CapModel::caps_moving`). Two max-effort searches from standing on flat ground: the QP push as it is
-/// (`launch::Push`), and every push drive at its cap (`Controller::strength` = 1, bang-bang, as Pandy et
-/// al. 1990's optimum is near). Prints the best take-off, its rise, and the push's efficiency: the energy
+/// (`CapModel::caps_moving`): a max-effort search of the QP push (`launch::Push`) from standing on flat
+/// ground. Prints the best take-off, its rise, and the push's efficiency: the energy
 /// the centre of mass gained from the crouch's lowest to take-off (½mv² + m·g·Δy) over the hind units'
 /// work ceiling (`unit_work`, isometric). `JUMP_GENS` generations each (default 100); `JUMP_TAG` labels
 /// the printed rows, so runs on other cap data (the sensitivity table) read side by side.
@@ -494,12 +493,13 @@ fn capability() {
     let cat = Cat::new(&crate::physcat::aba::model::Tree::anatomy31());
     let ceiling = unit_work(&cat, 0.15, Start::Iso).total;
     let at_015 = unit_work(&cat, 0.15, Start::Quasi).total;
-    for (mode, strength) in [("qp", None), ("capped", Some(1.0))] {
-        let (plan, j) = max_effort(strength, gens);
+    {
+        let mode = "qp";
+        let (plan, j) = max_effort(None, gens);
         summary(&format!("{tag} {mode}"), &plan, &j);
         let Some(l) = &j.launch else {
             eprintln!("CAPABILITY {tag} {mode}: no take-off");
-            continue;
+            return;
         };
         let gained = 0.5 * cat.mass * l.speed().powi(2)
             + cat.mass * 9.81 * (l.takeoff_height - l.crouch_height);
