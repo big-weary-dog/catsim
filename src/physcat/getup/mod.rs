@@ -12,11 +12,15 @@
 //! 2. **Roll to sternal (`Phase::RollToSternal`).** Real cats right from supine or lateral recumbency in a
 //!    cranial-to-caudal wave: head first (labyrinthine/body-righting reflexes, Magnus 1924), then forequarters
 //!    via cervical and thoracic spine torsion (Kane & Scher 1969; Marey 1894; Higurashi 2026,
-//!    `righting.sequence` in `assets/reference/cat-reference.json`), then hindquarters. On the ground, the
-//!    shortest roll direction toward the legs is chosen; the uphill/push-side limbs abduct and extend to push
-//!    off the ground while the target-side limbs tuck to clear the roll, and the neck/head actively lifts away
-//!    from the ground so the head is never driven into it [E: ground-roll limb coordination and gains; no
-//!    quantitative feline floor-getup kinematics in `cat-reference.json`].
+//!    `righting.sequence` in `assets/reference/cat-reference.json`; on the ground, Pellis et al. 1991, 1997),
+//!    then hindquarters. The roll is a feedback law on the trunk's roll angle and rate (`RollPlan`), not a
+//!    schedule: posture follows the thorax's remaining roll, the spine twists the thorax ahead of the pelvis
+//!    and untwists as the pelvis comes round, grounded paws push against the ground to track a braking
+//!    roll-rate profile, and when the roll stalls on the side the cat pumps (swings back to build roll
+//!    momentum), so the roll's duration comes from the muscle caps, contacts and inertia. The shortest roll
+//!    direction toward the legs is chosen, and the neck/head lifts away from the ground so the head is never
+//!    driven into it [E: anchors and gains fitted by `scenes::tune_roll`; no quantitative feline floor-getup
+//!    kinematics in `cat-reference.json`].
 //! 3. **Gather legs (`Phase::Gather`).** Once sternal, splayed or trailing limbs adduct and flex into a
 //!    crouched sphinx/sternal-tuck posture beneath the shoulder and hip girdles [E: feline sternal gather
 //!    posture and 0.25–0.4 s settle window, analogous to quadruped sit-to-stand preparation; Feeney et al.
@@ -59,7 +63,7 @@ pub const HEIGHT_SHARE: f64 = 0.85;
 thread_local! {
     /// Test-only round-off probe for this thread: `(link, factor)` scales one hinge's rate on every tick
     /// `Getup` sees (`is_down` before engaging, `step` after), so tests can check that their verdicts do
-    /// not hang on round-off (`scenes::getup_roundoff_verdicts`, `scenes::getup_ingame_live_scenarios`).
+    /// not hang on round-off (`scenes::getup_pose_ensembles`, `scenes::getup_ingame_live_scenarios`).
     pub(crate) static ROUNDOFF_NUDGE: std::cell::Cell<Option<(usize, f64)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -84,6 +88,18 @@ fn roundoff_nudge(aba: &mut Aba) {
 /// adds a roll to sternal before the sit-to-stand-like rise, so the ceiling is the top of the scaled range,
 /// rounded up: 1.5 s. Poses slower than this are reported as named measurements (see `scenes`), not failed.
 pub const MAX_GETUP_S: f64 = 1.5;
+/// Failure limit on one ground-roll attempt before it aborts and retries, s [E].
+const ROLL_FAIL_S: f64 = 1.5;
+/// Prop reflex (`Getup::drive_gather`): look-ahead on a girdle's roll rate, s [E].
+const PROP_LOOKAHEAD_S: f64 = 0.10;
+/// Prop reflex: predicted girdle roll past which the downhill legs prop, rad [E] (10°).
+const PROP_ON_RAD: f64 = 0.1745;
+/// Prop reflex: downhill paw push per radian of predicted roll, share of body weight [E].
+const PROP_PUSH_PER_RAD: f64 = 0.6;
+/// Prop reflex: cap on that push, share of body weight [E].
+const PROP_PUSH_MAX: f64 = 0.35;
+/// Prop reflex: abduction of the downhill legs, share of the hinge's range [E].
+const PROP_ABDUCTION: f64 = 0.55;
 /// Fraction of a joint's range a posture target may use so it never drives into the inelastic stop [E].
 const REACH: f64 = 0.88;
 
@@ -151,29 +167,6 @@ pub struct RollKey {
 }
 
 impl RollKey {
-    pub const N: usize = 15;
-
-    pub fn from_slice(v: &[f64]) -> Self {
-        let c = |i: usize| v[i].clamp(-1.0, 1.0);
-        Self {
-            spine_roll: c(0),
-            spine_pitch: c(1),
-            spine_yaw: c(2),
-            tgt_fore_abd: c(3),
-            tgt_fore_sh: c(4),
-            tgt_fore_el: c(5),
-            tgt_hind_abd: c(6),
-            tgt_hind_hip: c(7),
-            tgt_hind_kn: c(8),
-            opp_fore_abd: c(9),
-            opp_fore_sh: c(10),
-            opp_fore_el: c(11),
-            opp_hind_abd: c(12),
-            opp_hind_hip: c(13),
-            opp_hind_kn: c(14),
-        }
-    }
-
     fn lerp(a: Self, b: Self, u: f64) -> Self {
         let m = |x: f64, y: f64| x + (y - x) * u;
         Self {
@@ -196,75 +189,161 @@ impl RollKey {
     }
 }
 
-/// Three-keyframe dynamic roll plan (`k1` at `t1`, `k2` at `t2`, `k3` at `t3`), mirror-symmetric via `dir = ±1`.
-/// Follows the biological cranial-first righting sequence (Magnus 1924; Kane & Scher 1969):
-/// `k1` wind-up, `k2` forequarters to sternal, `k3` spine untwist and hindquarters to sternal [E].
+/// State-feedback ground roll (`Phase::RollToSternal`), mirror-symmetric via `dir = ±1`. No clock: every
+/// output is a function of the trunk's roll angle and rate.
+///
+/// - **Posture by roll state.** The three postures `k1` (supine curl), `k2` (forequarters over the downside
+///   shoulder) and `k3` (forequarters sternal, spine untwisting, hindquarters following) are anchored at the
+///   thorax's remaining roll to sternal `e_t`: `k1` at `e_t >= e_supine`, `k2` at `e_lateral`, `k3` at
+///   `e_t <= e_sternal`. The head and thorax lead and the pelvis follows through spine torsion
+///   (cephalocaudal sequence, Pellis et al. 1991, 1997).
+/// - **Pumping.** While the thorax rolls toward sternal slower than `w_commit`, the posture blends toward
+///   `kp` by `smoothstep((w_commit - w_t) / w_pump)`, fading out between `e_pump_top` and the supine anchor and once the thorax is past lateral, so the cat swings like a pumped pendulum: energy goes in phase with the
+///   roll rate until the roll carries past the downside limbs. How many swings that takes is up to the
+///   dynamics.
+/// - **Limb pushes by roll rate.** Grounded paws push against the ground with a force (share of body weight)
+///   proportional to the shortfall of the thorax roll rate below a braking profile
+///   `ω*(e) = min(rate_max, √(2·decel·e))`, which arrives at sternal with no roll rate left. Above the
+///   profile, the push reverses and brakes. Mapped onto the leg joints by Jacobian transpose.
+///
+/// Its duration therefore comes from the muscle caps, contacts and inertia, not a schedule [E: anchors and
+/// gains fitted by `scenes::tune_roll`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RollPlan {
-    pub t1: f64,
-    pub t2: f64,
-    pub t3: f64,
+    /// Thorax remaining roll at which `k1`, `k2` and `k3` apply fully, rad.
+    pub e_supine: f64,
+    pub e_lateral: f64,
+    pub e_sternal: f64,
+    /// Thorax remaining roll above which pumping fades out, reaching none at `e_supine`, rad.
+    pub e_pump_top: f64,
+    /// Roll-rate braking profile: cap, rad/s, and deceleration, rad/s².
+    pub rate_max: f64,
+    pub decel: f64,
+    /// Paw push per rad/s of roll-rate shortfall, and its cap, both as shares of body weight.
+    pub push_gain: f64,
+    pub push_max: f64,
+    /// Roll rate away from sternal at which the pumping posture `kp` applies fully, rad/s.
+    pub w_pump: f64,
+    /// Roll rate toward sternal below which the cat keeps pumping (it has not yet committed), rad/s.
+    pub w_commit: f64,
     pub k1: RollKey,
     pub k2: RollKey,
     pub k3: RollKey,
+    pub kp: RollKey,
+}
+
+impl RollPlan {
+    /// Posture for the thorax's remaining roll to sternal `e_t` (rad) and roll rate toward it `w_t` (rad/s).
+    fn key_at(&self, e_t: f64, w_t: f64) -> RollKey {
+        // Pump only below the supine anchor: at the top of the back-swing the supine posture takes over.
+        let top = smoothstep((e_t - self.e_pump_top) / (self.e_supine - self.e_pump_top).max(0.05));
+        // Nor once the forequarters are past lateral: from there the hindquarters follow (Pellis et al.).
+        let past =
+            1.0 - smoothstep((e_t - self.e_sternal) / (self.e_lateral - self.e_sternal).max(0.05));
+        let pump =
+            smoothstep((self.w_commit - w_t) / self.w_pump.max(0.05)) * (1.0 - top) * (1.0 - past);
+        RollKey::lerp(self.anchor_at(e_t), self.kp, pump)
+    }
+
+    fn anchor_at(&self, e_t: f64) -> RollKey {
+        if e_t >= self.e_lateral {
+            let u = smoothstep((e_t - self.e_lateral) / (self.e_supine - self.e_lateral).max(0.05));
+            RollKey::lerp(self.k2, self.k1, u)
+        } else {
+            let u =
+                smoothstep((e_t - self.e_sternal) / (self.e_lateral - self.e_sternal).max(0.05));
+            RollKey::lerp(self.k3, self.k2, u)
+        }
+    }
+
+    /// Paw push toward sternal (+) or braking (−) as a share of body weight, from the remaining roll `e`
+    /// (rad) and the roll rate toward sternal `w` (rad/s).
+    fn push_share(&self, e: f64, w: f64) -> f64 {
+        let target = self.rate_max.min((2.0 * self.decel * e.max(0.0)).sqrt());
+        (self.push_gain * (target - w)).clamp(-self.push_max, self.push_max)
+    }
 }
 
 impl Default for RollPlan {
     fn default() -> Self {
         Self {
-            t1: 0.250,
-            t2: 0.550,
-            t3: 1.125,
+            e_supine: 162.4_f64.to_radians(),
+            e_lateral: 91.0_f64.to_radians(),
+            e_sternal: 66.7_f64.to_radians(),
+            e_pump_top: 139.4_f64.to_radians(),
+            rate_max: 5.842,
+            decel: 29.127,
+            push_gain: 0.535,
+            push_max: 0.592,
+            w_pump: 0.603,
+            w_commit: 0.513,
             k1: RollKey {
-                spine_roll: -1.0,
-                spine_pitch: 1.0,
-                spine_yaw: 1.0,
-                tgt_fore_abd: -1.0,
-                tgt_fore_sh: 1.0,
-                tgt_fore_el: 0.799,
-                tgt_hind_abd: -1.0,
-                tgt_hind_hip: -1.0,
-                tgt_hind_kn: 1.0,
-                opp_fore_abd: -1.0,
-                opp_fore_sh: -0.293,
-                opp_fore_el: -1.0,
-                opp_hind_abd: 0.299,
-                opp_hind_hip: 1.0,
-                opp_hind_kn: 1.0,
+                spine_roll: -0.957,
+                spine_pitch: 0.910,
+                spine_yaw: -1.000,
+                tgt_fore_abd: -0.047,
+                tgt_fore_sh: 0.945,
+                tgt_fore_el: 1.000,
+                tgt_hind_abd: -0.227,
+                tgt_hind_hip: -1.000,
+                tgt_hind_kn: 0.844,
+                opp_fore_abd: -0.493,
+                opp_fore_sh: 0.865,
+                opp_fore_el: -0.825,
+                opp_hind_abd: 0.886,
+                opp_hind_hip: 0.381,
+                opp_hind_kn: 1.000,
             },
             k2: RollKey {
-                spine_roll: -1.0,
-                spine_pitch: 0.713,
-                spine_yaw: -1.0,
-                tgt_fore_abd: 0.054,
-                tgt_fore_sh: 1.0,
-                tgt_fore_el: 1.0,
-                tgt_hind_abd: 0.052,
-                tgt_hind_hip: -1.0,
-                tgt_hind_kn: 0.783,
-                opp_fore_abd: -0.354,
-                opp_fore_sh: 1.0,
-                opp_fore_el: -0.667,
-                opp_hind_abd: 0.789,
-                opp_hind_hip: 0.290,
-                opp_hind_kn: 0.993,
+                spine_roll: -0.293,
+                spine_pitch: -0.032,
+                spine_yaw: -0.994,
+                tgt_fore_abd: -0.150,
+                tgt_fore_sh: 0.332,
+                tgt_fore_el: 0.694,
+                tgt_hind_abd: 0.568,
+                tgt_hind_hip: -1.000,
+                tgt_hind_kn: -0.362,
+                opp_fore_abd: -0.228,
+                opp_fore_sh: -0.018,
+                opp_fore_el: 0.072,
+                opp_hind_abd: 0.693,
+                opp_hind_hip: 0.847,
+                opp_hind_kn: 0.136,
             },
             k3: RollKey {
-                spine_roll: 0.269,
-                spine_pitch: -0.535,
-                spine_yaw: -1.0,
-                tgt_fore_abd: 0.148,
-                tgt_fore_sh: 0.062,
-                tgt_fore_el: 0.220,
-                tgt_hind_abd: 1.0,
-                tgt_hind_hip: -0.856,
-                tgt_hind_kn: 0.637,
-                opp_fore_abd: 0.276,
-                opp_fore_sh: -0.358,
-                opp_fore_el: 0.326,
-                opp_hind_abd: -0.116,
-                opp_hind_hip: 1.0,
-                opp_hind_kn: -0.963,
+                spine_roll: -0.043,
+                spine_pitch: -0.446,
+                spine_yaw: -0.959,
+                tgt_fore_abd: -0.245,
+                tgt_fore_sh: 0.568,
+                tgt_fore_el: -0.368,
+                tgt_hind_abd: 1.000,
+                tgt_hind_hip: -0.460,
+                tgt_hind_kn: 0.867,
+                opp_fore_abd: 0.733,
+                opp_fore_sh: -0.316,
+                opp_fore_el: 1.000,
+                opp_hind_abd: -0.474,
+                opp_hind_hip: 0.843,
+                opp_hind_kn: -1.000,
+            },
+            kp: RollKey {
+                spine_roll: -1.000,
+                spine_pitch: 0.504,
+                spine_yaw: 0.769,
+                tgt_fore_abd: -0.779,
+                tgt_fore_sh: 0.905,
+                tgt_fore_el: 1.000,
+                tgt_hind_abd: -0.758,
+                tgt_hind_hip: -0.798,
+                tgt_hind_kn: 0.999,
+                opp_fore_abd: -1.000,
+                opp_fore_sh: -0.108,
+                opp_fore_el: -0.849,
+                opp_hind_abd: -0.105,
+                opp_hind_hip: 0.916,
+                opp_hind_kn: 1.000,
             },
         }
     }
@@ -457,6 +536,19 @@ pub fn body_roll(rot: DQuat) -> f64 {
 pub fn body_pitch(rot: DQuat) -> f64 {
     let fwd = rot * DVec3::NEG_Z;
     fwd.y.clamp(-1.0, 1.0).asin()
+}
+
+/// A link's remaining roll to sternal when rolling in `dir`, rad (`> 0` still to go, `< 0` overshot;
+/// past supine the wrong way counts as more to go), and its roll rate toward sternal, rad/s.
+fn roll_to_go(state: (DVec3, DQuat, DVec3, DVec3), dir: f64) -> (f64, f64) {
+    let (_, rot, _, w) = state;
+    let e = -dir * body_roll(rot);
+    let e = if e < -std::f64::consts::FRAC_PI_2 {
+        e + std::f64::consts::TAU
+    } else {
+        e
+    };
+    (e, dir * w.dot(rot * DVec3::Z))
 }
 
 /// Shortest roll direction toward sternal (`+1.0` rolls about `+Z`, `-1.0` rolls about `-Z`).
@@ -815,8 +907,8 @@ impl Getup {
                         dir: choose_roll_dir(pelvis_roll),
                         untwist: false,
                     });
-                } else if self.phase_t > self.tuning.roll.t3 + 0.55 {
-                    // Failure limit [E]: roll cycle failed to reach sternal — abort and retry
+                } else if self.phase_t > ROLL_FAIL_S {
+                    // Failure limit [E]: roll failed to reach sternal — abort and retry
                     // (flipping direction if stuck supine past 135°).
                     let next_dir = if pelvis_roll.abs() > 135.0_f64.to_radians() {
                         -dir
@@ -834,17 +926,11 @@ impl Getup {
                 if pelvis_roll.abs() > 80.0_f64.to_radians()
                     || thorax_roll.abs() > 80.0_f64.to_radians()
                 {
-                    // Predict roll 0.35 s ahead using trunk roll rate so a fast dynamic tumble
-                    // rolls *with* its angular momentum across ±180° instead of fighting it [E].
-                    let thorax_rate = states[self.thorax].3.dot(states[self.thorax].1 * DVec3::Z);
-                    let pred_roll =
-                        (thorax_roll + 0.35 * thorax_rate).rem_euclid(std::f64::consts::TAU);
-                    let pred_roll = if pred_roll > std::f64::consts::PI {
-                        pred_roll - std::f64::consts::TAU
-                    } else {
-                        pred_roll
-                    };
-                    let dir = choose_roll_dir(pred_roll);
+                    // Fell back onto the side: roll the short way back to sternal from where the thorax is
+                    // now. (A look-ahead on the fall's roll rate picked the over-the-back way at the
+                    // 10-11 rad/s of a side fall, which stalls supine and reverses; a tumble that really
+                    // carries both girdles past ±180° is redirected by the roll phase itself.)
+                    let dir = choose_roll_dir(thorax_roll);
                     self.set_phase(Phase::RollToSternal {
                         dir,
                         untwist: false,
@@ -942,7 +1028,6 @@ impl Getup {
             }
             Phase::HandOff => {}
         }
-
         // Clear any stale drives left by a prior controller (e.g. axial hold on shoulder slings)
         // before writing get-up's own drives for the active phase.
         aba.drives.fill(Drive::Free);
@@ -1092,33 +1177,19 @@ impl Getup {
     fn drive_roll(&self, aba: &mut Aba, states: &States, dir: f64, untwist: bool) {
         let tune = self.tuning;
         let plan = tune.roll;
-        // Smooth 3-keyframe cranial-first dynamic roll (Pellis et al. 1991, 1997):
-        // [0..t1]: neutral -> k1 (wind-up), [t1..t2]: k1 -> k2 (forequarters to sternal),
-        // [t2..t3]: k2 -> k3 (spine untwist, hindquarters follow to sternal), then hold k3
-        // (abort/retry is handled by step()'s failure timeout, never by silent modulo wrapping).
-        let tc = self.phase_t.min(plan.t3);
-        let mut key = if tc < plan.t1 {
-            let u = smoothstep(tc / plan.t1.max(0.05));
-            RollKey::lerp(RollKey::from_slice(&[0.0; RollKey::N]), plan.k1, u)
-        } else if tc < plan.t2 {
-            let u = smoothstep((tc - plan.t1) / (plan.t2 - plan.t1).max(0.05));
-            RollKey::lerp(plan.k1, plan.k2, u)
-        } else {
-            let u = smoothstep((tc - plan.t2) / (plan.t3 - plan.t2).max(0.05));
-            RollKey::lerp(plan.k2, plan.k3, u)
-        };
-        // Once k3 has completed (`phase_t > t3`) and the pelvis is near sternal (< 40°),
-        // progressively untwist the spine roll/yaw to neutral over 0.15 s so k3 never holds the
-        // thorax tilted at ~35° when the cat rolled from a live dynamic fall.
-        if untwist
-            && self.phase_t > plan.t3
-            && body_roll(states[self.pelvis].1).abs() < 40.0_f64.to_radians()
-        {
-            let u = smoothstep((self.phase_t - plan.t3) / 0.15);
-            let twist_scale = 1.0 - u;
+        // State feedback (no clock): posture from the thorax's remaining roll, untwist from the
+        // pelvis's, and paw pushes from the thorax roll rate against `RollPlan::push_share`'s profile.
+        let (e_t, w_t) = roll_to_go(states[self.thorax], dir);
+        let (e_p, _) = roll_to_go(states[self.pelvis], dir);
+        let mut key = plan.key_at(e_t, w_t);
+        // Once the forequarters are past lateral, untwist the spine as the pelvis comes round, so the
+        // thorax is never held tilted once the hindquarters are sternal.
+        if untwist {
+            let twist_scale = smoothstep(e_p / 40.0_f64.to_radians());
             key.spine_roll *= twist_scale;
             key.spine_yaw *= twist_scale;
         }
+        let push = plan.push_share(e_t, w_t);
 
         let lumbar_s = mean_strength(Group::Lumbar);
         for i in 1..aba.n() {
@@ -1206,7 +1277,8 @@ impl Getup {
         let paws = self.paws(aba, states);
         let (_, com, _) = centre_of_mass(aba, states);
         let spine_z = (states[self.pelvis].1 * DVec3::Z).normalize_or(DVec3::Z);
-        let tau_dir = spine_z * dir;
+        // A negative push share brakes: it asks for roll torque against `dir`.
+        let tau_dir = spine_z * dir * push.signum();
 
         // dir < 0 => rolling over LEFT side (target = LEFT [0,2], opposite = RIGHT [1,3]).
         // dir > 0 => rolling over RIGHT side (target = RIGHT [1,3], opposite = LEFT [0,2]).
@@ -1221,8 +1293,8 @@ impl Getup {
                 let dir_f = tau_dir.cross(r);
                 if dir_f.y > 0.01 {
                     let unit = dir_f.normalize();
-                    let fy = (unit.y * 0.40 * self.weight).max(0.0);
-                    let fh = DVec3::new(unit.x, 0.0, unit.z) * (0.40 * self.weight);
+                    let fy = (unit.y * push.abs() * self.weight).max(0.0);
+                    let fh = DVec3::new(unit.x, 0.0, unit.z) * (push.abs() * self.weight);
                     let max_h = 0.6 * fy;
                     let fh = if fh.length() > max_h {
                         fh.normalize() * max_h
@@ -1392,10 +1464,27 @@ impl Getup {
             0.0
         };
 
+        // Prop reflex: a girdle still rolling toward one side (roll plus `PROP_LOOKAHEAD_S` of its roll rate
+        // past `PROP_ON_RAD`) abducts the legs on the side going down in the gather crouch and plants their paws, while
+        // the legs on the side going up keep flexed. In standing cats a lateral push excites the extensors of
+        // the limb on the side the trunk moves toward and inhibits those of the other (Karayannidou et al.
+        // 2009, *J Neurophysiol* 101:8-19).
+        let prop = |link_idx: usize| -> Option<(bool, f64)> {
+            let r = body_roll(states[link_idx].1);
+            let z = (states[link_idx].1 * DVec3::Z).normalize_or(DVec3::Z);
+            let r_pred = r + PROP_LOOKAHEAD_S * states[link_idx].3.dot(z);
+            (!head_down && r_pred.abs() > PROP_ON_RAD).then_some((r_pred > 0.0, r_pred.abs()))
+        };
+        let prop_fore = prop(self.thorax);
+        let prop_hind = prop(self.pelvis);
+
         for leg in 0..4 {
             let is_fore = self.legs[leg].fore;
             let is_left = leg == 0 || leg == 2;
             let roll_df = if is_fore { roll_df_fore } else { roll_df_hind };
+            // `Some(true)`: this leg is on the side going down; `Some(false)`: the side going up.
+            let prop_side = if is_fore { prop_fore } else { prop_hind };
+            let prop_down = prop_side.map(|(left_down, _)| left_down == is_left);
             let p = paws[leg].0;
             let grounded = aba.paw_forces[leg].y > 0.02 * self.weight;
             // Gentle horizontal braking on grounded paws to stop sliding/tumbling.
@@ -1412,10 +1501,12 @@ impl Getup {
                 0.0
             };
             let need_tuck = flat_and_still && !self.gather_tucked;
-            let push_y = if grounded {
-                (base_y + if is_left { roll_df } else { -roll_df }).max(0.0)
-            } else {
-                0.0
+            let push_y = match (grounded, prop_down, prop_side) {
+                (true, Some(true), Some((_, r))) => {
+                    base_y + (PROP_PUSH_PER_RAD * r).min(PROP_PUSH_MAX) * self.weight
+                }
+                (true, _, _) => (base_y + if is_left { roll_df } else { -roll_df }).max(0.0),
+                _ => 0.0,
             };
             let f_push = DVec3::new(f_horiz.x, push_y, f_horiz.z);
             for &(i, group, role) in &self.legs[leg].hinges {
@@ -1430,7 +1521,10 @@ impl Getup {
                 let hind_downside = !is_fore
                     && pelvis_roll.abs() > 22.0_f64.to_radians()
                     && ((pelvis_roll > 0.0) == is_left);
-                let target_pose = if is_fore && head_down {
+                let propping = prop_down == Some(true);
+                let target_pose = if propping {
+                    tune.gather
+                } else if is_fore && head_down {
                     Pose {
                         scapula: self.stand[i],
                         shoulder: 0.35,
@@ -1445,7 +1539,9 @@ impl Getup {
                 } else {
                     tune.gather
                 };
-                let abd = if hind_downside || need_tuck {
+                let abd = if propping {
+                    share_angle(PROP_ABDUCTION, l.lo, l.hi)
+                } else if hind_downside || need_tuck {
                     share_angle(-0.35, l.lo, l.hi)
                 } else {
                     self.stand[i]
