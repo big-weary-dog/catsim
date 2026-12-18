@@ -110,9 +110,10 @@ pub struct Drop {
     pub telemetry: Telemetry,
 }
 
-/// The cat standing on level ground, as the engine's bench stands it.
+/// The slung cat (`Tree::anatomy31_slung`) standing on level ground, as the engine's bench stands it: its
+/// scapulae hung in their passive sling.
 pub fn standing(settings: Settings) -> Aba {
-    harness::stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO)
+    harness::stance(Tree::anatomy31_slung(), settings, Vec::new(), Vec3::ZERO)
 }
 
 /// A head or trunk shape this close to the ground is on it, m [E]: the solver rests a shape within its slop
@@ -307,7 +308,7 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
         let states = aba.states();
         let low = trunk_clearance(&aba, &states);
         if low.0 < trunk.0 {
-            trunk = low;
+            trunk = low.clone();
         }
         for m in &sternum {
             let (w, _) = m.at(&aba, &states);
@@ -321,6 +322,13 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
         if first(&control).is_some() {
             com_touch.get_or_insert(c.y);
             com_low = com_low.min(c.y);
+        }
+        if std::env::var("TRACE").is_ok_and(|v| { let a: Vec<f64> = v.split(':').map(|x| x.parse().unwrap()).collect(); (a[0]..a[1]).contains(&t) }) {
+            let q = |n: &str| aba.tree.index(n).map_or(f64::NAN, |i| aba.q[i]);
+            let sy = sternum.iter().map(|m| { let (w, _) = m.at(&aba, &states); w.y - ground_under(&aba.obstacles, w) }).fold(f64::INFINITY, f64::min);
+            eprintln!("TR t {:.4} ph {:?} sling_y {:.4} sling_z {:.4} scap {:.3} sho {:.3} elb {:.3} th2 {:.3} neck {:.3} stern {:.4} trunk {:.4} {} fF {:.2} fH {:.2} comvy {:.2}",
+                t, control.phase, q("scapula_l.y"), q("scapula_l.z"), q("scapula_l"), q("humerus_l"), q("forearm_l"), q("thorax_2"), q("neck_1"), sy, low.0, low.1,
+                aba.paw_forces[0].y / weight, aba.paw_forces[2].y / weight, v.y);
         }
         let paws = control.paws(&aba, &states);
         let paws_y = paws.iter().map(|p| p.0.y).sum::<f64>() / 4.0;
@@ -669,4 +677,31 @@ fn rolled_landing_stands() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+#[ignore = "probe"]
+fn landing_probe() {
+    let mut t = Tuning::default();
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    macro_rules! ov { ($($f:ident).+) => { if let Some(v) = env(&stringify!($($f).+).replace(" ", "").replace('.', "_")) { t.$($f).+ = v; } } }
+    ov!(reach.scapula); ov!(reach.shoulder); ov!(reach.elbow); ov!(reach.hip); ov!(reach.knee); ov!(reach.ankle);
+    ov!(crouch.scapula); ov!(crouch.shoulder); ov!(crouch.elbow); ov!(crouch.hip); ov!(crouch.knee); ov!(crouch.ankle);
+    ov!(hold); ov!(hold_damping_s); ov!(reach_share); ov!(preactive_share); ov!(absorb); ov!(absorb_damping_s);
+    ov!(sternum_low_m); ov!(pelvis_low_m); ov!(recover_s); ov!(recover_hz); ov!(roll_hz); ov!(lateral_hz);
+    if std::env::var("RANGES").is_ok() {
+        let a = standing(settings());
+        for (i, l) in a.tree.links.iter().enumerate().skip(1) {
+            println!("{i} {} lo {:.3} hi {:.3} stand {:.3} slide {}", l.name, l.lo, l.hi, a.q[i], l.slide);
+        }
+    }
+    let which = std::env::var("DROPS").unwrap_or("1.5f,1.0l,1.5l".into());
+    let list: Vec<(f64, Surface)> = if which == "all" { scenes() } else { which.split(',').map(|w| {
+        let (h, s) = w.split_at(w.len() - 1);
+        (h.parse().unwrap(), if s == "l" { Surface::Ledge } else { Surface::Flat })
+    }).collect() };
+    for (h, surface) in list {
+        let d = drop(h, surface, t);
+        print!("{}", row(&d));
+    }
 }

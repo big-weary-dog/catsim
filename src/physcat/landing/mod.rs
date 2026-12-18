@@ -653,7 +653,8 @@ impl Landing {
         const THORAX_HOLD_NM: f64 = 12.0;
         const NECK_HOLD_NM: f64 = 5.0;
         for i in 1..aba.n() {
-            if self.groups[i].is_none() {
+            // A slung scapula's sling joints are passive, held by the sling's springs alone.
+            if self.groups[i].is_none() && !aba.tree.is_sling(i) {
                 let name = aba.tree.links[i].name.as_str();
                 let axial_cap = if name.starts_with("thorax") {
                     Some(THORAX_HOLD_NM)
