@@ -134,8 +134,7 @@ impl CapModel for MuscleCaps {
         theta_dot: f64,
         activation: f64,
     ) -> [f64; 2] {
-        [-1.0, 1.0]
-            .map(|pull| activation * f64::from(muscle::lumped_cap(group, pull, theta_dot as f32)))
+        [-1.0, 1.0].map(|pull| activation * muscle::lumped_cap(group, pull, theta_dot))
     }
 }
 
