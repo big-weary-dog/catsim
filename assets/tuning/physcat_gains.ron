@@ -2,7 +2,7 @@
     drive_p: 1.5839205,
     drive_i: 0.036146328,
     stance_stiffness: 5.653977,
-    swing_stiffness: 0.027199643,
+    swing_stiffness: 0.3,
     stance_damping_s: 0.07754797,
     swing_damping_s: 0.006009111,
     height_hz: 0.526964,

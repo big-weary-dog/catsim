@@ -100,6 +100,10 @@ const PLAN_SAMPLES: usize = 240;
 /// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
 /// full strength over 0.1 rad. More is a rigid statue, not a muscle.
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
+/// The least swing co-activation stiffness, per rad, as a share of isometric strength [E: measured, not
+/// cited]: on p-crawl at P0's 0.027 a swing paw never left the ground (0.010 m high through its swing,
+/// 5 cm behind its path), at the default 0.3 it lifts 2–4 cm and tracks. The floor sits between.
+pub const MIN_SWING_STIFFNESS_PER_RAD: f32 = 0.1;
 /// The slowest a hinge's damper may be, c/k, s [E]: no cat value is read. Far past the shipped gains'
 /// (0.001–0.04 s) and still settling well inside the motor gates' 2 s holds; P0 on the ABA otherwise
 /// reached 0.95 s, a stance held by a damper too slow to be the spring design §5 asks for.
@@ -199,14 +203,15 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, dampers no
+    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD` (the swing's no
+    /// less than `MIN_SWING_STIFFNESS_PER_RAD`), dampers no
     /// slower than `MAX_DAMPING_S`, height and pitch loops no slower than `TRUNK_DECAY_MIN`, and placement
     /// within `CAPTURE_RANGE`, its swing apex within `CLEARANCE_RANGE_M`.
     pub fn feasible(&self) -> bool {
         (CAPTURE_RANGE.0..=CAPTURE_RANGE.1).contains(&self.capture)
             && (CLEARANCE_RANGE_M.0..=CLEARANCE_RANGE_M.1).contains(&self.clearance_m)
             && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
-            && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
+            && (MIN_SWING_STIFFNESS_PER_RAD..=MAX_STIFFNESS_PER_RAD).contains(&self.swing_stiffness)
             && self.stance_damping_s <= MAX_DAMPING_S
             && self.swing_damping_s <= MAX_DAMPING_S
             && slowest_decay(self.height_hz, self.height_zeta) >= TRUNK_DECAY_MIN
@@ -1827,12 +1832,20 @@ mod tests {
     }
 
     #[test]
-    fn the_swing_apex_is_a_cats_and_the_shipped_gains_are_feasible() {
+    fn the_swing_lifts_a_cats_paw_and_the_shipped_gains_are_feasible() {
         let high = Gains {
             clearance_m: 0.447,
             ..Gains::default()
         };
         assert!(!high.feasible());
+        let limp = Gains {
+            swing_stiffness: 0.027,
+            ..Gains::default()
+        };
+        assert!(
+            !limp.feasible(),
+            "P0's swing stiffness, a paw that never lifts"
+        );
         assert!(Gains::default().feasible());
         let shipped = crate::physcat::gains();
         assert!(shipped.feasible(), "the shipped gains: {shipped:?}");
