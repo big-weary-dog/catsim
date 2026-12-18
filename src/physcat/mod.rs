@@ -15,6 +15,7 @@
 
 pub mod aba;
 pub mod anatomy31;
+pub mod axial;
 pub mod body;
 pub mod clips;
 pub mod cma;

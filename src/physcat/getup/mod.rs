@@ -41,7 +41,7 @@
 )]
 
 #[cfg(test)]
-mod draw;
+pub(crate) mod draw;
 #[cfg(test)]
 mod scenes;
 
