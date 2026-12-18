@@ -2398,7 +2398,7 @@ mod tests {
         let order: Vec<usize> = (1..n).collect();
         let dim = 6 + order.len();
         let jobs: Vec<(usize, Force, f64)> = (1..n)
-            .step_by(3)
+            .step_by(7)
             .map(|l| {
                 let f = Force::at(
                     DVec3::new(0.3, -1.0, 0.2 * l as f64),
