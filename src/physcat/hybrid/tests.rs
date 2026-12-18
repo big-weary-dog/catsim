@@ -124,6 +124,8 @@ fn settings(list: &str) -> Settings {
             "rate" => set.rate_s = v,
             "lift_fz" => set.lift_fz_bw = v,
             "hold_max" => set.hold_max_s = v,
+            "blend_early" => set.blend_early = v,
+            "ramp_always" => set.ramp_always = v,
             "roll_zeta" => set.roll_zeta = v,
             "swing" => set.swing_stiffness = v,
             "damping" => set.damping_s = v,

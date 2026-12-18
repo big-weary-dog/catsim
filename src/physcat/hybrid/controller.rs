@@ -88,6 +88,13 @@ pub struct Settings {
     pub lift_fz_bw: f32,
     /// The longest the clock waits at one lift, s; then it lifts anyway.
     pub hold_max_s: f32,
+    /// 1 starts the stand-to-reference blend with the preshift, so the first swing swings (the roll
+    /// review's candidate 2); 0 starts it with the clock.
+    pub blend_early: f32,
+    /// 1 ramps a lifting paw's cᵢ down over the end of its stance whatever the XcoM, so its force leaves
+    /// the QP gradually; the lift gate waits for it (the roll review's candidate 1). 0 ramps only while
+    /// the staying paws hold the XcoM.
+    pub ramp_always: f32,
     /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
     /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
     pub rate_s: f32,
@@ -126,18 +133,20 @@ impl Default for Settings {
             fz_min_bw: 0.05,
             lift_fz_bw: 0.1,
             hold_max_s: 0.5,
+            blend_early: 1.0,
+            ramp_always: 1.0,
             rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
             height_zeta: 1.0,
             pitch_hz: 0.0,
             pitch_zeta: 1.0,
-            roll_hz: 1.0,
+            roll_hz: 0.0,
             roll_zeta: 1.0,
-            lateral_hz: 1.0,
+            lateral_hz: 0.5,
             lateral_zeta: 1.0,
             yaw_hz: 0.0,
-            drive_p: 1.0,
+            drive_p: 0.3,
             placement: 1.0,
             // Fore at the shoulders' ±40 mm: at the reference's 33.5 mm the paw sits 23 mm inside the
             // ab/adduction hinge and 0.6 BW asks more than its cap (the common-cause review, fix 4).
@@ -496,7 +505,8 @@ impl Controller {
         let measured = reference::measured(s);
         let walking = self.clock.started();
         // The first stride blends from standing into the reference.
-        let blend = (self.walking_s / timing.period_s as f32).clamp(0.0, 1.0);
+        let blend = ((self.walking_s + set.blend_early * self.shifting_s) / timing.period_s as f32)
+            .clamp(0.0, 1.0);
         let mut decision = Decision {
             reference: vec![0.0; body.segments.len()],
             ..Default::default()
@@ -613,7 +623,7 @@ impl Controller {
                 .map(|l| contact_point(body, s, *l).xz())
                 .collect();
             let held = inside(&stays, xcom.xz());
-            let support = if left < C_RAMP && held {
+            let support = if left < C_RAMP && (held || (set.ramp_always > 0.0 && stays.len() >= 3)) {
                 C_FLOOR + (1.0 - C_FLOOR) * left / C_RAMP
             } else {
                 1.0
