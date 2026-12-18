@@ -98,6 +98,8 @@ pub struct Settings {
     /// How far the sideways sway target goes from the stance paws' centroid toward the lifting paw's
     /// tripod's (0 none, 1 all the way).
     pub sway: f32,
+    /// 1 holds the COM fore-aft over the support in the preshift; 0 leaves it free.
+    pub preshift_along: f32,
     /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
     /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
     pub rate_s: f32,
@@ -139,6 +141,7 @@ impl Default for Settings {
             blend_early: 1.0,
             ramp_always: 1.0,
             sway: 1.0,
+            preshift_along: 1.0,
             rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
@@ -569,7 +572,13 @@ impl Controller {
             ));
         let heading = forward;
         let speed = trunk.com_vel.dot(heading);
-        let push = m * G * set.drive_p * (v_star - speed);
+        // No forward drive before the first lift: driven while every paw is planted, the trunk leans the
+        // COM onto the fores (the static fore share went 0.54 → 0.75 over the preshift).
+        let push = if walking {
+            m * G * set.drive_p * (v_star - speed)
+        } else {
+            0.0
+        };
         // The support the COM is held over (Coros §5.3): the stance paws' centroid, each paw's weight
         // fading to 0 over the last `LIFT_FADE` of its stance, so the COM moves onto the paws that stay
         // before a paw lifts.
@@ -602,6 +611,17 @@ impl Controller {
                 (support - reflex.com).dot(right),
                 -reflex.com_vel.dot(right),
             );
+        // In the preshift the COM is held fore-aft over the support too, with the lateral loop's gains.
+        let hold_along = if shifting && set.preshift_along > 0.0 {
+            m * pd(
+                set.lateral_hz,
+                set.lateral_zeta,
+                (support - reflex.com).dot(heading),
+                -reflex.com_vel.dot(heading),
+            )
+        } else {
+            0.0
+        };
         // The trunk's pitch about its stride mean (the reference's, phased on the left hind's touchdown).
         let pitch_wave = {
             let r = reference::get(Gait::Walk);
@@ -684,7 +704,7 @@ impl Controller {
         let girdle = |l: usize| s[body.girdle(l)].pos;
         let girdles_m = ((girdle(0) + girdle(1)) / 2.0 - (girdle(2) + girdle(3)) / 2.0).length();
         decision.asked = [
-            right * lateral + Vec3::Y * f_height + heading * push,
+            right * lateral + Vec3::Y * f_height + heading * (push + hold_along),
             right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
         ];
         let half_track = (stance
