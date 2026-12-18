@@ -731,10 +731,14 @@ impl Landing {
             moment: (right * m_pitch - heading * m_roll + DVec3::Y * m_yaw).as_vec3(),
             weight: self.weight as f32,
             girdles_m: self.girdles_m as f32,
+            // One lever for every moment axis, as before the per-axis levers.
+            pitch_m: self.girdles_m as f32,
+            roll_m: self.girdles_m as f32,
             friction: FRICTION,
             right: right.as_vec3(),
             heading: heading.as_vec3(),
             paws: qp_paws,
+            fz_min: [0.0; 4],
         });
         let solution = self.forces;
 
