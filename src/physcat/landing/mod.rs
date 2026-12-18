@@ -653,8 +653,35 @@ impl Landing {
         const THORAX_HOLD_NM: f64 = 12.0;
         const NECK_HOLD_NM: f64 = 5.0;
         for i in 1..aba.n() {
-            // A slung scapula's sling joints are passive, held by the sling's springs alone.
-            if self.groups[i].is_none() && !aba.tree.is_sling(i) {
+            // EXPERIMENT: active sling on the slides, force capped at SLING_N per side.
+            if aba.tree.is_sling(i) {
+                let f_max: f64 = std::env::var("SLING_N")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                let active = self.phase.iter().take(2).any(|p| *p != Phase::Reach);
+                if f_max > 0.0 && active && aba.tree.links[i].slide {
+                    let k = f_max / 0.005;
+                    let c = k * 0.01;
+                    let (q, qd) = (aba.q[i], aba.qd[i]);
+                    let tau_cmd = -k * q - c * qd;
+                    let theta_eq = if tau_cmd.abs() > f_max {
+                        q + (tau_cmd.clamp(-f_max, f_max) + c * qd) / k
+                    } else {
+                        0.0
+                    };
+                    aba.drives[i] = Drive::Law {
+                        k,
+                        c,
+                        theta_eq,
+                        group: None,
+                    };
+                } else {
+                    aba.drives[i] = Drive::Free;
+                }
+                continue;
+            }
+            if self.groups[i].is_none() {
                 let name = aba.tree.links[i].name.as_str();
                 let axial_cap = if name.starts_with("thorax") {
                     Some(THORAX_HOLD_NM)
