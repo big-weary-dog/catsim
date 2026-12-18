@@ -201,8 +201,8 @@ pub struct Controller {
     shifting_s: f32,
     /// The QP's normal force on each paw last step, N: the lift gate reads it.
     last_fz: [f32; 4],
-    /// How long the clock has waited at a pending lift, s.
-    held_s: f32,
+    /// How long each leg's lift has waited, s.
+    held_s: [f32; 4],
     /// Where each stance paw touched down, world.
     touchdown: [Option<Vec3>; 4],
 }
@@ -310,25 +310,21 @@ fn reference_at(
 }
 
 impl Controller {
-    /// Whether a stance leg's lift is due this step but its gate is shut: the QP still loads the paw, or
-    /// the paws that stay don't hold the XcoM (the trunk now, not delayed). Never past `hold_max_s`.
-    fn lift_waits(&self, s: &[SegmentState], load: [f32; 4], dt: f32) -> bool {
+    /// Per leg, whether its lift gate is shut: the QP still loads the paw, or the paws that stay don't hold
+    /// the XcoM (the trunk now, not delayed). `step` holds a lift the clock makes while it is shut, for at
+    /// most `hold_max_s`; the other legs' clocks run on.
+    fn lift_shut(&self, s: &[SegmentState], load: [f32; 4]) -> [bool; 4] {
         let set = self.settings;
-        if set.lift_fz_bw <= 0.0 || !self.clock.started() || self.held_s >= set.hold_max_s {
-            return false;
-        }
         let Some(now) = self.trunks.back() else {
-            return false;
+            return [false; 4];
         };
+        if set.lift_fz_bw <= 0.0 {
+            return [false; 4];
+        }
         let body = &*BODY;
-        let step = f64::from(dt) / self.clock.timing().period_s;
         let mg = body.total_mass * G;
         let xcom = (now.com + now.com_vel * (self.height_ref / G).sqrt()).xz();
-        (0..4).any(|leg| {
-            let (p, d) = (self.clock.phase(leg), self.clock.duty(leg));
-            if !(p < d && p + step >= d) {
-                return false;
-            }
+        std::array::from_fn(|leg| {
             let stays: Vec<Vec2> = (0..4)
                 .filter(|&l| l != leg && self.clock.stance(l) && load[l] > CONTACT_BW)
                 .map(|l| contact_point(body, s, l).xz())
@@ -415,7 +411,7 @@ impl Controller {
             walking_s: 0.0,
             shifting_s: 0.0,
             last_fz: [0.0; 4],
-            held_s: 0.0,
+            held_s: [0.0; 4],
             touchdown: [None; 4],
         }
     }
@@ -437,11 +433,20 @@ impl Controller {
         let shifting = !self.clock.started() && v_star > 0.0 && self.shifting_s < PRESHIFT_S;
         if shifting {
             self.shifting_s += dt;
-        } else if self.lift_waits(s, load, dt) {
-            self.held_s += dt;
         } else {
-            self.held_s = 0.0;
+            let shut = self.lift_shut(s, load);
+            let before: [f64; 4] = std::array::from_fn(|l| self.clock.phase(l));
+            let was: [bool; 4] = std::array::from_fn(|l| self.clock.started() && self.clock.stance(l));
             self.clock.step(f64::from(dt), f64::from(v_star));
+            for leg in 0..4 {
+                let lifting = was[leg] && !self.clock.stance(leg);
+                if lifting && shut[leg] && self.held_s[leg] < set.hold_max_s {
+                    self.clock.hold(leg, before[leg]);
+                    self.held_s[leg] += dt;
+                } else {
+                    self.held_s[leg] = 0.0;
+                }
+            }
         }
         if self.clock.started() {
             self.walking_s += dt;
@@ -656,7 +661,7 @@ impl Controller {
             Some(p) if p.support >= 1.0 => set.fz_min_bw * m * G,
             _ => 0.0,
         });
-        decision.held = self.held_s > 0.0;
+        decision.held = self.held_s.iter().any(|h| *h > 0.0);
         decision.qp = self.qp.solve(&qp::Problem {
             com,
             force: decision.asked[0],

@@ -99,6 +99,13 @@ impl Clock {
         }
     }
 
+    /// Holds `leg` at `phase` (a lift waiting on its gate); the slew brings it back to the graph's after.
+    pub fn hold(&mut self, leg: usize, phase: f64) {
+        if let Some(phi) = self.phi {
+            self.touchdown[leg] = phi - phase;
+        }
+    }
+
     /// `leg`'s stride phase from its touchdown, cycles in [0, 1); 0 before the start (mid-stance standing).
     pub fn phase(&self, leg: usize) -> f64 {
         self.phi
