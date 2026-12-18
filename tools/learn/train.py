@@ -218,7 +218,6 @@ def main():
         B_done = torch.zeros(T, n, device=dev)
         with torch.no_grad():
             for s in range(T):
-                net.norm.update(obs)
                 d = net.dist(obs)
                 act = d.sample()
                 B_obs[s], B_act[s], B_logp[s] = obs, act, d.log_prob(act).sum(-1)
@@ -301,6 +300,10 @@ def main():
                     for g in opt.param_groups:
                         g["lr"] = lr
 
+        # The normaliser moves only between iterations, so the rollout's action means and log-probabilities
+        # stay those the update starts from (updating it mid-rollout showed as KL ≈ 0.02 at any lr).
+        with torch.no_grad():
+            net.norm.update(fo)
         if it % 10 == 0 and done_lens:
             L = np.array(done_lens[-2000:])
             S = np.array(done_speeds[-2000:])
