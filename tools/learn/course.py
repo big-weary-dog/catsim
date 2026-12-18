@@ -65,10 +65,13 @@ def main():
         t_fall = np.full(m, np.inf)
         t_done = np.full(m, np.inf)
         track = [[] for _ in range(m)]
+        # Goals reached while on course: a fallen cat is reset by the env, and its next episode isn't this one.
+        got = np.zeros(m, int)
         for t in range(steps):
             g = envs.goals()
+            got = np.where(alive & (t_done == np.inf), g[:, 3].astype(int), got)
             for k in range(m):
-                if g[k, 3] >= L and t_done[k] == np.inf:
+                if alive[k] and g[k, 3] >= L and t_done[k] == np.inf:
                     t_done[k] = t * dt
             pose = envs.pose()
             trunk = (pose[:, 0, :3] + pose[:, 1, :3]) / 2
@@ -84,16 +87,16 @@ def main():
             with torch.no_grad():
                 act = net.dist(obs).mean.clamp(-1, 1)
             o, terms, flags = envs.step(act.cpu().numpy())
-            fell = (flags[:, 0] > 0) & alive
+            # A fall counts until the course is finished (finished cats walk on until all are).
+            fell = (flags[:, 0] > 0) & alive & (t_done == np.inf)
             t_fall[fell] = (t + 1) * dt
             alive &= ~fell
             obs = torch.tensor(o, device=dev)
-        g = envs.goals()
         chk = envs.check()
         chk_all.append(chk)
         envs.close()
         for k, i in enumerate(ids):
-            reached = int(g[k, 3])
+            reached = int(got[k])
             results[i] = {
                 "goals": int(L),
                 "reached": reached,
