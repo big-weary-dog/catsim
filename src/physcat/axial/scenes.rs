@@ -62,7 +62,7 @@ fn run(scene: &Scene, intent: Intent) -> (Vec<Sample>, f64, Option<f32>) {
 
 /// The rotation from `base` to `now`, world, as (pitch about +X, roll about −Z), rad: the scenes face −Z.
 fn tilt(base: DQuat, now: DQuat) -> (f64, f64) {
-    let v = (now * base.inverse()).to_scaled_axis();
+    let v = super::rotation_vector(now * base.inverse());
     (v.x, -v.z)
 }
 
@@ -286,5 +286,154 @@ fn axial_clips() {
         let out = dir.join(format!("{tag}-{}.gif", view.name()));
         draw::write_gif(&tree, &ground, &frames, view, &tag, 3, &out).expect("gif");
         println!("{}", out.display());
+    }
+}
+
+/// `cat-reference.json` `joint_rom.spine.lateral_flexion_per_joint_deg_max` (Macpherson & Ye 1998): each
+/// spinal joint bends sideways at most this far, deg.
+const LATERAL_FLEX_MAX_DEG: f64 = 5.0;
+/// `cat-reference.json` `rest_pose.joints_deg.neck_atlanto_occipital` (Zubair et al. 2016): the walking cat
+/// carries its head 10–30° nose-down, deg. A walking band, compared with standing for want of a standing one.
+const HEAD_NOSE_DOWN_DEG: [f64; 2] = [10.0, 30.0];
+
+/// One stretch of an in-game scenario's axial log, as `axial_ingame_scenarios` reports it, and the peak-to-peak
+/// (pitch, roll) in space of the head and of the trunk (thorax), deg.
+fn ingame_window(
+    tree: &crate::physcat::aba::model::Tree,
+    s: &[Sample],
+) -> (String, [f64; 2], [f64; 2]) {
+    let find = |n: &str| tree.index(n).unwrap_or_else(|| panic!("no link {n}"));
+    let head = find("head");
+    // The head link's -Z (the way the cat faces at rest) below horizontal, deg.
+    let nose_down = |x: &Sample| {
+        let f = x.pose[head].1 * DVec3::NEG_Z;
+        (-f.y).atan2(f.with_y(0.0).length()).to_degrees()
+    };
+    let range = |f: &dyn Fn(&Sample) -> f64| {
+        let v: Vec<f64> = s.iter().map(f).collect();
+        (
+            v.iter().copied().fold(f64::MAX, f64::min),
+            v.iter().copied().fold(f64::MIN, f64::max),
+        )
+    };
+    let (nd_lo, nd_hi) = range(&nose_down);
+    let base_h = mean_rot(s, |x| x.head);
+    let base_t = mean_rot(s, |x| x.thorax);
+    let spread = |f: &dyn Fn(&Sample) -> f64| {
+        let (lo, hi) = range(f);
+        (hi - lo).to_degrees()
+    };
+    let hp = spread(&|x| tilt(base_h, x.head).0);
+    let hr = spread(&|x| tilt(base_h, x.head).1);
+    let tp = spread(&|x| tilt(base_t, x.thorax).0);
+    let tr = spread(&|x| tilt(base_t, x.thorax).1);
+    let trunk = ["lumbar_1", "lumbar_2", "lumbar_3", "thorax_1", "thorax_2"];
+    let yaws: Vec<usize> = trunk.iter().map(|n| find(&format!("{n}.yaw"))).collect();
+    let rolls: Vec<usize> = trunk.iter().map(|n| find(n)).collect();
+    let lat = s
+        .iter()
+        .flat_map(|x| yaws.iter().map(move |&i| x.q[i].abs()))
+        .fold(0.0, f64::max)
+        .to_degrees();
+    let (tor_lo, tor_hi) = range(&|x| rolls.iter().map(|&i| x.q[i]).sum::<f64>().to_degrees());
+    let pitch = s
+        .iter()
+        .flat_map(|x| x.trunk_pitch.iter().map(|v| v.abs()))
+        .fold(0.0, f64::max)
+        .to_degrees();
+    let (ty_lo, ty_hi) = range(&|x| x.tail_yaw.to_degrees());
+    let text = format!(
+        "head nose-down {nd_lo:.1}..{nd_hi:.1}° (band {:.0}–{:.0}°); head in space p-p pitch {hp:.2}° roll {hr:.2}° \
+         vs thorax {tp:.2}° / {tr:.2}°; trunk pitch from rest ≤{pitch:.2}°; lateral flexion per joint ≤{lat:.2}° \
+         (band ≤{LATERAL_FLEX_MAX_DEG:.0}°); trunk torsion {tor_lo:+.1}..{tor_hi:+.1}°; tail summed yaw \
+         {ty_lo:+.1}..{ty_hi:+.1}°",
+        HEAD_NOSE_DOWN_DEG[0], HEAD_NOSE_DOWN_DEG[1]
+    );
+    (text, [hp, hr], [tp, tr])
+}
+
+/// The in-game get-up scenarios (`getup::scenes::ingame_runs`' knocks at 1 s), standing before the knock
+/// (0.5–1 s) and after hand-off (5–6 s). Gate: each hands off, and after hand-off the head's pitch and roll in
+/// space stay within `HEAD_TRUNK_RATIO` of the trunk's, as under a platform translation. Named measurements:
+/// the trunk, head and tail angles against `LATERAL_FLEX_MAX_DEG` and `HEAD_NOSE_DOWN_DEG`. The log holds only
+/// the steps the axial controller drove (not get-up's).
+#[test]
+fn axial_ingame_scenarios() {
+    use bevy::math::Vec3;
+    let tree = crate::physcat::aba::model::Tree::anatomy31();
+    let live_scene = Scene {
+        name: "live",
+        seconds: f32::INFINITY,
+        perturbations: Vec::new(),
+        speed: Vec::new(),
+        yaw: 0.0,
+    };
+    let cases: [(&str, Option<Vec3>, Option<f32>); 3] = [
+        ("physcat-shove-getup", Some(Vec3::new(0.5, 0.0, 0.0)), None),
+        ("physcat-tip-left", None, Some(0.50)),
+        ("physcat-tip-back", None, Some(0.62)),
+    ];
+    let mut failed = Vec::new();
+    for (name, shove, tip) in cases {
+        let log = Log::default();
+        let (mut live, _next, getup) =
+            Live::on31_scene(gains(), &Layout::default(), &live_scene, Some(log.clone()));
+        let mut times = Vec::new();
+        for step in 0..(6.0 * PHYSICS_HZ) as usize {
+            if step == PHYSICS_HZ as usize {
+                if let Some(dv) = shove {
+                    live.push(dv);
+                }
+                if let Some(tau) = tip {
+                    let axis = live.segments()[crate::physcat::body::REAR].rot * Vec3::Z;
+                    live.torque_impulse(axis * tau);
+                }
+            }
+            live.step(Intent::default());
+            let t = (step + 1) as f64 / PHYSICS_HZ;
+            times.resize(log.0.borrow().0.len(), t);
+        }
+        let (samples, _) = log.0.take();
+        let window = |a: f64, b: f64| -> Vec<Sample> {
+            samples
+                .iter()
+                .zip(&times)
+                .filter(|(_, t)| (a..b).contains(*t))
+                .map(|(x, _)| x.clone())
+                .collect()
+        };
+        let r = getup.get();
+        println!(
+            "{name}: engaged {}, handed off {}, still active {}",
+            r.engaged_count, r.handed_off_count, r.active
+        );
+        println!(
+            "  before knock: {}",
+            ingame_window(&tree, &window(0.5, 1.0)).0
+        );
+        let (text, head, trunk) = ingame_window(&tree, &window(5.0, 6.0));
+        println!("  after hand-off: {text}");
+        if r.handed_off_count == 0 || r.active {
+            failed.push(format!("{name}: not standing at 6 s"));
+        }
+        for (k, axis) in ["pitch", "roll"].iter().enumerate() {
+            // As in `axial_stand_and_push`: under 0.5° of trunk motion, head motion is noise.
+            if head[k] > HEAD_TRUNK_RATIO * trunk[k].max(0.5) {
+                failed.push(format!(
+                    "{name}: head {axis} {:.2}° vs trunk {:.2}° after hand-off",
+                    head[k], trunk[k]
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A turn and its negated quaternion give one rotation vector, the short way round.
+#[test]
+fn rotation_vector_takes_the_short_way() {
+    let q = DQuat::from_rotation_x(-0.1);
+    for v in [super::rotation_vector(q), super::rotation_vector(-q)] {
+        assert!((v - DVec3::new(-0.1, 0.0, 0.0)).length() < 1e-12, "{v}");
     }
 }

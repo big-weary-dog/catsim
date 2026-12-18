@@ -65,6 +65,10 @@ pub const TAIL_LAG_S: f64 = 0.15;
 /// The tail's active yaw loop's natural frequency, Hz [E], and its damping ratio [E].
 pub const TAIL_HZ: f64 = 2.0;
 pub const TAIL_ZETA: f64 = 0.7;
+/// The most summed yaw the counter-roll asks of the tail, rad [E]: past the swings a platform translation
+/// draws (about 18°), so that the hips falling off their support (a tip, not a sway) doesn't fling the tail
+/// to its stops.
+pub const TAIL_MAX_RAD: f64 = 0.5;
 
 const G: f64 = 9.81;
 
@@ -118,6 +122,8 @@ pub struct Sample {
     pub tail_yaw: f64,
     /// Every link's world origin and rotation.
     pub pose: Vec<(DVec3, DQuat)>,
+    /// Every hinge's angle, rad.
+    pub q: Vec<f64>,
 }
 
 /// A shared log of every step the cat's axial hinges were driven, and the wall time spent choosing them.
@@ -147,6 +153,12 @@ pub struct Axial {
     /// The hips' sideways sway over the hocks, as an angle (+ toward +X, the cat's right), low-passed, rad.
     sway_lp: f64,
     log: Option<Log>,
+}
+
+/// `q`'s rotation vector the short way round (at most π): `q` and `-q` are the same turn, and the solver's
+/// states may hand either.
+pub(crate) fn rotation_vector(q: DQuat) -> DVec3 {
+    if q.w < 0.0 { -q } else { q }.to_scaled_axis()
 }
 
 /// Rotation about +Y that takes −Z to the trunk's forward direction, flattened.
@@ -276,7 +288,7 @@ impl Axial {
         let head_rot = st[self.head].1;
         let want = frame * self.head_ref;
         let thorax_rot = st[self.thorax].1;
-        let fix = ((thorax_rot.inverse() * want) * self.neck_rest.inverse()).to_scaled_axis();
+        let fix = rotation_vector((thorax_rot.inverse() * want) * self.neck_rest.inverse());
         // The neck base's acceleration, from its last three places.
         let base = st[self.neck_base].0;
         let accel = match self.base_was {
@@ -354,7 +366,8 @@ impl Axial {
                         let k_a = h.inertia * tail_w0 * tail_w0;
                         let c_a = 2.0 * TAIL_ZETA * h.inertia * tail_w0;
                         // +yaw swings the tail (along +Z) toward +X, the side the hips sway to.
-                        let target = TAIL_GAIN * self.sway_lp * h.share;
+                        let target =
+                            (TAIL_GAIN * self.sway_lp).clamp(-TAIL_MAX_RAD, TAIL_MAX_RAD) * h.share;
                         tau += k_a * (target - q) - c_a * qd;
                         k += k_a;
                         c += c_a;
@@ -391,6 +404,7 @@ impl Axial {
                     .map(pitch),
                 tail_yaw,
                 pose: st.iter().map(|s| (s.0, s.1)).collect(),
+                q: aba.q.clone(),
             });
         }
     }
