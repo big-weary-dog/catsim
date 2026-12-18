@@ -821,11 +821,20 @@ impl Controller {
         self.t += dt;
         self.gait.step(f64::from(dt), &sensed_gait);
         self.xcom = xcom;
-        self.postural_start(
-            &sensed_gait,
-            xcom,
-            std::array::from_fn(|l| contact_of(l).xz()),
-        );
+        if intent.speed > 0.0 {
+            self.postural_start(
+                &sensed_gait,
+                xcom,
+                std::array::from_fn(|l| contact_of(l).xz()),
+            );
+        } else {
+            // Not asked to walk (a push's recovery step): the lead goes at once, as the stand always did.
+            self.start = None;
+            if self.gait.can_start() && self.contact.iter().all(|c| *c) {
+                let lead = self.lead();
+                self.gait.start(lead, &sensed_gait);
+            }
+        }
         for logged in self.gait.events() {
             if let gait::Event::Liftoff { leg, .. } = logged.event {
                 self.lift[leg] = paw_centre(body, s, leg).0;
@@ -868,7 +877,7 @@ impl Controller {
             self.phases.pop_front();
         }
         let trunk = self.trunks[0];
-        // Asked to walk: the walk's own stance terms (the QP's normal floor, the lumbar's damping, the legs'
+        // Asked to walk: the start's shift (above) and the walk's own stance terms (the QP's normal floor, the lumbar's damping, the legs'
         // reach) act only then, so standing, pushes and falls run the stand's law unchanged.
         let asked = intent.speed > 0.0;
         let phase_delayed = self.phases[0];
@@ -1023,6 +1032,9 @@ impl Controller {
                 * (wl * wl * (tripod - trunk.com).dot(heading)
                     - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
             tripod
+        } else if !asked && !self.gait.idle() {
+            // A recovery step: the stride's planned contacts, as the stand always held them.
+            self.planned.iter().sum::<Vec3>() / 4.0
         } else if stance.is_empty() {
             trunk.com
         } else {
@@ -1035,7 +1047,7 @@ impl Controller {
         // the lift margin), so it holds through the pair; for a fore, its own tripod's incentre. It plans to
         // arrive by the end of the lift's stability hold. Standing and through the start's shift, it rests at
         // the centre of mass.
-        let sway = if self.gait.idle() || shifting.is_some() {
+        let sway = if !asked || self.gait.idle() || shifting.is_some() {
             None
         } else {
             (0..4)
@@ -1088,9 +1100,13 @@ impl Controller {
             (support - trunk.com).dot(right)
         };
         // Its integral holds a steady side load with the centre of mass over the paws; anti-windup as F_x*'s:
-        // last step's lateral force the QP didn't deliver feeds back through K_p = m·ω².
+        // last step's lateral force the QP didn't deliver feeds back through K_p = m·ω², while walking.
         if self.contact.iter().any(|c| *c) && shifting.is_none() {
-            let unmet = back_calculation(self.lateral_delivered, self.lateral, m * wl * wl);
+            let unmet = if asked {
+                back_calculation(self.lateral_delivered, self.lateral, m * wl * wl)
+            } else {
+                0.0
+            };
             self.lateral_integral += (offset + unmet) * dt;
         }
         let (feedforward, vel_ref) = if walking {
@@ -1399,13 +1415,22 @@ impl Controller {
         };
         // ξ at the planned touchdown: the delayed one carried over the delay and the swing left (Hof 2008
         // defines b against ξ at foot contact).
-        let Balance { xi, cop, .. } = self.balance;
-        let xi_td = predicted_xcom(xi, cop, 1.0 / t_lip, left + POSTURAL_DELAY_S);
-        let girdle_off = (s[girdle].pos - centre_of_mass(body, s).0).dot(side);
-        let standing = (yaw * Vec3::new(rest_offset.x, 0.0, rest_offset.z)).dot(side);
-        let duty = self.gait.timing().duty(leg) as f32;
-        let across =
-            xi_td + girdle_off + lateral_offset(standing, sign, step_half_width(LEGS[leg].1), duty);
+        // A recovery step, not asked to walk, keeps the stand's capture step (motion model §2.5): with ξ
+        // outside the base, the paw goes at or beyond ξ across the heading.
+        let Balance { xi, cop, base, .. } = self.balance;
+        let across = if intent.speed > 0.0 {
+            let xi_td = predicted_xcom(xi, cop, 1.0 / t_lip, left + POSTURAL_DELAY_S);
+            let girdle_off = (s[girdle].pos - centre_of_mass(body, s).0).dot(side);
+            let standing = (yaw * Vec3::new(rest_offset.x, 0.0, rest_offset.z)).dot(side);
+            let duty = self.gait.timing().duty(leg) as f32;
+            xi_td + girdle_off + lateral_offset(standing, sign, step_half_width(LEGS[leg].1), duty)
+        } else {
+            match base {
+                Some((_, hi)) if xi > hi => now.max(xi),
+                Some((lo, _)) if xi < lo => now.min(xi),
+                _ => now,
+            }
+        };
         let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
         let s01 = s01.clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
@@ -1598,6 +1623,10 @@ fn leg_ik(body: &Body, s: &[SegmentState], leg: usize, target: Vec3, reach: bool
     // moves the shoulder, so the target turns back about its pivot), and the paw in the lower link's (the
     // ankle's turn moves the paw about the hock).
     let at = |a: f32| -> (Vec3, Vec3) {
+        // Untouched at no turn: the stand's IK, bit for bit (a pivot round trip would round).
+        if a == 0.0 {
+            return (local, paw_rest);
+        }
         let turn = Quat::from_axis_angle(extra_hinge.axis, a);
         if fore {
             (pivot + turn.inverse() * (local - pivot), paw_rest)
