@@ -268,8 +268,16 @@ const RELINEARISE_MAX: usize = 3;
 /// A hinge a muscle row spans has no muscle-capped drive (`Drive::Law` with a group), or its torque would
 /// count twice.
 pub trait Actuators: Send + Sync {
-    /// The rows at the angles `q` and the predicted rates `qd_pred` (after the free motion) over `h`.
-    fn rows(&mut self, q: &[f64], qd_pred: &[f64], h: f64, out: &mut Vec<MuscleRow>);
+    /// The rows at the angles `q`, the substep's starting rates `qd_start` and the predicted rates `qd_pred`
+    /// (after the free motion) over `h`.
+    fn rows(
+        &mut self,
+        q: &[f64],
+        qd_start: &[f64],
+        qd_pred: &[f64],
+        h: f64,
+        out: &mut Vec<MuscleRow>,
+    );
     /// The substep's end: angles `q_end` and rates `qd_end`, and each row's `impulses` and end
     /// lengthening speed `v_end`.
     fn after(&mut self, q_end: &[f64], qd_end: &[f64], impulses: &[f64], v_end: &[f64], h: f64);
@@ -279,9 +287,9 @@ pub trait Actuators: Send + Sync {
     fn relinearise(&mut self, _v_end: &[f64], _rows: &mut [MuscleRow], _h: f64) -> bool {
         false
     }
-    /// The controller's PD law at hinge `link`, (k, c, θ_eq) or none: whether these actuators drive that
-    /// hinge from it (then its plant leaves the hinge's own drive free, so its torque counts once).
-    fn take_law(&mut self, _link: usize, _law: Option<(f64, f64, f64)>) -> bool {
+    /// The controller's PD law at hinge `link`, (k, c, θ_eq, θ̇_ref) or none: whether these actuators drive
+    /// that hinge from it (then its plant leaves the hinge's own drive free, so its torque counts once).
+    fn take_law(&mut self, _link: usize, _law: Option<(f64, f64, f64, f64)>) -> bool {
         false
     }
     /// A copy, for cloning the solver.
@@ -1172,7 +1180,7 @@ impl Aba {
             // The muscle rows, from the predicted rates.
             muscles.clear();
             if let Some(actuators) = self.actuators.as_mut() {
-                actuators.rows(&self.q, &self.qd, h, &mut muscles);
+                actuators.rows(&self.q, &qd_start, &self.qd, h, &mut muscles);
                 debug_assert!(
                     muscles
                         .iter()
@@ -2770,7 +2778,14 @@ mod tests {
     }
 
     impl Actuators for Tendon {
-        fn rows(&mut self, q: &[f64], _qd_pred: &[f64], h: f64, out: &mut Vec<MuscleRow>) {
+        fn rows(
+            &mut self,
+            q: &[f64],
+            _qd_start: &[f64],
+            _qd_pred: &[f64],
+            h: f64,
+            out: &mut Vec<MuscleRow>,
+        ) {
             let x = self.arms[0] * q[2] + self.arms[1] * q[3];
             let row = MuscleRow {
                 joints: vec![(2, self.arms[0]), (3, self.arms[1])],
@@ -2914,7 +2929,14 @@ mod tests {
     }
 
     impl Actuators for Curved {
-        fn rows(&mut self, _q: &[f64], qd_pred: &[f64], _h: f64, out: &mut Vec<MuscleRow>) {
+        fn rows(
+            &mut self,
+            _q: &[f64],
+            _qd_start: &[f64],
+            qd_pred: &[f64],
+            _h: f64,
+            out: &mut Vec<MuscleRow>,
+        ) {
             out.push(self.row(self.arms[0] * qd_pred[2] + self.arms[1] * qd_pred[3]));
         }
         fn relinearise(&mut self, v_end: &[f64], rows: &mut [MuscleRow], _h: f64) -> bool {

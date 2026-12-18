@@ -97,9 +97,14 @@ impl Plant for AbaCat {
     fn drive(&mut self, commands: &[Option<Command>]) {
         for (i, cmd) in commands.iter().enumerate() {
             // A hinge its muscle rows drive takes the law as their excitation, its own drive left free.
-            let law = cmd
-                .as_ref()
-                .map(|c| (f64::from(c.k), f64::from(c.c), f64::from(c.theta_eq)));
+            let law = cmd.as_ref().map(|c| {
+                (
+                    f64::from(c.k),
+                    f64::from(c.c),
+                    f64::from(c.theta_eq),
+                    f64::from(c.theta_dot_ref),
+                )
+            });
             if let Some(actuators) = self.aba.actuators.as_mut()
                 && actuators.take_law(i, law)
             {
