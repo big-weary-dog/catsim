@@ -1985,7 +1985,7 @@ impl DqSkinnedMesh {
 }
 
 /// Spawns the dual-quaternion skinned mesh under the `Cat` (or `Physcat`) root `cat`, bound to the
-/// skeleton's bone entities.
+/// skeleton's bone entities: the lofted body, or the Blender-built one under `CATSIM_BODY=glb` (`glb`).
 pub fn spawn_mesh(
     commands: &mut Commands,
     cat: Entity,
@@ -1997,7 +1997,11 @@ pub fn spawn_mesh(
         .iter()
         .map(|b| bones.get(b.name).expect("skeleton has every bone"))
         .collect();
-    let data = build();
+    let data = if super::glb::enabled() {
+        super::glb::build()
+    } else {
+        build()
+    };
     let skin = DqSkinnedMesh::from_mesh_data(&data, bone_entities);
     let mesh = data.into_indexed_mesh(&skin);
     commands.spawn((

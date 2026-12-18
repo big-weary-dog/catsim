@@ -1,0 +1,710 @@
+{
+  "bones": [
+    {
+      "joint": [
+        0.0,
+        0.237536,
+        0.213978
+      ],
+      "name": "pelvis",
+      "parent": null,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.276588,
+        0.183978
+      ],
+      "name": "lumbar_1",
+      "parent": "pelvis",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.276588,
+        0.117978
+      ],
+      "name": "lumbar_2",
+      "parent": "lumbar_1",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.280042,
+        0.052069
+      ],
+      "name": "thoracolumbar",
+      "parent": "lumbar_2",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.274482,
+        0.016968
+      ],
+      "name": "thoracic_1",
+      "parent": "thoracolumbar",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.261579,
+        -0.002902
+      ],
+      "name": "thoracic_2",
+      "parent": "thoracic_1",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.251566,
+        -0.024375
+      ],
+      "name": "thoracic_3",
+      "parent": "thoracic_2",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.24786,
+        -0.047775
+      ],
+      "name": "thoracic_4",
+      "parent": "thoracic_3",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.250747,
+        -0.071291
+      ],
+      "name": "chest",
+      "parent": "thoracic_4",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.239624,
+        -0.09221
+      ],
+      "name": "neck_1",
+      "parent": "chest",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.259624,
+        -0.126851
+      ],
+      "name": "neck_2",
+      "parent": "neck_1",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.270314,
+        -0.165396
+      ],
+      "name": "head",
+      "parent": "neck_2",
+      "rotation": [
+        -0.241922,
+        0.0,
+        0.0,
+        0.970296
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.25461,
+        -0.16724
+      ],
+      "name": "jaw",
+      "parent": "head",
+      "rotation": [
+        -0.241922,
+        0.0,
+        0.0,
+        0.970296
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.228531,
+        -0.243979
+      ],
+      "name": "nose",
+      "parent": "head",
+      "rotation": [
+        -0.241922,
+        0.0,
+        0.0,
+        0.970296
+      ]
+    },
+    {
+      "joint": [
+        -0.026,
+        0.291778,
+        -0.183604
+      ],
+      "name": "ear_l",
+      "parent": "head",
+      "rotation": [
+        -0.103634,
+        0.013644,
+        0.129811,
+        0.986014
+      ]
+    },
+    {
+      "joint": [
+        0.026,
+        0.291778,
+        -0.183604
+      ],
+      "name": "ear_r",
+      "parent": "head",
+      "rotation": [
+        -0.103634,
+        -0.013644,
+        -0.129811,
+        0.986014
+      ]
+    },
+    {
+      "joint": [
+        -0.03,
+        0.262946,
+        -0.079061
+      ],
+      "name": "scapula_l",
+      "parent": "chest",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.196227,
+        -0.103344
+      ],
+      "name": "humerus_l",
+      "parent": "scapula_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.129052,
+        -0.036169
+      ],
+      "name": "radius_l",
+      "parent": "humerus_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.037948,
+        -0.048973
+      ],
+      "name": "front_paw_l",
+      "parent": "radius_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.005554,
+        -0.05527
+      ],
+      "name": "front_toes_l",
+      "parent": "front_paw_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.002,
+        -0.089083
+      ],
+      "name": "front_toe_tip_l",
+      "parent": "front_toes_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.237536,
+        0.213978
+      ],
+      "name": "femur_l",
+      "parent": "pelvis",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.140099,
+        0.191483
+      ],
+      "name": "tibia_l",
+      "parent": "femur_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.072132,
+        0.275415
+      ],
+      "name": "tarsus_l",
+      "parent": "tibia_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.006849,
+        0.260343
+      ],
+      "name": "hind_paw_l",
+      "parent": "tarsus_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        -0.04,
+        0.002,
+        0.229725
+      ],
+      "name": "hind_toes_l",
+      "parent": "hind_paw_l",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.03,
+        0.262946,
+        -0.079061
+      ],
+      "name": "scapula_r",
+      "parent": "chest",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.196227,
+        -0.103344
+      ],
+      "name": "humerus_r",
+      "parent": "scapula_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.129052,
+        -0.036169
+      ],
+      "name": "radius_r",
+      "parent": "humerus_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.037948,
+        -0.048973
+      ],
+      "name": "front_paw_r",
+      "parent": "radius_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.005554,
+        -0.05527
+      ],
+      "name": "front_toes_r",
+      "parent": "front_paw_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.002,
+        -0.089083
+      ],
+      "name": "front_toe_tip_r",
+      "parent": "front_toes_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.237536,
+        0.213978
+      ],
+      "name": "femur_r",
+      "parent": "pelvis",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.140099,
+        0.191483
+      ],
+      "name": "tibia_r",
+      "parent": "femur_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.072132,
+        0.275415
+      ],
+      "name": "tarsus_r",
+      "parent": "tibia_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.006849,
+        0.260343
+      ],
+      "name": "hind_paw_r",
+      "parent": "tarsus_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.04,
+        0.002,
+        0.229725
+      ],
+      "name": "hind_toes_r",
+      "parent": "hind_paw_r",
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.276588,
+        0.243978
+      ],
+      "name": "tail_1",
+      "parent": "pelvis",
+      "rotation": [
+        0.300706,
+        0.0,
+        0.0,
+        0.953717
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.256512,
+        0.272649
+      ],
+      "name": "tail_2",
+      "parent": "tail_1",
+      "rotation": [
+        0.25038,
+        0.0,
+        0.0,
+        0.968148
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.239544,
+        0.303261
+      ],
+      "name": "tail_3",
+      "parent": "tail_2",
+      "rotation": [
+        0.199368,
+        0.0,
+        0.0,
+        0.979925
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.225869,
+        0.335478
+      ],
+      "name": "tail_4",
+      "parent": "tail_3",
+      "rotation": [
+        0.147809,
+        0.0,
+        0.0,
+        0.989016
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.215636,
+        0.368949
+      ],
+      "name": "tail_5",
+      "parent": "tail_4",
+      "rotation": [
+        0.095846,
+        0.0,
+        0.0,
+        0.995396
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.208957,
+        0.403306
+      ],
+      "name": "tail_6",
+      "parent": "tail_5",
+      "rotation": [
+        0.043619,
+        0.0,
+        0.0,
+        0.999048
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.205907,
+        0.438173
+      ],
+      "name": "tail_7",
+      "parent": "tail_6",
+      "rotation": [
+        -0.008727,
+        0.0,
+        0.0,
+        0.999962
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.206518,
+        0.473167
+      ],
+      "name": "tail_8",
+      "parent": "tail_7",
+      "rotation": [
+        -0.061049,
+        0.0,
+        0.0,
+        0.998135
+      ]
+    },
+    {
+      "joint": [
+        0.0,
+        0.210783,
+        0.507906
+      ],
+      "name": "tail_tip",
+      "parent": "tail_8",
+      "rotation": [
+        -0.061049,
+        0.0,
+        0.0,
+        0.998135
+      ]
+    }
+  ],
+  "space": "Cat root: metres, +Y up, the cat faces -Z, its left is -X"
+}
