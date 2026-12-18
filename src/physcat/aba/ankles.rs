@@ -11,8 +11,8 @@
 //! (measured: on p-stand the knee then gives way under it, and the cat sinks 4 cm in 8 s).
 //!
 //! The controller's PD law at the ankle (`take_law`) sets the units' excitation rather than driving the
-//! hinge: the torque it asks for, its damper against the command's θ̇_ref on the substep's starting rate,
-//! over what the units pull isometrically at full and at the least activation, clamped to 0–1. No unit dorsiflexes, so the ankle is flexed only by the load on it [E: M6.0's first
+//! hinge: the torque it asks for over what the units pull isometrically at full and at the least activation,
+//! clamped to 0–1. No unit dorsiflexes, so the ankle is flexed only by the load on it [E: M6.0's first
 //! step; the flexors come with the rest of the leg].
 
 use super::caps::{HillHinge, hill_hinge};
@@ -47,8 +47,8 @@ struct Leg {
     /// The knee's and the ankle's links, and how Hill sees their hinges.
     knee: (usize, HillHinge),
     ankle: (usize, HillHinge),
-    /// The controller's law at the ankle, (k, c, θ_eq, θ̇_ref), if one was commanded.
-    law: Option<(f64, f64, f64, f64)>,
+    /// The controller's law at the ankle, (k, c, θ_eq), if one was commanded.
+    law: Option<(f64, f64, f64)>,
     units: Vec<Unit>,
 }
 
@@ -143,12 +143,11 @@ impl Leg {
     /// The units' excitation for the ankle's law at angles `q`, rates `qd`: the torque asked over the
     /// the activation (0–1) at which the units' isometric torque is the torque asked.
     fn excitation(&self, q: &[f64], qd: &[f64]) -> f64 {
-        let Some((k, c, theta_eq, theta_dot_ref)) = self.law else {
+        let Some((k, c, theta_eq)) = self.law else {
             return A_MIN;
         };
         let (link, h) = (self.ankle.0, &self.ankle.1);
-        // The damper works against the command's reference rate, as the hinge drives' (`muscle::pd_torque`).
-        let want = k * (theta_eq - q[link]) - c * (qd[link] - theta_dot_ref);
+        let want = k * (theta_eq - q[link]) - c * qd[link];
         let model = hill::model();
         let angles = self.angles(q);
         let torque = |a: f64| {
@@ -201,21 +200,11 @@ impl Unit {
 }
 
 impl Actuators for Ankles {
-    fn rows(
-        &mut self,
-        q: &[f64],
-        qd_start: &[f64],
-        qd_pred: &[f64],
-        h: f64,
-        out: &mut Vec<MuscleRow>,
-    ) {
+    fn rows(&mut self, q: &[f64], qd_pred: &[f64], h: f64, out: &mut Vec<MuscleRow>) {
         let model = hill::model();
         for leg in &mut self.legs {
             let angles = leg.angles(q);
-            // The law on the substep's starting rate, as an explicit drive's: the predicted rate is the free
-            // motion's, the collapse the units are there to stop, and damping it held a weight-bearing ankle
-            // on its stop (measured: pinned at −0.91 rad, the rate seen +0.7 rad/s, for seconds).
-            let u = leg.excitation(q, qd_start);
+            let u = leg.excitation(q, qd_pred);
             let (knee, ankle) = (leg.knee.0, leg.ankle.0);
             for i in 0..leg.units.len() {
                 let m = &model.muscles[leg.units[i].muscle];
@@ -266,7 +255,7 @@ impl Actuators for Ankles {
         }
     }
 
-    fn take_law(&mut self, link: usize, law: Option<(f64, f64, f64, f64)>) -> bool {
+    fn take_law(&mut self, link: usize, law: Option<(f64, f64, f64)>) -> bool {
         let Some(leg) = self.legs.iter_mut().find(|l| l.ankle.0 == link) else {
             return false;
         };
@@ -314,7 +303,7 @@ mod tests {
     }
 
     /// M6.0's first visible step: the cat stands on its muscled hind ankles as it does on the Hill caps,
-    /// its rear half within 5 mm of the same height after 8 s (measured 0.6 mm) [E].
+    /// its rear half within 5 mm of the same height after 8 s (measured 2.3 mm) [E].
     #[test]
     fn the_cat_stands_on_muscled_ankles() {
         let (fell, muscled) = stand(Caps::Ankles, 8.0);
@@ -324,33 +313,6 @@ mod tests {
             (muscled - capped).abs() < 0.005,
             "rear half at {muscled:.4} m on the muscled ankles, {capped:.4} m capped"
         );
-    }
-
-    /// The ankle's law damps against the command's θ̇_ref, as the hinge drives do: moving at the reference
-    /// rate, the excitation is the spring's alone; standing still against it, the damper pushes along it.
-    #[test]
-    fn the_ankle_law_damps_against_the_reference_rate() {
-        let tree = Tree::cat();
-        let q = vec![0.0; tree.links.len()];
-        let mut ankles = Ankles::new(&tree, &q);
-        let leg = &mut ankles.legs[0];
-        let link = leg.ankle.0;
-        // Extending the ankle against a load, far from either end of the activation range.
-        let (k, c, rate) = (40.0, 2.0, 0.5 * leg.ankle.1.slope.signum());
-        let theta_eq = 0.05 * leg.ankle.1.slope.signum();
-        let mut qd = vec![0.0; tree.links.len()];
-        leg.law = Some((k, c, theta_eq, 0.0));
-        let spring = leg.excitation(&q, &qd);
-        qd[link] = rate;
-        leg.law = Some((k, c, theta_eq, rate));
-        let tracking = leg.excitation(&q, &qd);
-        assert!(
-            (tracking - spring).abs() < 1e-9,
-            "{tracking} against {spring}"
-        );
-        qd[link] = 0.0;
-        let lagging = leg.excitation(&q, &qd);
-        assert!(lagging > spring, "{lagging} against {spring}");
     }
 
     /// Each hind ankle has its four units, every one extending it, and the knee lengthens the gastrocnemii
@@ -373,7 +335,7 @@ mod tests {
             }
         }
         let mut rows = Vec::new();
-        ankles.rows(&q, &q, &q, 1e-3, &mut rows);
+        ankles.rows(&q, &q, 1e-3, &mut rows);
         assert_eq!(rows.len(), 8);
         let ankle_links: Vec<usize> = ankles.legs.iter().map(|l| l.ankle.0).collect();
         assert!(

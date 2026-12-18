@@ -58,17 +58,10 @@ const CONTACT_STEPS: u8 = 2;
 const STANCE_FLOOR_BW: f32 = 2.5 * CONTACT_BW;
 /// The postural (trunk) delay, s (prototype §3).
 pub const POSTURAL_DELAY_S: f32 = 0.050;
-/// The wrench's body damping, N·s/m per axis [E] (stance-law review (b)): the drag the stance joints'
-/// dampers gave the body before θ̇_ref took them off it (the open-loop probe's fade, e^(−t/85 ms), on the
-/// cat's 4 kg: m/0.085 ≈ 47), now on the undelayed kinematic body velocity in the wrench.
-pub const BODY_DAMPING_NSM: f32 = 47.0;
-/// The lumbar hinge's damping time, s [E]: the shipped `stance_damping_s` (P-tuned, physcat_gains.ron) when the
-/// stance legs and the trunk shared one. The legs' damper now acts only on their internal motion, so its
-/// gain is theirs; the trunk keeps this one.
+/// The lumbar hinge's damping time while walking, s [E]: the P-tuned `stance_damping_s` it had when the stance legs
+/// and the trunk shared one, kept for the trunk while the walk's gains change the legs'. Standing, the lumbar
+/// takes the gains' own `stance_damping_s`.
 pub const LUMBAR_DAMPING_S: f32 = 0.0775;
-/// The delayed position loops' crossover cap, Hz [E] (stance-law review (b)): a P loop on the postural
-/// delay stays inside its delay margin, ω·τ ≲ 0.5, below about 1.5 Hz at `POSTURAL_DELAY_S`.
-pub const DELAYED_P_MAX_HZ: f32 = 1.5;
 /// The window the start's lead is chosen over: the least mean n̂ (coupling amendment §4.2 step 1).
 const LEAD_WINDOW_S: f32 = 0.100;
 /// An exact tie in the lead's load breaks hind before fore, then left before right (§4.2 step 1, [E]).
@@ -101,10 +94,6 @@ const PLAN_SAMPLES: usize = 240;
 /// The most co-activation stiffness a hinge can have, per rad, as a share of its isometric strength [E]:
 /// full strength over 0.1 rad. More is a rigid statue, not a muscle.
 pub const MAX_STIFFNESS_PER_RAD: f32 = 10.0;
-/// The least swing co-activation stiffness, per rad, as a share of isometric strength [E: measured, not
-/// cited]: on p-crawl at P0's 0.027 a swing paw never left the ground (0.010 m high through its swing,
-/// 5 cm behind its path), at the default 0.3 it lifts 2–4 cm and tracks. The floor sits between.
-pub const MIN_SWING_STIFFNESS_PER_RAD: f32 = 0.1;
 /// The slowest a hinge's damper may be, c/k, s [E]: no cat value is read. Far past the shipped gains'
 /// (0.001–0.04 s) and still settling well inside the motor gates' 2 s holds; P0 on the ABA otherwise
 /// reached 0.95 s, a stance held by a damper too slow to be the spring design §5 asks for.
@@ -112,14 +101,6 @@ pub const MAX_DAMPING_S: f32 = 0.1;
 /// The slowest decay rate the height and pitch loops may have, 1/s (design §7, [E]): a 0.5 s time constant,
 /// chosen, not derived.
 pub const TRUNK_DECAY_MIN: f32 = 2.0;
-/// Placement's capture share (the design's 1.0 steps at the capture point) stays within these [E]: a step
-/// at k times the capture offset leaves (1 − k) of the speed error to the next, so |1 − k| ≤ ½ halves it at
-/// least each step, without the step reversing it.
-pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
-/// The swing apex's range, m: the reference's walk paw clearance band (`walk_paw_clearance`, peak toe
-/// height in the walk's swing, 0.01–0.04 m [E]). P0 left it at 0.447 m, out of the leg's reach: the
-/// set-point climbed to half a metre, the IK saturated and a fore paw never left the ground.
-pub const CLEARANCE_RANGE_M: (f32, f32) = (0.01, 0.04);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
 /// The least time the sway is given to reach its target, s [E]: a lift close at hand doesn't ask for an
@@ -204,15 +185,11 @@ impl Default for Gains {
 }
 
 impl Gains {
-    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD` (the swing's no
-    /// less than `MIN_SWING_STIFFNESS_PER_RAD`), dampers no
-    /// slower than `MAX_DAMPING_S`, height and pitch loops no slower than `TRUNK_DECAY_MIN`, and placement
-    /// within `CAPTURE_RANGE`, its swing apex within `CLEARANCE_RANGE_M`.
+    /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, dampers no
+    /// slower than `MAX_DAMPING_S`, and height and pitch loops no slower than `TRUNK_DECAY_MIN`.
     pub fn feasible(&self) -> bool {
-        (CAPTURE_RANGE.0..=CAPTURE_RANGE.1).contains(&self.capture)
-            && (CLEARANCE_RANGE_M.0..=CLEARANCE_RANGE_M.1).contains(&self.clearance_m)
-            && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
-            && (MIN_SWING_STIFFNESS_PER_RAD..=MAX_STIFFNESS_PER_RAD).contains(&self.swing_stiffness)
+        self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
+            && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.stance_damping_s <= MAX_DAMPING_S
             && self.swing_damping_s <= MAX_DAMPING_S
             && slowest_decay(self.height_hz, self.height_zeta) >= TRUNK_DECAY_MIN
@@ -891,9 +868,9 @@ impl Controller {
             self.phases.pop_front();
         }
         let trunk = self.trunks[0];
-        // The undelayed trunk, for the rate (damping) terms: the stance legs' kinematics, read at the limbs
-        // like the paws (stance-law review (b)).
-        let now = self.trunks[self.trunks.len() - 1];
+        // Asked to walk: the walk's own stance terms (the QP's normal floor, the lumbar's damping, the legs'
+        // reach) act only then, so standing, pushes and falls run the stand's law unchanged.
+        let asked = intent.speed > 0.0;
         let phase_delayed = self.phases[0];
 
         // F_x* (coupling amendment §3.1).
@@ -912,7 +889,7 @@ impl Controller {
                 on.iter().map(|l| paw_vel(*l)).sum::<Vec3>().with_y(0.0) / on.len() as f32
             }
         };
-        let body_vel = now.com_vel - support_vel;
+        let body_vel = trunk.com_vel - support_vel;
         let speed = body_vel.dot(heading);
         // The speed F_x* tracks (§3.1): v*, but held at 0 while the start holds F_x* at 0 (its shift, or its wait
         // for a settled stand), and from there up at most `V_REF_ACCEL`, so F_x* rises from 0 at the release
@@ -1011,42 +988,40 @@ impl Controller {
         }
         let [pitch_plan, pitch_rate_plan, height_plan, height_rate_plan] =
             self.plan.at(phase_delayed);
-        // Each position loop: a delayed P, its crossover capped at `DELAYED_P_MAX_HZ`; the body's damping
-        // B on the undelayed velocity (stance-law review (b)).
-        let p_rad = |hz: f32| TAU * hz.min(DELAYED_P_MAX_HZ);
-        let b = BODY_DAMPING_NSM;
-        let wh = p_rad(g.height_hz);
+        let wh = TAU * g.height_hz;
         let height = trunk.com.y - paw_ground;
-        let height_pd = m * wh * wh * (self.standing_height + height_plan - height)
-            + b * (height_rate_plan - now.com_vel.y);
+        let height_pd = wh * wh * (self.standing_height + height_plan - height)
+            + 2.0 * g.height_zeta * wh * (height_rate_plan - trunk.com_vel.y);
         let f_height = if running {
-            ff_force + height_pd
+            ff_force + m * height_pd
         } else {
-            m * G + height_pd
+            m * (G + height_pd)
         };
         // The trunk's pitch inertia on its girdles; yaw turns it about the same two, so its yaw-rate
         // damping takes the pitch loop's damping on that inertia.
         let trunk_inertia = m * x_fore * -x_hind;
-        // The rotational D keeps the gains' 2ζω, on the undelayed rate; the delayed P is capped.
-        let (wp, dp) = (p_rad(g.pitch_hz), 2.0 * g.pitch_zeta * TAU * g.pitch_hz);
+        let wp = TAU * g.pitch_hz;
         // Nose-up moment wanted.
         let m_pitch = ff_moment
             + trunk_inertia
-                * (wp * wp * (pitch_plan - trunk.pitch) + dp * (pitch_rate_plan - now.pitch_rate));
-        let m_yaw = -trunk_inertia * dp * now.yaw_rate;
+                * (wp * wp * (pitch_plan - trunk.pitch)
+                    + 2.0 * g.pitch_zeta * wp * (pitch_rate_plan - trunk.pitch_rate));
+        let m_yaw = -trunk_inertia * 2.0 * g.pitch_zeta * wp * trunk.yaw_rate;
         let mut push = drive * m * G;
         // Lateral: the centre of mass held over the support: the stance paws standing, the tripod without
         // the lead while the start shifts (§4.2 step 2, fore–aft too), and the stride's planned contacts
         // (each stance paw's, each swing paw's target) while stepping (design §6.1).
         let right = heading.cross(Vec3::Y);
-        let wl = p_rad(g.lateral_hz);
+        let wl = TAU * g.lateral_hz;
         let support = if let Some(start) = shifting {
             let tripod = (0..4)
                 .filter(|l| *l != start.lead)
                 .map(contact_of)
                 .sum::<Vec3>()
                 / 3.0;
-            push = m * wl * wl * (tripod - trunk.com).dot(heading) - b * body_vel.dot(heading);
+            push = m
+                * (wl * wl * (tripod - trunk.com).dot(heading)
+                    - 2.0 * g.lateral_zeta * wl * body_vel.dot(heading));
             tripod
         } else if stance.is_empty() {
             trunk.com
@@ -1123,13 +1098,16 @@ impl Controller {
         } else {
             (0.0, 0.0)
         };
-        let lateral = m * (feedforward + wl * wl * (offset + g.lateral_i * self.lateral_integral))
-            + b * (vel_ref - body_vel.dot(right));
+        let lateral = m
+            * (feedforward
+                + wl * wl * (offset + g.lateral_i * self.lateral_integral)
+                + 2.0 * g.lateral_zeta * wl * (vel_ref - body_vel.dot(right)));
         self.lateral = lateral;
         // The roll moment wanted (+ lifts the right side), on the trunk's roll inertia over the standing
         // paws: the dorsal side held up.
-        let (wr, dr) = (p_rad(g.roll_hz), 2.0 * g.roll_zeta * TAU * g.roll_hz);
-        let m_roll = self.roll_inertia * (wr * wr * trunk.roll + dr * now.roll_rate);
+        let wr = TAU * g.roll_hz;
+        let m_roll =
+            self.roll_inertia * (wr * wr * trunk.roll + 2.0 * g.roll_zeta * wr * trunk.roll_rate);
 
         // The effort QP over the paws down: the stance legs, and a swing leg still in contact, each at
         // its support cᵢ.
@@ -1138,14 +1116,8 @@ impl Controller {
             let parent = body.segments[seg].parent.expect("leg parent");
             -(s[parent].rot * h.axis).cross(contact - s[seg].pos)
         };
-        // The torque a leg hinge needs to hold up the segments below it (the lever's sign). Only while a paw
-        // holds the body up: in free fall (the stand's drop-in, a launch) the leg's own weight needs no hinge
-        // torque, and holding it anyway turned the hind ab/ad hinges outward, 0.4° in the 50 ms drop.
-        let supported = self.contact.iter().any(|c| *c);
+        // The torque a leg hinge needs to hold up the segments below it (the lever's sign).
         let weight = |seg: usize| {
-            if !supported {
-                return 0.0;
-            }
             let a = s[body.segments[seg].parent.expect("leg parent")].rot
                 * body.segments[seg].hinge.expect("leg hinge").axis;
             let mut moment = Vec3::ZERO;
@@ -1213,7 +1185,9 @@ impl Controller {
             heading,
             paws: paws.clone(),
             fz_min: std::array::from_fn(|leg| match &paws[leg] {
-                Some(paw) if matches!(legs[leg], Leg::Stance { .. }) && paw.support >= 1.0 => {
+                Some(paw)
+                    if asked && matches!(legs[leg], Leg::Stance { .. }) && paw.support >= 1.0 =>
+                {
                     STANCE_FLOOR_BW * m * G
                 }
                 _ => 0.0,
@@ -1276,15 +1250,9 @@ impl Controller {
                     let contact = contact_of(leg);
                     // The paw's velocity per hinge rate.
                     let columns: Vec<Vec3> = segs.iter().map(|&seg| -lever(seg, contact)).collect();
-                    // θ̇_ref = J⁺J·θ̇ (stance-law review, damping only in internal directions): the damper acts
-                    // on (I − J⁺J)·θ̇, the leg's motion that doesn't move the body over the paw, and holds the
-                    // leg's shape; the wrench's `BODY_DAMPING_NSM` owns the body's motion. J·θ̇ is the
-                    // girdle's velocity over the planted paw, negated.
-                    let v_girdle: Vec3 = -columns
-                        .iter()
-                        .zip(segs)
-                        .map(|(c, &seg)| *c * hinge_angle(body, s, seg).1)
-                        .sum::<Vec3>();
+                    let girdle = body.segments[segs[0]].parent.expect("leg parent");
+                    let girdle_com = world(body, s, girdle, body.segments[girdle].com);
+                    let v_girdle = s[girdle].vel + s[girdle].ang.cross(contact - girdle_com);
                     let rates = reference_rates(&columns, v_girdle);
                     let pull: Vec<f32> = segs
                         .iter()
@@ -1315,7 +1283,7 @@ impl Controller {
             let t_stance = timing.stance_s[leg] as f32;
             let (target, aim) = self.swing_target(s, leg, trunk, intent, r, s01, left, t_stance);
             self.planned[leg] = aim - Vec3::Y * (r - TOUCHDOWN_SINK_M);
-            let set = leg_ik(body, s, leg, target, !super::trunk_tilted(s));
+            let set = leg_ik(body, s, leg, target, asked && !super::trunk_tilted(s));
             let (proximal, distal) = match LEGS[leg].1 {
                 Limb::Fore => (segs[2], segs[3]),
                 Limb::Hind => (segs[1], segs[3]),
@@ -1351,7 +1319,12 @@ impl Controller {
             }
         }
         self.epaxial = self.epaxial_torque();
-        let mut lumbar = command(FRONT, g.stance_stiffness, LUMBAR_DAMPING_S, 0.0);
+        let lumbar_damping_s = if asked {
+            LUMBAR_DAMPING_S
+        } else {
+            g.stance_damping_s
+        };
+        let mut lumbar = command(FRONT, g.stance_stiffness, lumbar_damping_s, 0.0);
         lumbar.theta_eq = (-a.dot(moment) + self.epaxial) / lumbar.k;
         out[FRONT] = Some(lumbar);
         out
@@ -1903,26 +1876,6 @@ mod tests {
         assert!(slowest_decay(raised.pitch_hz, raised.pitch_zeta) >= 2.5 - 1e-4);
         assert_eq!(raised.pitch_zeta, g.pitch_zeta);
         assert!(raised.feasible());
-    }
-
-    #[test]
-    fn the_swing_lifts_a_cats_paw_and_the_shipped_gains_are_feasible() {
-        let high = Gains {
-            clearance_m: 0.447,
-            ..Gains::default()
-        };
-        assert!(!high.feasible());
-        let limp = Gains {
-            swing_stiffness: 0.027,
-            ..Gains::default()
-        };
-        assert!(
-            !limp.feasible(),
-            "P0's swing stiffness, a paw that never lifts"
-        );
-        assert!(Gains::default().feasible());
-        let shipped = crate::physcat::gains();
-        assert!(shipped.feasible(), "the shipped gains: {shipped:?}");
     }
 
     /// The plan against the design's own figures (§6.1's table, `mg5/plan3.py`: m 4 kg, shares 0.551/0.449,

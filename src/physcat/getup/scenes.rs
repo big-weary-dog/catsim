@@ -1476,8 +1476,7 @@ fn ingame_runs(starts: &[IngameStart]) -> Vec<(&'static str, Option<f64>, Vec<St
 
     let cases: [(&'static str, Option<Vec3>, Option<f32>); 3] = [
         ("physcat-shove-getup", Some(Vec3::new(0.5, 0.0, 0.0)), None),
-        // physview's `TIP_SIDE_NMS`, which says why 0.60.
-        ("physcat-tip-left", None, Some(0.60)),
+        ("physcat-tip-left", None, Some(0.50)),
         ("physcat-tip-back", None, Some(0.62)),
     ];
     let dt = 1.0 / PHYSICS_HZ;
