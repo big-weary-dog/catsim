@@ -50,19 +50,20 @@ pub struct Report {
 
 impl Report {
     pub fn joints_pass(&self) -> bool {
-        self.in_band.iter().all(|(_, s)| *s >= IN_BAND)
+        // A run that falls before its steady window has no joints to check: that is no pass.
+        !self.in_band.is_empty() && self.in_band.iter().all(|(_, s)| *s >= IN_BAND)
     }
     pub fn timing_pass(&self) -> bool {
-        self.duty
-            .iter()
-            .all(|(m, t)| (m - t).abs() <= DUTY_BAND)
+        self.duty.iter().all(|(m, t)| (m - t).abs() <= DUTY_BAND)
             && (self.frequency.0 / self.frequency.1 - 1.0).abs() <= FREQUENCY_BAND
     }
     pub fn sway_pass(&self) -> bool {
         (self.sway_band.0..=self.sway_band.1).contains(&self.sway_m)
     }
     pub fn width_pass(&self) -> [bool; 2] {
-        std::array::from_fn(|g| (self.width_band[g].0..=self.width_band[g].1).contains(&self.step_width_m[g]))
+        std::array::from_fn(|g| {
+            (self.width_band[g].0..=self.width_band[g].1).contains(&self.step_width_m[g])
+        })
     }
 }
 
@@ -73,7 +74,8 @@ impl fmt::Display for Report {
         writeln!(
             f,
             "- fall: {} | steady window {:.1}-{:.1} s, mean speed {:.3} m/s",
-            self.fell_at.map_or("none".into(), |t| format!("at {t:.2} s")),
+            self.fell_at
+                .map_or("none".into(), |t| format!("at {t:.2} s")),
             self.window.0,
             self.window.1,
             self.speed_mps
@@ -185,7 +187,11 @@ pub fn report(run: &Run) -> Report {
     out.speed_mps = (com[com.len() - 1] - com[0]).dot(fwd) / span.max(1e-3);
 
     // Joints.
-    for (k, j) in Joint::FORE.iter().enumerate().chain(Joint::HIND.iter().enumerate()) {
+    for (k, j) in Joint::FORE
+        .iter()
+        .enumerate()
+        .chain(Joint::HIND.iter().enumerate())
+    {
         let legs: Vec<usize> = (0..4).filter(|l| Joint::of(*l).contains(j)).collect();
         let (mut inside, mut n) = (0usize, 0usize);
         for r in &rows {
@@ -195,7 +201,8 @@ pub fn report(run: &Run) -> Report {
                 n += 1;
             }
         }
-        out.in_band.push((j.name(), inside as f32 / n.max(1) as f32));
+        out.in_band
+            .push((j.name(), inside as f32 / n.max(1) as f32));
     }
 
     let touchdowns = touchdowns(&rows);
@@ -271,7 +278,9 @@ fn duty(rows: &[&Row]) -> [f32; 4] {
     std::array::from_fn(|l| {
         let (mut on, mut all) = (0usize, 0usize);
         for w in td[l].windows(2) {
-            on += (w[0]..w[1]).filter(|i| rows[*i].load[l] > CONTACT_BW).count();
+            on += (w[0]..w[1])
+                .filter(|i| rows[*i].load[l] > CONTACT_BW)
+                .count();
             all += w[1] - w[0];
         }
         on as f32 / all.max(1) as f32

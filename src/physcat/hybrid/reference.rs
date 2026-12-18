@@ -191,7 +191,12 @@ fn load(gait: Gait) -> Reference {
 
 impl Reference {
     pub fn curve(&self, joint: Joint) -> &Curve {
-        &self.curves.iter().find(|(j, _)| *j == joint).expect("joint").1
+        &self
+            .curves
+            .iter()
+            .find(|(j, _)| *j == joint)
+            .expect("joint")
+            .1
     }
 
     /// The reference phase for a leg at stride phase `p` of a stride whose duty is `duty`: stance 0..duty

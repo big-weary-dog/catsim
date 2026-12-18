@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
-use super::controller::{Settings, contact_point};
+use super::controller::{CONTACT_BW, Settings, contact_point};
 use super::measure::report;
-use super::{Run, heading, run, scene};
+use super::{Run, STAND_S, heading, run, scene};
 use crate::physcat::body::{BODY, FRONT, REAR};
 use crate::physcat::control::centre_of_mass;
 use crate::physcat::plant::Engine;
@@ -26,7 +26,8 @@ fn dump(r: &Run, every: f32) -> String {
         let f = s[REAR].rot * Vec3::NEG_Z;
         // The fore share: the QP's ask, the ground's, and the static one for the COM between the girdles' paws.
         let fwd = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
-        let mid = |a: usize, b: usize| (contact_point(body, s, a) + contact_point(body, s, b)) / 2.0;
+        let mid =
+            |a: usize, b: usize| (contact_point(body, s, a) + contact_point(body, s, b)) / 2.0;
         let (fore, hind) = (mid(0, 1), mid(2, 3));
         let fore_static = (c - hind).dot(fwd) / (fore - hind).dot(fwd).max(1e-3);
         let share = |x: [f32; 4]| (x[0] + x[1]) / (x.iter().sum::<f32>()).max(1e-3);
@@ -77,7 +78,13 @@ fn dump(r: &Run, every: f32) -> String {
             (contact_point(body, s, 1) - c).dot(fwd) * 1000.0,
             (contact_point(body, s, 2) - c).dot(fwd) * 1000.0,
             (contact_point(body, s, 3) - c).dot(fwd) * 1000.0,
-            if row.decision.held { "HOLD" } else if row.decision.qp.capped { "CAP" } else { "" },
+            if row.decision.held {
+                "HOLD"
+            } else if row.decision.qp.capped {
+                "CAP"
+            } else {
+                ""
+            },
         );
     }
     out
@@ -117,7 +124,9 @@ fn hybrid_probe() {
                 })
             })
             .collect();
-        jobs.into_iter().map(|j| j.join().expect("a variant")).collect()
+        jobs.into_iter()
+            .map(|j| j.join().expect("a variant"))
+            .collect()
     });
     for out in outs {
         println!("{out}");
@@ -161,4 +170,51 @@ fn settings(list: &str) -> Settings {
         }
     }
     set
+}
+
+/// Asked for no speed, the hybrid stands three seconds: no fall, the trunk at its reference height within
+/// 10 %, every paw carrying at least a tenth of the weight.
+#[test]
+fn it_stands() {
+    let mut sc = scene("h-walk");
+    sc.seconds = 3.0;
+    sc.speed = vec![(0.0, 0.0)];
+    let r = run(&sc, Settings::default(), Engine::current());
+    assert_eq!(r.fell_at, None);
+    let last = r.rows.last().expect("rows");
+    let (c, _) = centre_of_mass(&BODY, &last.segments);
+    assert!(
+        (c.y / r.height_ref - 1.0).abs() < 0.1,
+        "COM {:.3} m, reference {:.3}",
+        c.y,
+        r.height_ref
+    );
+    assert!(last.load.iter().all(|l| *l > 0.1), "loads {:?}", last.load);
+}
+
+/// The walk as it stands (the PR's measurement): at 0.4 m/s it takes at least two strides (left hind
+/// touchdowns after the stand) and does not fall before 4 s. It falls near 4.6 s: a held hind lift lets the
+/// trunk run on, the held hind trails to ~290 mm behind the COM and the fores take ~0.8 of the weight.
+#[test]
+fn it_walks_two_strides() {
+    let r = run(&scene("h-walk"), Settings::default(), Engine::current());
+    let fell = r.fell_at.unwrap_or(f32::INFINITY);
+    // A stride: the left hind off the ground for at least a tenth of a second, then down (contact chatters).
+    let mut strides = 0;
+    let mut off_since = None;
+    for row in r.rows.iter().filter(|row| row.t > STAND_S && row.t < fell) {
+        match (row.load[2] < CONTACT_BW, off_since) {
+            (true, None) => off_since = Some(row.t),
+            (false, Some(t0)) => {
+                if row.t - t0 >= 0.1 {
+                    strides += 1;
+                }
+                off_since = None;
+            }
+            _ => {}
+        }
+    }
+    assert!(fell >= 4.0, "fell at {fell:.2} s");
+    assert!(strides >= 2, "{strides} strides");
+    eprintln!("hybrid walk: fell at {fell:.2} s after {strides} strides");
 }

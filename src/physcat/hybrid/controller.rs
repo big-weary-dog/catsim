@@ -316,7 +316,10 @@ fn reference_at(
     };
     let mixed = |p: f32| {
         let (w, t) = (one(Gait::Walk, p), one(Gait::Trot, p));
-        (w.0 * (1.0 - trot) + t.0 * trot, w.1 * (1.0 - trot) + t.1 * trot)
+        (
+            w.0 * (1.0 - trot) + t.0 * trot,
+            w.1 * (1.0 - trot) + t.1 * trot,
+        )
     };
     let h = 1e-3;
     let rate = (mixed(p + h).0 - mixed(p - h).0) / (2.0 * h);
@@ -342,7 +345,10 @@ impl Controller {
         std::array::from_fn(|leg| {
             let stays: Vec<Vec2> = (0..4)
                 .filter(|&l| {
-                    l != leg && self.clock.stance(l) && load[l] > CONTACT_BW && self.last_support[l] >= 1.0
+                    l != leg
+                        && self.clock.stance(l)
+                        && load[l] > CONTACT_BW
+                        && self.last_support[l] >= 1.0
                 })
                 .map(|l| contact_point(body, s, l).xz())
                 .collect();
@@ -398,7 +404,8 @@ impl Controller {
                     settings.step_width_m[1],
                 ),
             };
-            let reach = (st[abduction(body, leg)].pos.y - contact_point(body, &st, leg).y).max(0.05);
+            let reach =
+                (st[abduction(body, leg)].pos.y - contact_point(body, &st, leg).y).max(0.05);
             (width - track) / 2.0 / reach
         });
 
@@ -454,7 +461,8 @@ impl Controller {
         } else {
             let shut = self.lift_shut(s, load);
             let before: [f64; 4] = std::array::from_fn(|l| self.clock.phase(l));
-            let was: [bool; 4] = std::array::from_fn(|l| self.clock.started() && self.clock.stance(l));
+            let was: [bool; 4] =
+                std::array::from_fn(|l| self.clock.started() && self.clock.stance(l));
             self.clock.step(f64::from(dt), f64::from(v_star));
             for leg in 0..4 {
                 let lifting = was[leg] && !self.clock.stance(leg);
@@ -485,7 +493,8 @@ impl Controller {
         let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         let (now_pitch, now_roll) = (trunk_pitch(body, s), up.dot(right).atan2(up.y));
         // Pitch and roll rates from the angles' change over `Settings::rate_s`.
-        let back = ((self.settings.rate_s * PHYSICS_HZ as f32).round() as usize).min(self.trunks.len());
+        let back =
+            ((self.settings.rate_s * PHYSICS_HZ as f32).round() as usize).min(self.trunks.len());
         let rate = |now: f32, of: fn(&Trunk) -> f32| match back {
             0 => 0.0,
             k => (now - of(&self.trunks[self.trunks.len() - k])) / (k as f32 * dt),
@@ -538,22 +547,28 @@ impl Controller {
                 decision.reference[seg] = tracked;
                 if walking {
                     target[seg] = self.standing[seg] + (tracked - self.standing[seg]) * blend;
-                    rate[seg] =
-                        deg_per_cycle / slope / timing.period_s as f32 * blend;
+                    rate[seg] = deg_per_cycle / slope / timing.period_s as f32 * blend;
                 }
             }
             let ab = abduction(body, leg);
-            target[ab] = self.standing[ab] + self.width_turn[leg] * if walking { blend } else { 0.0 };
+            target[ab] =
+                self.standing[ab] + self.width_turn[leg] * if walking { blend } else { 0.0 };
             decision.reference[ab] = self.standing[ab] + self.width_turn[leg];
         }
 
         // Virtual forces (Coros §5.3): the wrench the trunk wants, gravity included.
         let contact: [bool; 4] = std::array::from_fn(|l| load[l] > CONTACT_BW);
-        let stance: Vec<usize> = (0..4).filter(|l| decision.stance[*l] && contact[*l]).collect();
+        let stance: Vec<usize> = (0..4)
+            .filter(|l| decision.stance[*l] && contact[*l])
+            .collect();
         let paw_ground = if stance.is_empty() {
             (0..4).map(|l| contact_point(body, s, l).y).sum::<f32>() / 4.0
         } else {
-            stance.iter().map(|l| contact_point(body, s, *l).y).sum::<f32>() / stance.len() as f32
+            stance
+                .iter()
+                .map(|l| contact_point(body, s, *l).y)
+                .sum::<f32>()
+                / stance.len() as f32
         };
         let pd = |hz: f32, zeta: f32, error: f32, rate_error: f32| {
             let w = TAU * hz;
@@ -586,22 +601,29 @@ impl Controller {
             };
             (sum + contact_point(body, s, l) * w, total + w)
         });
-        let support = if total > 1e-3 { sum / total } else { reflex.com };
+        let support = if total > 1e-3 {
+            sum / total
+        } else {
+            reflex.com
+        };
         // The sway goes `sway` of the way from the stance paws' plain centroid to the faded one: the whole
         // way puts the COM a third of the track toward the tripod's pair and unloads its lone paw.
         let plain = if stance.is_empty() {
             reflex.com
         } else {
-            stance.iter().map(|&l| contact_point(body, s, l)).sum::<Vec3>() / stance.len() as f32
+            stance
+                .iter()
+                .map(|&l| contact_point(body, s, l))
+                .sum::<Vec3>()
+                / stance.len() as f32
         };
         let support = plain + (support - plain) * set.sway;
-        let lateral = m
-            * pd(
-                set.lateral_hz,
-                set.lateral_zeta,
-                (support - reflex.com).dot(right),
-                -reflex.com_vel.dot(right),
-            );
+        let lateral = m * pd(
+            set.lateral_hz,
+            set.lateral_zeta,
+            (support - reflex.com).dot(right),
+            -reflex.com_vel.dot(right),
+        );
         // The trunk's pitch about its stride mean (the reference's, phased on the left hind's touchdown).
         let pitch_wave = {
             let r = reference::get(Gait::Walk);
@@ -620,7 +642,8 @@ impl Controller {
                 -trunk.pitch_rate,
             );
         // + lifts the right side: the dorsal side held up.
-        let m_roll = self.roll_inertia * pd(set.roll_hz, set.roll_zeta, reflex.roll, reflex.roll_rate);
+        let m_roll =
+            self.roll_inertia * pd(set.roll_hz, set.roll_zeta, reflex.roll, reflex.roll_rate);
         let yaw_err = (heading_yaw - trunk.yaw + PI).rem_euclid(TAU) - PI;
         let m_yaw = self.pitch_inertia * pd(set.yaw_hz, 1.0, yaw_err, -trunk.yaw_rate);
 
@@ -648,7 +671,9 @@ impl Controller {
                 && (held
                     || (set.ramp_always > 0.0
                         && stays.len() >= 3
-                        && stance.iter().all(|&l| l == leg || self.last_support[l] >= 1.0)))
+                        && stance
+                            .iter()
+                            .all(|&l| l == leg || self.last_support[l] >= 1.0)))
             {
                 C_FLOOR + (1.0 - C_FLOOR) * left / C_RAMP
             } else {
@@ -733,8 +758,10 @@ impl Controller {
         // The trunk's planned pose against now (stance IK): COM height, pitch on the reference, roll level,
         // and the COM moved sideways over the support (Coros §5.3's COM over the support, here kinematic).
         // `plan_back` turns a world point by the inverse of the turn from now to the plan, about the COM.
-        let plan_dh = set.ik_plan * (self.height_ref - (com.y - paw_ground)).clamp(-PLAN_DH_M, PLAN_DH_M);
-        let plan_pitch = set.ik_plan * (self.pitch_ref + pitch_wave - now_pitch).clamp(-PLAN_RAD, PLAN_RAD);
+        let plan_dh =
+            set.ik_plan * (self.height_ref - (com.y - paw_ground)).clamp(-PLAN_DH_M, PLAN_DH_M);
+        let plan_pitch =
+            set.ik_plan * (self.pitch_ref + pitch_wave - now_pitch).clamp(-PLAN_RAD, PLAN_RAD);
         let plan_roll = set.ik_plan * (-now_roll).clamp(-PLAN_RAD, PLAN_RAD);
         let plan_side = set.ik_shift * (support - com).dot(right).clamp(-PLAN_DH_M, PLAN_DH_M);
         let plan_move = Vec3::Y * plan_dh + right * plan_side;
@@ -776,8 +803,15 @@ impl Controller {
                     a + Mat3::from_cols(*c * c.x, *c * c.y, *c * c.z)
                 });
                 let inv = jjt.inverse();
-                let theta: Vec<f32> = segs.iter().map(|&seg| hinge_angle(body, s, seg).0).collect();
-                let post: Vec<f32> = segs.iter().zip(&theta).map(|(&seg, t)| target[seg] - t).collect();
+                let theta: Vec<f32> = segs
+                    .iter()
+                    .map(|&seg| hinge_angle(body, s, seg).0)
+                    .collect();
+                let post: Vec<f32> = segs
+                    .iter()
+                    .zip(&theta)
+                    .map(|(&seg, t)| target[seg] - t)
+                    .collect();
                 let j_post = cols.iter().zip(&post).map(|(c, d)| *c * *d).sum::<Vec3>();
                 let pull = inv * (e - j_post);
                 let slide = inv * (-heading * v_star * if walking { blend } else { 0.0 });
