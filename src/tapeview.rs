@@ -1,7 +1,7 @@
 //! A recorded physcat walk, replayed in the game's own view: the capture scenes `tape-side` and `tape-34`
 //! read a pose tape (the file `CATSIM_TAPE` names, written by `tools/learn`'s `play.py` or `course.py`)
 //! and pose a skinned cat on it, frame by frame, on the lab's open floor. The camera follows the trunk
-//! from the cat's right (`tape-side`) or from behind and above it (`tape-34`). A tape with goals shows
+//! from the cat's right (`tape-side`) or from in front of it and to its right, above (`tape-34`), turning with it. A tape with goals shows
 //! each as a disc on the floor. Nothing is simulated here: the tape is played as recorded.
 //!
 //! The tape is JSON: `dt` (s between frames), `goals` (`[x, z]` per goal, possibly empty) and `frames`,
@@ -20,15 +20,17 @@ use crate::physview::bone_locals;
 /// The environment variable naming the tape.
 pub const TAPE_VAR: &str = "CATSIM_TAPE";
 /// How long a tape scene runs at most, s, and how often it saves a frame.
-const CLIP_MAX_S: f32 = 10.0;
+const CLIP_MAX_S: f32 = 20.0;
 const CLIP_FPS: f32 = 20.0;
-/// The camera's offset from the trunk: from the cat's right (+X, the env's walk is along −Z) and from
-/// behind (+Z), right and above, m; and how far above the floor it looks.
-const SIDE_EYE: Vec3 = Vec3::new(1.6, 0.35, 0.0);
-const QUARTER_EYE: Vec3 = Vec3::new(1.3, 0.9, 1.3);
+/// The camera's offset from the trunk in the cat's frame (facing −Z, its right +X), turned with the cat:
+/// from its right, and from in front and to its right, above, m; and how far above the floor it looks.
+const SIDE_EYE: Vec3 = Vec3::new(1.3, 0.3, 0.0);
+const QUARTER_EYE: Vec3 = Vec3::new(0.9, 0.55, -0.9);
 const LOOK_Y_M: f32 = 0.15;
-/// How fast the camera catches up with the trunk (per s): a smooth follow over a stride's sway.
+/// How fast the camera catches up with the trunk and turns with the cat's heading (per s): a smooth follow
+/// over a stride's sway.
 const FOLLOW_PER_S: f32 = 4.0;
+const TURN_PER_S: f32 = 1.5;
 /// A goal's disc: its radius (the reach radius) and thickness, m.
 const GOAL_RADIUS_M: f32 = 0.15;
 const GOAL_THICK_M: f32 = 0.004;
@@ -104,8 +106,9 @@ struct TapeView {
     scene: Option<(Vec3, f32)>,
     /// The tape cat's root and the goal discs, while a scene runs.
     spawned: Vec<Entity>,
-    /// Where the camera looks, following the trunk.
+    /// Where the camera looks, following the trunk, and the heading it frames the cat from.
     look: Vec3,
+    facing: Vec3,
 }
 
 /// Spawns the tape cat (and hides the game's) when a tape scene starts, and takes it away after.
@@ -214,15 +217,27 @@ fn play(
     }
     let trunk = (states[0].pos + states[1].pos) / 2.0;
     let target = trunk.with_y(LOOK_Y_M);
-    let look = if t <= dt {
-        target
+    // The front half's origin ahead of the rear's: the cat's heading on the floor.
+    let heading = (states[1].pos - states[0].pos)
+        .with_y(0.0)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z);
+    let (look, facing) = if t <= dt {
+        (target, heading)
     } else {
-        view.look.lerp(target, 1.0 - (-FOLLOW_PER_S * dt).exp())
+        (
+            view.look.lerp(target, 1.0 - (-FOLLOW_PER_S * dt).exp()),
+            view.facing
+                .lerp(heading, 1.0 - (-TURN_PER_S * dt).exp())
+                .try_normalize()
+                .unwrap_or(heading),
+        )
     };
-    view.look = look;
+    (view.look, view.facing) = (look, facing);
+    let turn = Quat::from_rotation_arc(Vec3::NEG_Z, facing);
     for camera in &cameras {
         if let Ok(mut c) = transforms.get_mut(camera) {
-            *c = Transform::from_translation(look + eye).looking_at(look, Vec3::Y);
+            *c = Transform::from_translation(look + turn * eye).looking_at(look, Vec3::Y);
         }
     }
 }
