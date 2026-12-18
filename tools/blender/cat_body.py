@@ -16,7 +16,7 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
    (`build_body`); the five pieces are meshed, joined, smoothed and decimated;
 3. parents the body to the armature with computed weights (`compute_weights`): trunk skin shared
    softly between neighbouring regions, leg and paw skin along its chain as the lofted body's limb
-   tubes (`LEG_CHAINS`). Posed, the skin still stretches at the wrist and over the shoulders and loin,
+   tubes (`LIMB_CHAINS`). Posed, the skin still stretches at the wrist and over the shoulders and loin,
    and folds at the elbow (docs/analysis/glb-skin.md);
 4. paints a plain ginger coat with a cream belly, chin and whisker pads, a pink nose leather and pink
    inside the ears into a colour attribute (the tabby texture is later work);
@@ -238,27 +238,37 @@ def skin_graph(joints, reference):
 
     for side in ("l", "r"):
         s = lambda n: f"{n}_{side}"  # noqa: E731
-        fore = [s(n) for n in ("scapula", "humerus", "radius", "front_paw", "front_toes", "front_toe_tip")]
-        # The shoulder blade: the top of the leg's piece, sinking into the withers and chest.
-        blade = chain(
+        # The foreleg is a piece a bone (`LIMB_CHAINS`), each from inside the one above past its own lower
+        # joint, as the built-in body's tubes overlap: the elbow and wrist bend too far for one skin to
+        # follow both bones. The upper arm's top is the shoulder blade, sinking into the withers and chest.
+        over = FORE_OVERLAP
+        chain(
             [
                 node(lerp(s("scapula"), s("humerus"), 0.25), g("humerus_girth_top_m") * 0.9),
                 node(lerp(s("scapula"), s("humerus"), 0.6), g("humerus_girth_top_m") * 1.1),
+                node(lerp(s("humerus"), s("radius"), 0.15), g("humerus_girth_top_m")),
+                node(lerp(s("humerus"), s("radius"), 0.85), g("humerus_girth_bottom_m") * 0.9),
+                node(lerp(s("humerus"), s("radius"), 1.0 + over), g("humerus_girth_bottom_m") * 0.8),
             ],
-            [s("scapula")],
+            [s("humerus"), s("scapula")],
         )
         chain(
             [
-                blade[1],
-                node(lerp(s("humerus"), s("radius"), 0.15), g("humerus_girth_top_m")),
-                node(lerp(s("humerus"), s("radius"), 0.85), g("humerus_girth_bottom_m") * 0.9),
+                node(lerp(s("radius"), s("front_paw"), -over), g("radius_girth_top_m") * 0.8),
                 node(lerp(s("radius"), s("front_paw"), 0.15), g("radius_girth_top_m")),
                 node(lerp(s("radius"), s("front_paw"), 0.85), g("radius_girth_bottom_m")),
+                node(lerp(s("radius"), s("front_paw"), 1.0 + over), g("radius_girth_bottom_m") * 0.85),
+            ],
+            [s("radius")],
+        )
+        chain(
+            [
+                node(lerp(s("front_paw"), s("front_toes"), -over), g("metacarpus_girth_top_m") * 0.85),
                 node(lerp(s("front_paw"), s("front_toes"), 0.15), g("metacarpus_girth_top_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.6), g("metacarpus_girth_bottom_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.8), g("metacarpus_girth_bottom_m") * 0.9),
             ],
-            fore,
+            [s("front_paw")],
         )
         # The paw: a piece of its own (`build_body`) from inside the metacarpus's foot, as the built-in
         # body's toes are a tube of their own, so the foot's bend lies where the two overlap.
@@ -274,19 +284,34 @@ def skin_graph(joints, reference):
             ],
             [s("front_toes"), s("front_toe_tip")],
         )
-        hind = [s(n) for n in ("femur", "tibia", "tarsus", "hind_paw", "hind_toes")]
+        # The hind leg likewise: thigh, shank and metatarsus, each overlapping the next past the stifle
+        # and the hock.
         chain(
             [
                 node(j[s("femur")] * Vector((THIGH_IN, 1, 1)), g("femur_girth_top_m") * 0.5),
                 node(lerp(s("femur"), s("tibia"), 0.15) * Vector((THIGH_IN, 1, 1)), g("femur_girth_top_m") * 1.3),
                 node(lerp(s("femur"), s("tibia"), 0.85), g("femur_girth_bottom_m")),
+                node(lerp(s("femur"), s("tibia"), 1.0 + over), g("femur_girth_bottom_m") * 0.85),
+            ],
+            [s("femur")],
+        )
+        chain(
+            [
+                node(lerp(s("tibia"), s("tarsus"), -over), g("tibia_girth_top_m") * 0.85),
                 node(lerp(s("tibia"), s("tarsus"), 0.15), g("tibia_girth_top_m")),
                 node(lerp(s("tibia"), s("tarsus"), 0.85), g("tibia_girth_bottom_m")),
+                node(lerp(s("tibia"), s("tarsus"), 1.0 + over), g("tibia_girth_bottom_m") * 0.85),
+            ],
+            [s("tibia")],
+        )
+        chain(
+            [
+                node(lerp(s("tarsus"), s("hind_paw"), -over), g("metatarsus_girth_top_m") * 0.85),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.15), g("metatarsus_girth_top_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.6), g("metatarsus_girth_bottom_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.8), g("metatarsus_girth_bottom_m") * 0.9),
             ],
-            hind,
+            [s("tarsus")],
         )
         chain(
             [
@@ -536,8 +561,30 @@ LEG_BONES = (
 )
 
 
+# How far each limb piece runs past its lower joint into the next, and the next back into it, as a
+# share of the bone's length.
+FORE_OVERLAP = 0.12
+# The limbs' separate pieces of skin (`build_body`) and the chains their skin follows (`compute_weights`):
+# each chain is (whether its first bone weighs on the skin, whether its last does, its bones). A leg's foot
+# bone ends it without bending into the paw, which is a piece of its own.
+LIMB_CHAINS = {
+    "arm": ((True, True, ("humerus_",)),),
+    "forearm": ((True, True, ("radius_",)),),
+    "hand": ((True, True, ("front_paw_",)),),
+    "fpaw": ((True, True, ("front_toes_", "front_toe_tip_")),),
+    "thigh": ((True, True, ("femur_",)),),
+    "shank": ((True, True, ("tibia_",)),),
+    "foot": ((True, True, ("tarsus_",)),),
+    "hpaw": ((True, True, ("hind_paw_", "hind_toes_")),),
+}
+# Which limb piece a skin-graph chain or a muscle belongs to, by its first bone.
+BONE_PIECE = {
+    "scapula_": "arm", "humerus_": "arm", "radius_": "forearm", "front_paw_": "hand",
+    "front_toes_": "fpaw", "front_toe_tip_": "fpaw",
+    "femur_": "thigh", "tibia_": "shank", "tarsus_": "foot", "hind_paw_": "hpaw", "hind_toes_": "hpaw",
+}
 # The body's separate pieces of skin (`build_body`), by the "piece" attribute's value.
-PIECES = ("trunk", "leg_l", "leg_r", "paw_l", "paw_r")
+PIECES = ("trunk",) + tuple(f"{k}_{side}" for k in LIMB_CHAINS for side in "lr")
 
 
 def is_leg_shape(m):
@@ -545,11 +592,12 @@ def is_leg_shape(m):
 
 
 def leg_side(bones):
-    """The legs' piece (`build_body`) whose skin bones `bones` carry: "leg_l" or "leg_r", or None for
-    the rest."""
+    """The limb piece (`build_body`, `PIECES`) whose skin bones `bones` carry, by the first of them, or
+    None for the rest."""
     if bones == "nape" or not all(b.startswith(LEG_BONES) for b in bones):
         return None
-    return "leg_l" if bones[0].endswith("_l") else "leg_r"
+    first = bones[0]
+    return next(f"{k}_{first[-1]}" for b, k in BONE_PIECE.items() if first.startswith(b))
 
 # The signed-distance grid's band either side of the skin, in voxels: wider than any blend.
 BAND_VOXELS = 12
@@ -842,11 +890,7 @@ def part_kind(names):
         return "tail"
     if "pelvis" in names:
         return "trunk"
-    if any(k in names for k in ("radius_", "tibia_", "scapula_")):
-        return "leg_l" if "_l" in names else "leg_r"
-    if any(k in names for k in ("front_toes_", "hind_paw_")):
-        return "paw_l" if "_l" in names else "paw_r"
-    return "neck"
+    return leg_side(names.split()) or "neck"
 
 
 def skin_parts(nodes, edges):
@@ -900,8 +944,7 @@ def smooth_union(a, b, k):
 
 def mesh_sdf(sdf, i0, name, piece):
     """Meshes the zero level of `sdf` (a VOXEL grid whose first voxel is `i0`) as a smoothed object `name`
-    whose vertices carry `piece` in their "piece" attribute (`compute_weights`): 0 for the trunk, 1 and
-    2 for the left and right legs. A float, as decimation interpolates it."""
+    whose vertices carry `piece` in their "piece" attribute (`compute_weights`): its index in `PIECES`. A float, as decimation interpolates it."""
     import openvdb
 
     # Volume to Mesh takes the inside as above its threshold, so the grid holds the negated distance.
@@ -1011,7 +1054,7 @@ def build_body(nodes, edges, ms):
     legs = {}
     for obj, kind in parts:
         d = part_sdf(obj)
-        if kind.startswith(("leg", "paw")):
+        if kind != "trunk" and kind in PIECES:
             legs[kind] = np.minimum(legs[kind], d) if kind in legs else d
         else:
             body = d if body is None else smooth_union(body, d, BLEND[kind])
@@ -1127,22 +1170,10 @@ REGION_SOFT = 0.35
 # than from the nearest, so it passes from one view to the next smoothly.
 JOINT_BLEND = 0.5
 BONE_REACH = 0.008
-# The legs' and paws' skin follows its chain as the built-in body's limb tubes do (`cat::mesh`,
+# A limb piece's skin follows its chain (`LIMB_CHAINS`) as the built-in body's limb tubes do (`cat::mesh`,
 # `chain_weights`): its bone, shared with its neighbour within LEG_BLEND of each bone's length from their
-# joint, a half at it. Each chain is (whether its first bone weighs on the skin, whether its last does,
-# its bones): the scapula only anchors the foreleg, whose shoulder the trunk carries, and a leg's foot
-# bone ends it without bending into the paw, which is a piece of its own.
+# joint, a half at it.
 LEG_BLEND = 0.35
-LEG_CHAINS = {
-    "leg": (
-        (False, False, ("scapula_", "humerus_", "radius_", "front_paw_", "front_toes_")),
-        (True, False, ("femur_", "tibia_", "tarsus_", "hind_paw_")),
-    ),
-    "paw": (
-        (True, True, ("front_toes_", "front_toe_tip_")),
-        (True, True, ("hind_paw_", "hind_toes_")),
-    ),
-}
 
 
 def compute_weights(obj, nodes, edges, ms, nape, joints, children):
@@ -1151,7 +1182,7 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
     rump, and it fails outright on the leg tubes inside the trunk.
 
     The legs, the paws and the rest are separate pieces (`build_body`, the "piece" attribute). A leg's or
-    paw's skin goes to its own chain's bones alone (`LEG_CHAINS`). On the rest, every skin-graph edge and muscle (`muscles`) is a region with the bones that may weigh on its skin.
+    paw's skin goes to its own chain's bones alone (`LIMB_CHAINS`). On the rest, every skin-graph edge and muscle (`muscles`) is a region with the bones that may weigh on its skin.
     A vertex's share in each region falls off with how much further out of it it lies than out of the
     nearest (REGION_SOFT), so the skin passes from one region to the next over a ramp, not a step.
     Within a region the vertex's weight goes to the region's bones along the chain (JOINT_BLEND), each
@@ -1226,12 +1257,12 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         return kept
 
     def chain_weights(game, piece):
-        """A leg's or paw's weights at `game` along the nearer of its chains (`LEG_CHAINS`): the bone
+        """A leg's or paw's weights at `game` along the nearer of its chains (`LIMB_CHAINS`): the bone
         between the two joint planes it lies between, each plane bisecting its two bones, shared across it
         within LEG_BLEND of the bone on each side. As the built-in body's rings, by plane rather than nearest
         segment, so the weights stay continuous on the inside of a bent joint."""
         best = None
-        for start, end, names in LEG_CHAINS[piece[:3]]:
+        for start, end, names in LIMB_CHAINS[piece[:-2]]:
             chain = [n + piece[-1] for n in names]
             first, last = (0 if start else 1), (len(chain) - 1 if end else len(chain) - 2)
             pts = [joints[n] for n in chain] + [joints[main_child(chain[-1]) or chain[-1]]]
