@@ -319,9 +319,22 @@ Fall drops (0.5, 0.7, 1.0, 1.5 m) at a 1e-10 stop with up to 20 000 sweeps:
 
 The landing drops (0.3–1.5 m) add 2130 solves, 10 of them at the sweep limit, and only one past 1e-6:
 2.4e-6, at 1.5 m. #127's solve that ended at 98 did not reproduce. The one left at 4.3 is the same
-early solve in every fall drop. It is a different case: its lumbar drive's lower bound moves 22 times
-faster than its impulse (the cap's slope times the row's response), so its bound and its rate chase
-each other. It is not fixed here.
+early solve in every fall drop. Its lumbar drive's lower bound moves 22 times faster than its impulse
+(the cap's slope times the row's response). The stop test reads a motor past its bound against the
+bound at its current rate, so it overstates such a row by that factor. Its own update (`FvBox::clamp`,
+at the rate the clamped impulse gives) would move it by 0.13–0.18, not 4.3. That is still unsettled
+after 20 000 sweeps: the row's neighbours push it back each sweep.
+
+At the shipped settings (a 1e-4 stop, 30 sweeps), 42 solves in the four fall drops end above 1e-2, at
+up to 6.6, always on a lumbar drive. Those drives sit inside their boxes, short of their target, on rows
+with a large response (1.2e4–1.7e5). The block step holds the contacts at their impulses, so it does not
+lower the error and is not kept. This is the open limit below (contacts and motors solved together),
+not a moving-bound case, and it is not fixed here.
+
+The 1.5 m fall drop (measured, not gated) misses its landing checks: 14.7 BW over 13.1 for a 194 mm
+stroke, a 0.008 s fore lead, the head on the ground. It misses them identically on main before these
+changes (14.66 BW over 13.12), at both the shipped stop and a 1e-10 stop. The miss is not new. The
+four fall drops at a 1e-10 stop with up to 20 000 sweeps ran in 325 s on f32 caps and in 12.7 s on f64.
 
 **Contacts: merged and cut to four.** On the fallen tapes (28 110 substeps), a shape never meets an
 obstacle at more than 3 points. A body does, at up to 9 (18 bodies) or 6 (31 bodies), because its
