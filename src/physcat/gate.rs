@@ -1218,6 +1218,102 @@ fn start_strides() {
         let (sl, r) = slope_fit(&a, &m);
         eprintln!("{axis} realisation: measured / asked {sl:.2} (r {r:.2})");
     }
+    // The lateral chain, per stance window (three paws down, and four for contrast): asked F* (the QP's
+    // forces less its miss, A F − w*) → the QP's forces → the stance hinges past their caps → the ground's
+    // force → the centre of mass. Each share is a least-squares slope through zero (`slope_fit`); per paw,
+    // the QP's lateral force against the ground's on that paw.
+    for paws_down in [3, 4] {
+        let steps: Vec<usize> = (from..end.saturating_sub(1))
+            .filter(|i| trace[*i].stance.iter().filter(|s| **s).count() == paws_down)
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        let lat = |v: Vec3| v.dot(right);
+        let mut col: [Vec<f32>; 4] = Default::default();
+        let mut per_paw: [(Vec<f32>, Vec<f32>); 4] = Default::default();
+        let (mut capped, mut bound, mut leg_steps) = (0, 0, 0);
+        let (mut roll_miss, mut pitch_miss, mut lat_miss) = (0.0, 0.0, 0.0);
+        for &i in &steps {
+            let (t, next) = (&trace[i], &trace[i + 1]);
+            let given: Vec3 = t.qp.forces.iter().sum();
+            col[0].push(lat(given - t.qp.miss[0]));
+            col[1].push(lat(given));
+            col[2].push(lat(next.grf.iter().sum()));
+            lat_miss += lat(t.qp.miss[0]).abs();
+            pitch_miss += t.qp.miss[1].dot(right).abs();
+            roll_miss += t.qp.miss[1].dot(heading).abs();
+            capped += usize::from(t.qp.capped);
+            for leg in 0..4 {
+                if !t.stance[leg] {
+                    continue;
+                }
+                per_paw[leg].0.push(lat(t.qp.forces[leg]));
+                per_paw[leg].1.push(lat(next.grf[leg]));
+                for &seg in &BODY.legs[leg] {
+                    let (tau, cap) = t.held.get(seg).copied().unwrap_or_default();
+                    leg_steps += 1;
+                    bound += usize::from(cap > 0.0 && tau.abs() > cap);
+                }
+            }
+        }
+        if std::env::var("PHYSCAT_CHAIN_STEPS").is_ok() && paws_down == 4 {
+            for &i in steps.iter().step_by(4) {
+                let t = &trace[i];
+                let given: Vec3 = t.qp.forces.iter().sum();
+                let paws: Vec<String> = (0..4)
+                    .map(|l| {
+                        let f = t.qp.forces[l];
+                        format!(
+                            "{:+.1}/{:.1}({:.2})",
+                            f.dot(right),
+                            f.y,
+                            f.xz().length() / f.y.max(1e-3)
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "  4-paw t {:.3}: F* lat {:+.2} QP {:+.2} miss lat {:+.2} | paws lat/normal(tan/n) {:?}",
+                    t.t,
+                    lat(given - t.qp.miss[0]),
+                    lat(given),
+                    lat(t.qp.miss[0]),
+                    paws
+                );
+            }
+        }
+        let n = steps.len() as f32;
+        let (qp_share, _) = slope_fit(&col[0], &col[1]);
+        let (grf_share, r) = slope_fit(&col[1], &col[2]);
+        let mean_abs = |v: &[f32]| v.iter().map(|x| x.abs()).sum::<f32>() / v.len().max(1) as f32;
+        eprintln!(
+            "lateral chain, {paws_down} paws ({} steps): |F*| {:.2} N → QP {:.2} N (share {qp_share:.2}; mean |miss| lateral {:.2} N, pitch {:.3} N·m, roll {:.3} N·m; capped {:.0}% of steps) → hinges past cap {:.1}% of stance hinge-steps → ground {:.2} N (share {grf_share:.2}, r {r:.2})",
+            steps.len(),
+            mean_abs(&col[0]),
+            mean_abs(&col[1]),
+            lat_miss / n,
+            pitch_miss / n,
+            roll_miss / n,
+            100.0 * capped as f32 / n,
+            100.0 * bound as f32 / leg_steps.max(1) as f32,
+            mean_abs(&col[2]),
+        );
+        for (leg, (q, g)) in per_paw.iter().enumerate() {
+            if q.is_empty() {
+                continue;
+            }
+            let (sh, r) = slope_fit(q, g);
+            eprintln!(
+                "  {}: {} steps, QP lateral mean {:+.2} |{:.2}| N, ground mean {:+.2} |{:.2}| N, share {sh:.2} (r {r:.2})",
+                crate::telemetry::joints::LEGS[leg].0,
+                q.len(),
+                q.iter().sum::<f32>() / q.len() as f32,
+                mean_abs(q),
+                g.iter().sum::<f32>() / g.len() as f32,
+                mean_abs(g),
+            );
+        }
+    }
     // Where the Hill caps bind: stance hinges whose Jᵀ F + g is past the cap that way.
     let mut binds: std::collections::BTreeMap<usize, usize> = Default::default();
     let mut stance_steps = 0;
