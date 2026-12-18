@@ -5,9 +5,11 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
 
 1. builds an armature from `assets/cat/skeleton.json`, one Blender bone per game bone with the same name,
    its head at the game joint and its tail at its main child's joint;
-2. builds a skin-modifier body along the skeleton (a trunk line under the spine, the neck and head, the
+2. builds skin-modifier parts along the skeleton (a trunk line under the spine, the neck, the head, the
    tail, four legs and two ears), each node's radius sized from `assets/reference/cat-reference.json`
-   (`body`, `body_shape.measures`), then smooths it with subdivision;
+   (`body`, `body_shape.measures`), smoothed with subdivision, and ellipsoid muscles (`muscles`) over
+   them; each part and muscle becomes a signed-distance field, and the fields are joined by a smooth
+   union (`build_body`) into one closed surface, meshed, smoothed and decimated;
 3. parents the body to the armature with automatic (bone heat) weights;
 4. paints a plain ginger coat with a cream belly into a colour attribute (the tabby texture is later work);
 5. exports `assets/cat/cat.glb`: +Y up, so its vertices are in the game's `Cat` root space at rest.
@@ -22,6 +24,7 @@ import os
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 # The Blender this glb was built with. Another version may build a different mesh or weights: it
@@ -33,16 +36,32 @@ SKELETON = os.path.join(ROOT, "assets", "cat", "skeleton.json")
 REFERENCE = os.path.join(ROOT, "assets", "reference", "cat-reference.json")
 OUT = os.path.join(ROOT, "assets", "cat", "cat.glb")
 
-# Subdivision levels on the skin hull; Catmull-Clark pulls the hull in, which SHRINK undoes. The parts
-# are then united by a voxel remesh (VOXEL m) and smoothed where they meet.
+# Subdivision levels on the skin hull; Catmull-Clark pulls the hull in, which SHRINK undoes. The parts'
+# distance fields are sampled every VOXEL m, and the meshed surface is smoothed and decimated to
+# TRIANGLES.
 SUBDIV = 2
 SHRINK = 1.18
 VOXEL = 0.0025
 SMOOTH_FACTOR = 0.5
 SMOOTH_ITERATIONS = 4
 TRIANGLES = 16000
+# The back of the cranium stands this share of the dome over the skull's axis.
+OCCIPUT_UP = 1.0
+# The back of the cranium's half width over the head width: narrower than the cheeks ahead of it.
+OCCIPUT_WIDE = 0.44
+# The neck's root lies this far below the spine at the last thoracic joint, inside the chest, m.
+NECK_ROOT_DOWN = 0.02
+# The chest's half depth over the reference chest depth: the brisket and throat (`muscles`) deepen its
+# front.
+CHEST_DEEP = 0.46
+# The waist's half width over the reference waist width: narrower than the haunch muscles and ribs.
+WAIST_IN = 0.55
+# The tail's root node sits this far below its first joint, so the croup slopes into the tail, m.
+TAIL_ROOT_DOWN = 0.004
+# Ear bases sit this far ahead of the ear joints, m.
+EAR_AHEAD = 0.004
 # Ear bases sit at this share of the ear joints' distance from the midline.
-EAR_IN = 0.8
+EAR_IN = 0.72
 # The thigh's top lies against the flank, this share of the hip joint's distance from the midline.
 THIGH_IN = 0.8
 
@@ -128,9 +147,9 @@ def skin_graph(joints, reference):
     """The skin modifier's graph. Nodes are (game point, (radius, radius)); edges are (a, b, bones), where
     `bones` are the only bones that may weigh on the skin nearest that edge (see `limit_weights`).
 
-    The trunk, neck, head and tail are one chain. The legs and ears are chains of their own that start
+    The trunk, the tail, the neck and head, each leg and each ear are chains of their own that start
     inside the body: the skin modifier folds the skin where a branch leaves a node, so `build_body`
-    unites the parts with a voxel remesh instead."""
+    unites the parts with a smooth union of their distance fields instead."""
     j = joints
     nodes = []
     edges = []
@@ -166,27 +185,28 @@ def skin_graph(joints, reference):
     for p, half_w, half_d, over in [
         (j["tail_1"] + Vector((0, 0.0, -0.004)), haunch_w * 0.3, waist_depth * 0.36, 0.012),
         (Vector((0, j["lumbar_1"].y, j["pelvis"].z)), haunch_w * 0.5, waist_depth * 0.85, 0.012),
-        (lerp("lumbar_1", "lumbar_2", 0.5), waist_w * 0.58, waist_depth * 0.5, 0.014),
-        (j["thoracolumbar"], waist_w * 0.6, waist_depth * 0.56, 0.012),
-        (j["thoracic_2"], chest_w * 0.5, chest_depth * 0.5, 0.014),
-        (j["thoracic_4"], chest_w * 0.5, chest_depth * 0.5, 0.012),
+        (lerp("lumbar_1", "lumbar_2", 0.5), waist_w * WAIST_IN, waist_depth * 0.51, 0.014),
+        (j["thoracolumbar"], waist_w * WAIST_IN, waist_depth * 0.57, 0.012),
+        (j["thoracic_2"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.014),
+        (j["thoracic_4"], chest_w * 0.5, chest_depth * CHEST_DEEP, 0.009),
         (j["chest"], chest_w * 0.46, chest_depth * 0.46, 0.006),
     ]:
         trunk.append(node(down(p, half_d - over), half_w, half_d))
     chain(trunk, trunk_bones)
     chest_node = trunk[-1]
 
-    # Neck and head.
+    # Neck and head: a part of their own from inside the chest, blended into the shoulders
+    # (`build_body`).
     head_w = shape(reference, "head_width_over_chest_width") * chest_w
     neck_w = shape(reference, "neck_width_over_head_width") * head_w
     head_axis = (j["nose"] - j["head"]).normalized()
     skull = (j["nose"] - j["head"]).length
     # The head's up: the cranium domes above the skull's axis.
     head_up = Vector((1, 0, 0)).cross(head_axis)
-    dome = 0.014
+    dome = 0.018
     neck = chain(
         [
-            chest_node,
+            node(down(j["thoracic_4"], NECK_ROOT_DOWN), neck_w * 0.4, neck_w * 0.45),
             node(down(j["neck_1"], 0.028), neck_w * 0.46, neck_w * 0.5),
             node(down(j["neck_2"], 0.012), neck_w * 0.44),
         ],
@@ -199,7 +219,11 @@ def skin_graph(joints, reference):
     chain([neck[-1], len(nodes)], "nape")
     head = chain(
         [
-            node(j["head"] + head_axis * skull * 0.05 + head_up * dome * 0.6, head_w * 0.44, head_w * 0.5),
+            node(
+                j["head"] + head_axis * skull * 0.05 + head_up * dome * OCCIPUT_UP,
+                head_w * OCCIPUT_WIDE,
+                head_w * 0.5,
+            ),
             node(j["head"] + head_axis * skull * 0.3 + head_up * dome, head_w * 0.46, head_w * 0.44),
             node(j["head"] + head_axis * skull * 0.7, head_w * 0.27, head_w * 0.5),
             node(j["nose"] + Vector((0, -0.01, 0)), head_w * 0.16, head_w * 0.16),
@@ -210,7 +234,7 @@ def skin_graph(joints, reference):
     # Ears: flat, rising from inside the crown.
     for side in ("l", "r"):
         # Set in from the joint: the pinna's base wraps the crown.
-        base = j[f"ear_{side}"] * Vector((EAR_IN, 1, 1))
+        base = j[f"ear_{side}"] * Vector((EAR_IN, 1, 1)) + Vector((0, 0, -EAR_AHEAD))
         up = Vector((0, 1, 0))
         chain(
             [
@@ -225,7 +249,7 @@ def skin_graph(joints, reference):
     tail_base = shape(reference, "tail_base_diameter_m") / 2 * 1.4
     tail_tip = shape(reference, "tail_tip_diameter_m") / 2
     last = j["tail_tip"] - j["tail_8"]
-    ids = [node(j["tail_1"] + Vector((0, -0.004, -0.015)), tail_base)]
+    ids = [node(j["tail_1"] + Vector((0, -TAIL_ROOT_DOWN, -0.015)), tail_base)]
     for i, name in enumerate(TAIL):
         r = tail_base + (tail_tip - tail_base) * i / (len(TAIL) - 1)
         ids.append(node(j[name], r))
@@ -289,18 +313,234 @@ def skin_graph(joints, reference):
     return nodes, edges, nape
 
 
-def build_body(nodes, edges):
-    mesh = bpy.data.meshes.new("CatBody")
-    mesh.from_pydata([game_to_blender(p) for p, _ in nodes], [(a, b) for a, b, _ in edges], [])
-    obj = bpy.data.objects.new("CatBody", mesh)
-    bpy.context.scene.collection.objects.link(obj)
-    bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
-    skin = obj.modifiers.new("Skin", "SKIN")
-    skin.use_smooth_shade = True
-    for v, (_, (rx, ry)) in zip(mesh.skin_vertices[0].data, nodes):
-        v.radius = (rx * SHRINK, ry * SHRINK)
-    # One root per part: the first node of each.
+class Muscle:
+    """An ellipsoid of muscle laid over the skin graph's tubes, in game space: its centre, its unit axes
+    (along the bone, front-back across it, out to the side) and its radii on them, and the bones that
+    may weigh on the skin it raises."""
+
+    def __init__(self, name, centre, along, radii, bones, blend=None):
+        self.name = name
+        self.blend = MUSCLE_BLEND if blend is None else blend
+        self.centre = Vector(centre)
+        a = Vector(along).normalized()
+        side = Vector((1, 0, 0))
+        cross = side.cross(a)
+        if cross.length < 1e-6:
+            cross = Vector((0, 0, 1))
+        cross.normalize()
+        self.axes = (a, cross, a.cross(cross).normalized())
+        self.radii = radii
+        self.bones = bones
+
+    def gap(self, p):
+        """How far game point `p` is from the centre, in radii: 1 on the surface."""
+        d = Vector(p) - self.centre
+        return math.sqrt(sum((d.dot(ax) / r) ** 2 for ax, r in zip(self.axes, self.radii)))
+
+
+def muscles(joints, reference):
+    """The muscle masses the skin graph's round tubes lack, each an ellipsoid sized from
+    `cat-reference.json`'s limb girths (`body_shape.measures`): the shoulder blade's pad, the triceps
+    behind the upper arm, the forearm's extensors, the thigh's teardrop blending into the flank, the calf
+    and the point of the hock; along the midline, the nape's crest and the brisket in front of the chest."""
+    j = joints
+    out = []
+
+    def g(m):
+        return shape(reference, m) / 2
+
+    def bone(a, b):
+        return j[a], j[b], (j[b] - j[a])
+
+    for side in ("l", "r"):
+        s = lambda n: f"{n}_{side}"  # noqa: E731
+        lateral = Vector((math.copysign(1.0, j[s("scapula")].x), 0, 0))
+
+        def back_of(d):
+            """The side of a leg bone running along `d` that faces the tail (up for one sloping back)."""
+            n = Vector((1, 0, 0)).cross(d.normalized())
+            return -n if n.z < 0 else n
+
+        # Shoulder: the scapula with the supra- and infraspinatus and deltoid over it, a broad flat pad on
+        # the chest's side from below the withers to the point of the shoulder.
+        a, b, d = bone(s("scapula"), s("humerus"))
+        out.append(
+            Muscle(
+                s("shoulder"),
+                a.lerp(b, SHOULDER_AT) + lateral * SHOULDER_OUT,
+                d,
+                (d.length * 0.5, g("humerus_girth_top_m") * 0.8, g("humerus_girth_top_m") * 0.24),
+                [s("scapula"), s("humerus"), "thoracic_4", "chest"],
+                blend=0.02,
+            )
+        )
+        # Triceps: fills the angle behind the upper arm, from the shoulder blade to the elbow.
+        a, b, d = bone(s("humerus"), s("radius"))
+        out.append(
+            Muscle(
+                s("triceps"),
+                a.lerp(b, 0.42) + back_of(d) * g("humerus_girth_top_m") * TRICEPS_BACK,
+                d,
+                (d.length * 0.55, g("humerus_girth_top_m") * 0.62, g("humerus_girth_top_m") * 0.5),
+                [s("humerus"), s("scapula")],
+            )
+        )
+        # Forearm: the extensors bulge in front of the radius's top and taper to a slim wrist.
+        a, b, d = bone(s("radius"), s("front_paw"))
+        out.append(
+            Muscle(
+                s("forearm"),
+                a.lerp(b, 0.28) - back_of(d) * g("radius_girth_top_m") * 0.15,
+                d,
+                (d.length * 0.4, g("radius_girth_top_m") * 0.95, g("radius_girth_top_m") * 0.9),
+                [s("radius"), s("humerus")],
+            )
+        )
+        # Thigh: a teardrop from the croup to the stifle. Its broad top (the gluteals and the top of the
+        # biceps femoris) blends into the flank and croup; its narrow foot runs to the stifle, its back
+        # edge the hamstrings' curve.
+        a, b, d = bone(s("femur"), s("tibia"))
+        out.append(
+            Muscle(
+                s("haunch"),
+                a + Vector((0, -HAUNCH_DOWN, 0)) + lateral * THIGH_OUT,
+                d,
+                (g("femur_girth_top_m") * 1.4, g("femur_girth_top_m") * 1.35, g("femur_girth_top_m") * 0.75),
+                [s("femur"), "pelvis"],
+                blend=0.022,
+            )
+        )
+        out.append(
+            Muscle(
+                s("thigh"),
+                a.lerp(b, 0.48) + back_of(d) * g("femur_girth_top_m") * 0.15,
+                d,
+                (d.length * 0.36, g("femur_girth_top_m") * 0.8, g("femur_girth_top_m") * 0.55),
+                [s("femur")],
+                blend=0.02,
+            )
+        )
+        # Calf: the gastrocnemius behind the shank's top, tapering into the Achilles tendon.
+        a, b, d = bone(s("tibia"), s("tarsus"))
+        out.append(
+            Muscle(
+                s("calf"),
+                a.lerp(b, 0.36) + back_of(d) * g("tibia_girth_top_m") * 0.35,
+                d,
+                (d.length * 0.32, g("tibia_girth_top_m") * 0.6, g("tibia_girth_top_m") * 0.55),
+                [s("tibia")],
+            )
+        )
+        # Hock: the heel bone's point behind the ankle.
+        out.append(
+            Muscle(
+                s("hock"),
+                b - d.normalized() * 0.004 + back_of(d) * g("tibia_girth_bottom_m") * 0.6,
+                d,
+                (0.011, g("tibia_girth_bottom_m") * 0.7, g("tibia_girth_bottom_m") * 0.75),
+                [s("tibia"), s("tarsus")],
+            )
+        )
+
+    # Along the midline. The nape's crest: the neck's top runs on level from the withers to the occiput.
+    a, b = j["neck_1"], j["head"]
+    head_w = shape(reference, "head_width_over_chest_width") * shape(reference, "chest_width_over_chest_depth")
+    head_w *= shape(reference, "chest_depth_over_withers_height") * body(reference, "withers_height_m")
+    out.append(
+        Muscle(
+            "nape",
+            a.lerp(b, NAPE_AT) + Vector((0, NAPE_UP, 0)),
+            b - a,
+            ((b - a).length * 0.5, NAPE_DEPTH, head_w * 0.42),
+            ["neck_1", "neck_2", "head"],
+            blend=0.02,
+        )
+    )
+    # Withers: the shoulder blades' top edges with the trapezius and rhomboids over them, the back's
+    # high point ahead of the dip behind it.
+    blades = (j["scapula_l"] + j["scapula_r"]) / 2
+    out.append(
+        Muscle(
+            "withers",
+            blades + Vector((0, WITHERS_UP - 0.012, 0)),
+            Vector((0, 0, 1)),
+            (0.045, 0.012, abs(j["scapula_l"].x) + 0.018),
+            ["chest", "thoracic_4"],
+            blend=0.025,
+        )
+    )
+    # Brisket: the breastbone's front and the muscles over it, between the shoulder joints.
+    shoulder = (j["humerus_l"] + j["humerus_r"]) / 2
+    out.append(
+        Muscle(
+            "brisket",
+            shoulder + Vector((0, BRISKET_DOWN, -BRISKET_AHEAD)),
+            Vector((0, 1, -0.4)),
+            (0.032, 0.026, abs(j["humerus_l"].x) * 0.95),
+            ["chest", "thoracic_4", "neck_1"],
+        )
+    )
+    # Throat: the neck's underside, the sternohyoid and sternocephalic muscles running from the brisket
+    # to the jaw, so the neck is as deep as the reference cat's rather than a stalk.
+    a, b = shoulder + Vector((0, BRISKET_DOWN, -BRISKET_AHEAD)), j["jaw"]
+    out.append(
+        Muscle(
+            "throat",
+            a.lerp(b, 0.45),
+            b - a,
+            ((b - a).length * 0.5, THROAT_DEPTH, head_w * 0.36),
+            ["neck_1", "neck_2", "chest"],
+            blend=0.02,
+        )
+    )
+    return out
+
+
+# Where the muscles sit (see `muscles`):
+# - the shoulder pad's centre along the blade, and how far out from its line, m;
+# - the triceps' centre behind the humerus, in upper-arm radii;
+# - the haunch's centre below the hip joint, and the thigh's how far out, m;
+# - the nape crest's centre along neck_1 to head, how far above the neck's line, the withers' rise, and
+#   the crest's half depth, m;
+# - the brisket's centre below and ahead of the shoulder joints, and the throat's half depth, m.
+SHOULDER_AT = 0.55
+SHOULDER_OUT = 0.0
+TRICEPS_BACK = 0.55
+HAUNCH_DOWN = 0.012
+THIGH_OUT = 0.0
+NAPE_AT = 0.7
+NAPE_UP = 0.02
+WITHERS_UP = 0.012
+NAPE_DEPTH = 0.026
+BRISKET_DOWN = 0.006
+BRISKET_AHEAD = 0.016
+THROAT_DEPTH = 0.02
+# How far each part's skin blends into the rest (the smooth minimum's reach, `smooth_union`), m: a leg
+# into the trunk, the neck into the shoulders, the tail into the rump, an ear into the crown, and a
+# muscle into what lies under it.
+BLEND = {"neck": 0.02, "leg": 0.012, "tail": 0.008, "ear": 0.002, "trunk": 0.0}
+MUSCLE_BLEND = 0.012
+# The signed-distance grid's band either side of the skin, in voxels: wider than any blend.
+BAND_VOXELS = 12
+
+
+def part_kind(names):
+    """A skin-graph part's kind, from the bones of all its edges."""
+    # The tail's root edge also names the pelvis, so the tail is told apart first.
+    if "tail_" in names:
+        return "tail"
+    if "pelvis" in names:
+        return "trunk"
+    if "ear_" in names:
+        return "ear"
+    if any(k in names for k in ("radius_", "tibia_", "scapula_")):
+        return "leg"
+    return "neck"
+
+
+def skin_parts(nodes, edges):
+    """The skin graph's parts (its connected chains), each as its own skinned, subdivided mesh object,
+    with its kind (`part_kind`)."""
     part = list(range(len(nodes)))
 
     def find(i):
@@ -310,20 +550,138 @@ def build_body(nodes, edges):
 
     for a, b, _ in edges:
         part[find(b)] = find(a)
-    for i in range(len(nodes)):
-        if find(i) == i:
-            mesh.skin_vertices[0].data[i].use_root = True
-    sub = obj.modifiers.new("Subdivision", "SUBSURF")
-    sub.levels = SUBDIV
-    remesh = obj.modifiers.new("Remesh", "REMESH")
-    remesh.mode = "VOXEL"
-    remesh.voxel_size = VOXEL
+    groups = {}
+    for a, b, bones in edges:
+        groups.setdefault(find(a), []).append((a, b, bones))
+    out = []
+    for root, part_edges in groups.items():
+        ids = sorted({i for a, b, _ in part_edges for i in (a, b)})
+        local = {i: n for n, i in enumerate(ids)}
+        mesh = bpy.data.meshes.new("Part")
+        mesh.from_pydata(
+            [game_to_blender(nodes[i][0]) for i in ids], [(local[a], local[b]) for a, b, _ in part_edges], []
+        )
+        obj = bpy.data.objects.new("Part", mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.modifiers.new("Skin", "SKIN")
+        for i in ids:
+            rx, ry = nodes[i][1]
+            mesh.skin_vertices[0].data[local[i]].radius = (rx * SHRINK, ry * SHRINK)
+        mesh.skin_vertices[0].data[local[root]].use_root = True
+        obj.modifiers.new("Subdivision", "SUBSURF").levels = SUBDIV
+        bpy.ops.object.select_all(action="DESELECT")
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        for m in ("Skin", "Subdivision"):
+            bpy.ops.object.modifier_apply(modifier=m)
+        out.append((obj, part_kind(" ".join(" ".join(b) if not isinstance(b, str) else b for _, _, b in part_edges))))
+    return out
+
+
+def smooth_union(a, b, k):
+    """Polynomial smooth minimum of two signed distances: their union with a fillet `k` wide."""
+    if k <= 0:
+        return np.minimum(a, b)
+    h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
+    return b + (a - b) * h - k * h * (1.0 - h)
+
+
+def build_body(nodes, edges, ms):
+    """The skin: each skin-graph part and each muscle as a signed distance on a VOXEL grid, united by
+    `smooth_union` so every junction is filleted rather than creased, meshed at the zero level, smoothed
+    and decimated to about TRIANGLES."""
+    import openvdb
+
+    parts = skin_parts(nodes, edges)
+    # The dense grid's box, in voxels, around every part and muscle with room for the band.
+    lo = Vector((1e9, 1e9, 1e9))
+    hi = -lo
+    for obj, _ in parts:
+        for v in obj.data.vertices:
+            lo = Vector(map(min, lo, v.co))
+            hi = Vector(map(max, hi, v.co))
+    for m in ms:
+        c = game_to_blender(m.centre)
+        r = max(m.radii)
+        lo = Vector(map(min, lo, c - Vector((r, r, r))))
+        hi = Vector(map(max, hi, c + Vector((r, r, r))))
+    pad = BAND_VOXELS + 2
+    i0 = [math.floor(x / VOXEL) - pad for x in lo]
+    i1 = [math.ceil(x / VOXEL) + pad for x in hi]
+    shape = tuple(b - a + 1 for a, b in zip(i0, i1))
+    transform = openvdb.createLinearTransform(voxelSize=VOXEL)
+
+    def part_sdf(obj):
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        points = np.array([v.co[:] for v in mesh.vertices], dtype=np.float32)
+        tris = np.array([t.vertices[:] for t in mesh.loop_triangles], dtype=np.int32)
+        grid = openvdb.FloatGrid.createLevelSetFromPolygons(
+            points, triangles=tris, transform=transform, halfWidth=float(BAND_VOXELS)
+        )
+        out = np.zeros(shape, dtype=np.float32)
+        grid.copyToArray(out, ijk=tuple(i0))
+        return out
+
+    # Voxel centres in Blender space, for the muscles' analytic distances.
+    axes = [(np.arange(n) + a) * VOXEL for n, a in zip(shape, i0)]
+    px, py, pz = np.meshgrid(*axes, indexing="ij")
+
+    def muscle_sdf(m):
+        c = game_to_blender(m.centre)
+        q = [px - c.x, py - c.y, pz - c.z]
+        k0 = np.zeros(shape, dtype=np.float32)
+        k1 = np.zeros(shape, dtype=np.float32)
+        for ax, r in zip(m.axes, m.radii):
+            a = game_to_blender(ax)
+            d = q[0] * a.x + q[1] * a.y + q[2] * a.z
+            k0 += (d / r) ** 2
+            k1 += (d / (r * r)) ** 2
+        k0, k1 = np.sqrt(k0), np.sqrt(k1)
+        # Inigo Quilez's ellipsoid bound: exact on the surface, close near it.
+        return (k0 * (k0 - 1.0) / np.maximum(k1, 1e-9)).astype(np.float32)
+
+    parts.sort(key=lambda p: p[1] != "trunk")
+    sdf = None
+    for obj, kind in parts:
+        d = part_sdf(obj)
+        sdf = d if sdf is None else smooth_union(sdf, d, BLEND[kind])
+        bpy.data.objects.remove(obj)
+    for m in ms:
+        sdf = smooth_union(sdf, muscle_sdf(m), m.blend)
+
+    # Mesh the zero level: Volume to Mesh takes the inside as above its threshold, so the grid holds the
+    # negated distance.
+    grid = openvdb.FloatGrid(float(BAND_VOXELS * VOXEL) * -1.0)
+    grid.copyFromArray((-sdf).astype(np.float32), ijk=tuple(i0), tolerance=0.0)
+    grid.transform = transform
+    grid.name = "density"
+    path = os.path.join(bpy.app.tempdir or "/tmp", "cat_body.vdb")
+    openvdb.write(path, grids=[grid])
+    volume = bpy.data.volumes.new("CatVolume")
+    volume.filepath = path
+    vol_obj = bpy.data.objects.new("CatVolume", volume)
+    bpy.context.scene.collection.objects.link(vol_obj)
+    mesh = bpy.data.meshes.new("CatBody")
+    obj = bpy.data.objects.new("CatBody", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    to_mesh = obj.modifiers.new("VolumeToMesh", "VOLUME_TO_MESH")
+    to_mesh.object = vol_obj
+    to_mesh.grid_name = "density"
+    to_mesh.threshold = 0.0
+    to_mesh.resolution_mode = "GRID"
+    to_mesh.adaptivity = 0.0
     smooth = obj.modifiers.new("Smooth", "SMOOTH")
     smooth.factor = SMOOTH_FACTOR
     smooth.iterations = SMOOTH_ITERATIONS
-    for m in ("Skin", "Subdivision", "Remesh", "Smooth"):
+    for m in ("VolumeToMesh", "Smooth"):
         bpy.ops.object.modifier_apply(modifier=m)
-    # The remesh is much denser than the skinning needs; collapse it to about TRIANGLES.
+    bpy.data.objects.remove(vol_obj)
+    os.remove(path)
+    # The grid's mesh is much denser than the skinning needs; collapse it to about TRIANGLES.
     decimate = obj.modifiers.new("Decimate", "DECIMATE")
     decimate.ratio = min(1.0, TRIANGLES / (2 * len(obj.data.polygons)))
     bpy.ops.object.modifier_apply(modifier="Decimate")
@@ -367,6 +725,9 @@ NAPE_BLEND = 0.02
 # Under the skull's axis the line between neck and head slopes forward by this much per metre down, so
 # the throat stays the neck's and the head's skin ends under the jaw.
 THROAT_SLOPE = 0.0
+# Over the skull's axis it slopes back by this much per metre up: the occiput overhangs the nape, so the
+# head's skin reaches furthest back at the top of the neck.
+OCCIPUT_SLOPE = 0.5
 
 
 # The span below the hip joint over which the thigh's skin passes from the pelvis to the femur, m.
@@ -378,14 +739,16 @@ def nape_share(p, nape):
     along the head."""
     at, axis = nape
     up = Vector((1, 0, 0)).cross(axis)
-    s = (p - at).dot(axis) + THROAT_SLOPE * min(0.0, (p - at).dot(up))
+    h = (p - at).dot(up)
+    s = (p - at).dot(axis) + THROAT_SLOPE * min(0.0, h) + OCCIPUT_SLOPE * max(0.0, h)
     return max(0.0, min(1.0, (s + NAPE_BLEND) / NAPE_BLEND))
 
 
-def limit_weights(obj, nodes, edges, nape, joints, children):
+def limit_weights(obj, nodes, edges, ms, nape, joints, children):
     """Bone heat spreads each bone over whatever skin is nearest, so the thigh takes the flank and the
-    tail root the rump. Each vertex keeps only the bones of the skin-graph edge whose surface it is
-    nearest (`skin_graph`), renormalised; one with none of them left goes to the nearest allowed bone."""
+    tail root the rump. Each vertex keeps only the bones of the skin-graph edge or muscle (`muscles`)
+    whose surface it is nearest (`skin_graph`), renormalised; one with none of them left goes to the
+    nearest allowed bone."""
     groups = {g.name: g for g in obj.vertex_groups}
     index_name = {g.index: g.name for g in obj.vertex_groups}
     segments = []
@@ -409,9 +772,13 @@ def limit_weights(obj, nodes, edges, nape, joints, children):
             gap = d / (ra + (rb - ra) * t)
             if best is None or gap < best[0]:
                 best = (gap, bones)
+        game = Vector((p.x, p.z, -p.y))
+        for m in ms:
+            gap = m.gap(game)
+            if gap < best[0]:
+                best = (gap, m.bones)
         allowed = best[1]
         weights = {index_name[g.group]: g.weight for g in v.groups}
-        game = Vector((p.x, p.z, -p.y))
         if allowed == "nape":
             t = nape_share(game, nape)
             kept = {n: w for n, w in (("head", t), ("neck_2", 1.0 - t)) if w > 0.0}
@@ -476,13 +843,14 @@ def main():
     bones, joints, reference = load()
     rig = build_armature(bones, joints)
     nodes, edges, nape = skin_graph(joints, reference)
-    obj = build_body(nodes, edges)
+    ms = muscles(joints, reference)
+    obj = build_body(nodes, edges, ms)
     paint(obj)
     bind(obj, rig)
     children = {}
     for b in bones:
         children.setdefault(b["parent"], []).append(b["name"])
-    limit_weights(obj, nodes, edges, nape, joints, children)
+    limit_weights(obj, nodes, edges, ms, nape, joints, children)
     smooth_weights(obj)
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(
