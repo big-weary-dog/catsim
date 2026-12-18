@@ -23,6 +23,33 @@ from train import ActorCritic, Envs, load_net  # noqa: E402
 LEGS = ["LF", "RF", "LH", "RH"]
 
 
+def circ(x):
+    """The distance of a phase difference from 0, in strides (0 to 0.5)."""
+    x = x % 1.0
+    return min(x, 1.0 - x)
+
+
+def footfall_phase(down, t_fall, dt):
+    """Each leg's touchdown as a fraction of the LH stride it falls in (LH = 0), the circular mean over every
+    stride of every cat before it fell; None for a leg that never touched down inside one."""
+    sums = np.zeros((4, 2))
+    for e in range(down.shape[1]):
+        T = int(round(t_fall[e] / dt))
+        d = down[:T, e]
+        tds = [np.flatnonzero((~d[:-1, k]) & d[1:, k]) + 1 for k in range(4)]
+        lh = tds[LEGS.index("LH")]
+        for t0, t1 in zip(lh, lh[1:]):
+            for k in range(4):
+                for t in tds[k][(tds[k] >= t0) & (tds[k] < t1)]:
+                    ang = 2 * np.pi * (t - t0) / (t1 - t0)
+                    sums[k] += (np.cos(ang), np.sin(ang))
+    out = {}
+    for k, l in enumerate(LEGS):
+        c, s_ = sums[k]
+        out[l] = None if c == 0 and s_ == 0 else round(float(np.arctan2(s_, c) / (2 * np.pi) % 1.0), 3)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint")
@@ -33,6 +60,7 @@ def main():
     ap.add_argument("--env-args", default="", help="more env options, e.g. '--tau-ms 20 --friction 600 600'")
     ap.add_argument("--sweeps", type=int, default=30, help="the solve's sweeps (the engine ships 30)")
     ap.add_argument("--noise", type=int, default=30, help="start noise per hinge, mrad (uniform ±)")
+    ap.add_argument("--speed", type=float, default=None, help="asked speed, m/s (default: the checkpoint's)")
     a = ap.parse_args()
     dev = torch.device("cuda")
     ck = torch.load(a.checkpoint, map_location=dev)
@@ -44,9 +72,11 @@ def main():
     names = info["terms"]
     net = ActorCritic(envs.no, envs.na).to(dev)
     load_net(net, ck["net"])
-    v_ask = ck["stage"]["speed"]
+    v_ask = a.speed if a.speed is not None else ck["stage"]["speed"]
     envs.speed(v_ask)
     obs = torch.tensor(envs.reset(), device=dev)
+    # The gait the clock asks for at this speed: stride Hz, touchdown phases and duties (LEGS order).
+    table = envs.gait()[0]
     envs.check()
     paw_segs = [i for i, p in enumerate(info["paws"]) if p]
     offs = [np.array(info["paws"][i][:3]) for i in paw_segs]
@@ -110,7 +140,8 @@ def main():
                 "legs": legs,
             }
         )
-    f = 1.85 * max(v_ask, 0.05) ** 0.59
+    f = float(table[0])
+    phase = footfall_phase(down, t_fall, dt)
     summary = {
         "checkpoint": a.checkpoint,
         "it": ck.get("it"),
@@ -130,7 +161,9 @@ def main():
         "touchdowns_per_s": {l: round(float(np.mean([p["legs"][l]["touchdowns_per_s"] for p in per])), 2) for l in LEGS},
         "steps_per_s": {l: round(float(np.mean([p["legs"][l]["steps_per_s"] for p in per])), 2) for l in LEGS},
         "table_stride_hz": round(f, 2),
-        "table_duty_fore_hind": [round(0.943 - 0.172 * f, 3), round(0.888 - 0.173 * f, 3)],
+        "table_duty": {l: round(float(table[5 + k]), 3) for k, l in enumerate(LEGS)},
+        "touchdown_phase": phase,
+        "table_touchdown_phase": {l: round(float(table[1 + k]), 3) for k, l in enumerate(LEGS)},
         "mean_loaded_paw_slip_mps_sum": round(float(np.mean(slips)), 3),
         "worst_tau_over_cap": float(chk[0]),
         "substeps_over_1_02_cap": int(chk[1]),
@@ -157,6 +190,16 @@ def main():
         "start_noise_0_1": a.noise >= 100,
     }
     summary["passes"] = all(summary["pass"].values())
+    # The owner's per-gait additions (18 Dec): the gait the clock asks for at this speed, against the table.
+    summary["gait"] = {
+        # Per gait: each leg's touchdown within 0.1 stride of the table's (the footfall order), its duty
+        # within 0.1 of the table's.
+        "footfall_order": all(
+            phase[l] is not None and circ(phase[l] - summary["table_touchdown_phase"][l]) <= 0.1 for l in LEGS
+        ),
+        "duty": all(abs(summary["duty"][l] - summary["table_duty"][l]) <= 0.1 for l in LEGS),
+    }
+    summary["passes_with_gait"] = summary["passes"] and all(summary["gait"].values())
     print(json.dumps(summary, indent=1))
     if a.out:
         json.dump({"summary": summary, "cats": per}, open(a.out, "w"), indent=1)

@@ -19,6 +19,9 @@
 //! - `G`: answers every env's asked goal (N × [x z index reached]; x, z NaN with none).
 //! - `K`: answers every env's course (N × max(course, 1) × [x z]).
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
+//! - `V` + f32 speed: sets every env's asked speed now (a scripted speed change within an episode).
+//! - `W`: answers the gait each env's clock asks for (N × [stride Hz, touchdown phase × 4, duty × 4], legs
+//!   LF, RF, LH, RH), from `gait`.
 
 use std::io::{BufWriter, Read, Write};
 
@@ -859,6 +862,26 @@ fn main() {
                 let mut b = [0u8; 4];
                 input.read_exact(&mut b).expect("speed");
                 speed = f64::from(f32::from_le_bytes(b));
+            }
+            b'V' => {
+                let mut b = [0u8; 4];
+                input.read_exact(&mut b).expect("speed");
+                for e in &mut envs {
+                    e.speed = f64::from(f32::from_le_bytes(b));
+                }
+            }
+            b'W' => {
+                let flat: Vec<f32> = envs
+                    .iter()
+                    .flat_map(|e| {
+                        let (f, phase, duty) = gait(e.speed);
+                        std::iter::once(f)
+                            .chain(phase)
+                            .chain(duty)
+                            .map(|x| x as f32)
+                    })
+                    .collect();
+                write_f32(&mut out, &flat);
             }
             other => panic!("unknown command {other}"),
         }

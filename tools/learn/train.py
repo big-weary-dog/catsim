@@ -23,6 +23,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 
 def env_binary():
+    # The shared build folder's release binary has one name for every checkout, so another checkout's build
+    # can replace it under a run: `tools/learn/build-env.sh` keeps this checkout's own copy, used first.
+    own = os.environ.get("PHYSCAT_LEARN_ENV") or os.path.join(ROOT, ".scratch", "bin", "physcat-learn-env")
+    if os.path.exists(own):
+        return own
     target = os.environ.get("CARGO_TARGET_DIR")
     if not target:
         # The shared build folder (.cargo/config.toml); the env binary lands in its release dir.
@@ -76,6 +81,15 @@ class Envs:
         """Each env's course goals (N × length × [x, z])."""
         self._send(b"K")
         return self._read(self.n * length * 2).reshape(self.n, length, 2)
+
+    def gait(self):
+        """The gait each env's clock asks for: [stride Hz, touchdown phase LF RF LH RH, duty LF RF LH RH]."""
+        self._send(b"W")
+        return self._read(self.n * 9).reshape(self.n, 9)
+
+    def speed_now(self, v):
+        """Sets every env's asked speed now, within the episode."""
+        self._send(b"V", struct.pack("<f", v))
 
     def goals(self):
         """Each env's asked goal: [x, z, index, reached]; x, z NaN with none."""
