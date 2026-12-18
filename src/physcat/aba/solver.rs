@@ -183,6 +183,144 @@ struct Contact {
     /// (body, shape, obstacle, point): the warm start's key.
     key: ContactKey,
     paw: Option<usize>,
+    /// How many of parry's points this one stands for (`reduce_contacts`): a pad's force is per point.
+    weight: f64,
+}
+
+/// Points of a body on an obstacle closer than this (m), their normals within `MERGE_NORMAL`, are one point:
+/// parry, in f32, brings the same point once a face a shape meets, or once a shape of the body, 1e-9 to 1e-7
+/// m apart [E: the fallen tapes, 28 110 substeps; no repeat was 1e-6 to 1e-4 m apart with one normal].
+const MERGE_M: f64 = 1e-6;
+const MERGE_NORMAL: f64 = 1e-5;
+/// The most points a body keeps on an obstacle for each kind of contact (pad, friction and restitution), as
+/// Bullet and Box2D keep a pair's manifold.
+const KEEP_POINTS: usize = 4;
+
+/// `contacts` with each body's points on an obstacle, for each kind of contact, merged where repeated and
+/// cut to `KEEP_POINTS`; each kept point's `weight` counts the points it stands for. Kept: the deepest, the
+/// farthest from it, the one making the largest triangle with them, and the one adding most area to that
+/// triangle; each dropped point counts for the kept one nearest it. Points are ranked by depth, then y, z
+/// and |x|, so the choice depends neither on parry's order nor on the pose's handedness (`Mirror`). The
+/// kept points stay in their order in `contacts`.
+fn reduce_contacts(contacts: Vec<Contact>) -> Vec<Contact> {
+    type Kind = (usize, usize, Option<usize>, u64, u64);
+    let kind_of = |c: &Contact| -> Kind {
+        (
+            c.body,
+            c.key.2,
+            c.paw,
+            c.friction.to_bits(),
+            c.restitution.to_bits(),
+        )
+    };
+    let mut kinds: Vec<(Kind, Vec<usize>)> = Vec::new();
+    for (k, c) in contacts.iter().enumerate() {
+        let kind = kind_of(c);
+        match kinds.iter_mut().find(|(g, _)| *g == kind) {
+            Some((_, members)) => members.push(k),
+            None => kinds.push((kind, vec![k])),
+        }
+    }
+    let rank = |k: usize| {
+        let t = contacts[k].touch;
+        [
+            t.gap,
+            t.point.y,
+            t.point.z,
+            t.point.x.abs(),
+            t.point.x,
+            t.normal.y,
+            t.normal.z,
+            t.normal.x.abs(),
+            t.normal.x,
+        ]
+    };
+    let point = |k: usize| contacts[k].touch.point;
+    let mut weight = vec![0.0; contacts.len()];
+    for (_, members) in &mut kinds {
+        members.sort_by(|&a, &b| {
+            rank(a)
+                .iter()
+                .zip(rank(b))
+                .map(|(x, y)| x.total_cmp(&y))
+                .find(|o| o.is_ne())
+                .unwrap_or(a.cmp(&b))
+        });
+        // Each point joins the first point ranked above it that it repeats, or stands for itself.
+        let mut kept: Vec<usize> = Vec::new();
+        for &k in members.iter() {
+            let t = contacts[k].touch;
+            let repeats = kept.iter().copied().find(|&r| {
+                let u = contacts[r].touch;
+                (t.point - u.point).length() < MERGE_M
+                    && (t.normal - u.normal).length() < MERGE_NORMAL
+            });
+            match repeats {
+                Some(r) => weight[r] += 1.0,
+                None => {
+                    kept.push(k);
+                    weight[k] = 1.0;
+                }
+            }
+        }
+        if kept.len() <= KEEP_POINTS {
+            continue;
+        }
+        // The first point scoring above every one ranked before it, if any scores above 0.
+        let best = |score: &dyn Fn(usize) -> f64, chosen: &[usize]| {
+            let mut out = None;
+            let mut top = 0.0;
+            for &k in kept.iter().filter(|k| !chosen.contains(k)) {
+                let s = score(k);
+                if s > top {
+                    (out, top) = (Some(k), s);
+                }
+            }
+            out
+        };
+        let a = kept[0];
+        let mut chosen = vec![a];
+        if let Some(b) = best(&|k| (point(k) - point(a)).length(), &chosen) {
+            chosen.push(b);
+            let area = |k: usize| (point(b) - point(a)).cross(point(k) - point(a)).length();
+            if let Some(c) = best(&area, &chosen) {
+                chosen.push(c);
+                let normal = (point(b) - point(a)).cross(point(c) - point(a)).normalize();
+                // The area a point adds to the triangle: the triangles it makes with the edges it lies
+                // outside of.
+                let added = |k: usize| {
+                    [(a, b), (b, c), (c, a)]
+                        .iter()
+                        .map(|&(e0, e1)| {
+                            let out = (point(e1) - point(e0))
+                                .cross(point(k) - point(e0))
+                                .dot(normal);
+                            (-out).max(0.0)
+                        })
+                        .sum::<f64>()
+                };
+                if let Some(d) = best(&added, &chosen) {
+                    chosen.push(d);
+                }
+            }
+        }
+        for &k in kept.iter().filter(|k| !chosen.contains(k)) {
+            let mut nearest = chosen[0];
+            for &c in &chosen[1..] {
+                if (point(k) - point(c)).length() < (point(k) - point(nearest)).length() {
+                    nearest = c;
+                }
+            }
+            weight[nearest] += weight[k];
+            weight[k] = 0.0;
+        }
+    }
+    contacts
+        .into_iter()
+        .zip(weight)
+        .filter(|(_, w)| *w > 0.0)
+        .map(|(c, weight)| Contact { weight, ..c })
+        .collect()
 }
 
 /// One constraint row: a spatial force on a body (minus the obstacle's velocity along it), a joint, or
@@ -306,6 +444,7 @@ enum Kind {
     PadNormal {
         contact: usize,
         delta: f64,
+        weight: f64,
     },
     Tangent {
         contact: usize,
@@ -1718,6 +1857,7 @@ impl Aba {
                     (0, Some(_)) => Kind::PadNormal {
                         contact: k,
                         delta: -t.gap,
+                        weight: c.weight,
                     },
                     (0, None) => Kind::Normal { contact: k },
                     _ => Kind::Tangent {
@@ -1914,12 +2054,12 @@ impl Aba {
                 free[r] + space.read(r, x) + soft[r] * lambda[r]
             };
             let pad = cfg.pad.unwrap_or(Pad::cat());
-            // A pad row's impulse: λ = h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, by bisection (the right side
-            // falls as λ grows, so the root is unique and below h·F at λ = 0).
-            let pad_impulse = |delta: f64, v_other: f64, wrr: f64| -> f64 {
+            // A pad row's impulse: λ = k·h·F(δ − h·v⁺, −v⁺) with v⁺ = v_other + w·λ, for a point standing for k,
+            // by bisection (the right side falls as λ grows, so the root is unique and below k·h·F at λ = 0).
+            let pad_impulse = |delta: f64, v_other: f64, wrr: f64, weight: f64| -> f64 {
                 let at = |l: f64| {
                     let v = v_other + wrr * l;
-                    h * pad.force(delta - h * v, -v)
+                    weight * h * pad.force(delta - h * v, -v)
                 };
                 let (mut lo, mut hi) = (0.0, at(0.0));
                 if hi <= 0.0 {
@@ -2011,8 +2151,8 @@ impl Aba {
                             let wrr = diag[r];
                             let v = vel_at(r, lambda, x);
                             let l = match kinds[r] {
-                                Kind::PadNormal { delta, .. } => {
-                                    pad_impulse(delta, v - wrr * lambda[r], wrr)
+                                Kind::PadNormal { delta, weight, .. } => {
+                                    pad_impulse(delta, v - wrr * lambda[r], wrr, weight)
                                 }
                                 _ => (lambda[r] + (target[r] - v) / wrr).max(0.0),
                             };
@@ -2411,7 +2551,15 @@ impl Aba {
     /// a box or a ball, whose shapes their own reflections leave alone, as its left partner's shape does in
     /// the reflected world, and its touches are reflected back: a pose and its mirror ask parry the same
     /// question.
+    ///
+    /// Each body's points on an obstacle are then merged where repeated and cut to four (`reduce_contacts`).
     fn contacts(&mut self, h: f64) -> Vec<Contact> {
+        let all = self.every_contact(h);
+        reduce_contacts(all)
+    }
+
+    /// `contacts` before `reduce_contacts`: every point parry finds within its shape's margin.
+    fn every_contact(&mut self, h: f64) -> Vec<Contact> {
         self.refresh_bounds();
         let mut shapes = Vec::new();
         let mut all: Option<ColliderAabb> = None;
@@ -2519,6 +2667,7 @@ impl Aba {
                         ),
                         key: (i, si, oi, pi),
                         paw: shape.paw,
+                        weight: 1.0,
                     });
                 }
             }
@@ -2911,7 +3060,11 @@ mod tests {
         let (mut found, mut pairs) = (0, 0);
         for _ in 0..240 * aba.settings.substeps {
             aba.states();
-            let got: Vec<_> = aba.contacts(h).iter().map(|c| (c.key, c.touch)).collect();
+            let got: Vec<_> = aba
+                .every_contact(h)
+                .iter()
+                .map(|c| (c.key, c.touch))
+                .collect();
             let mut want = Vec::new();
             let (mut scratch, mut out) = (Vec::new(), Vec::new());
             for (i, l) in aba.tree.links.iter().enumerate() {
@@ -3746,6 +3899,118 @@ mod mirror {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reduce {
+    use super::*;
+
+    fn contact(body: usize, shape: usize, point: DVec3, gap: f64, paw: Option<usize>) -> Contact {
+        Contact {
+            body,
+            touch: Touch {
+                point,
+                normal: DVec3::Y,
+                gap,
+            },
+            obstacle_vel: DVec3::ZERO,
+            friction: 0.8,
+            restitution: 0.0,
+            key: (body, shape, 0, 0),
+            paw,
+            weight: 1.0,
+        }
+    }
+
+    /// A body lying on its points, as the fallen tapes bring them: some repeated a few 1e-8 m apart, more
+    /// than four, a pad's points among them; and a second body's.
+    fn pile() -> Vec<Contact> {
+        let mut out = Vec::new();
+        let spots = [
+            (0.02, -1e-4),
+            (-0.03, -3e-4),
+            (0.05, -2e-4),
+            (-0.01, -2e-4),
+            (0.04, -0.5e-4),
+            (0.0, -2.5e-4),
+        ];
+        for (k, &(x, gap)) in spots.iter().enumerate() {
+            let p = DVec3::new(x, 0.0, 0.01 * k as f64 - 0.02);
+            out.push(contact(3, k, p, gap, None));
+            if k % 2 == 0 {
+                out.push(contact(
+                    3,
+                    10 + k,
+                    p + DVec3::new(2e-8, 0.0, -1e-8),
+                    gap,
+                    None,
+                ));
+            }
+        }
+        for k in 0..2 {
+            let p = DVec3::new(0.01 * k as f64, 0.0, 0.03);
+            out.push(contact(3, 20, p, -1e-4, Some(0)));
+            out.push(contact(
+                3,
+                21,
+                p + DVec3::new(0.0, 0.0, 3e-8),
+                -1e-4,
+                Some(0),
+            ));
+        }
+        out.push(contact(7, 0, DVec3::new(0.1, 0.0, 0.1), -1e-4, None));
+        for (k, c) in out.iter_mut().enumerate() {
+            c.key.3 = k;
+        }
+        out
+    }
+
+    /// The kept points, each with its weight, by key.
+    fn kept(contacts: Vec<Contact>) -> Vec<(ContactKey, DVec3, f64)> {
+        let mut out: Vec<_> = reduce_contacts(contacts)
+            .iter()
+            .map(|c| (c.key, c.touch.point, c.weight))
+            .collect();
+        out.sort_by_key(|c| c.0);
+        out
+    }
+
+    /// Repeats merge, a body keeps four points of a kind, every point counts for one kept, and neither
+    /// parry's order nor the pose's handedness changes which.
+    #[test]
+    fn a_bodys_points_merge_and_cut_to_four_in_any_order_or_handedness() {
+        let base = kept(pile());
+        let rigid: Vec<_> = base.iter().filter(|c| c.0.0 == 3 && c.0.1 < 20).collect();
+        let pad: Vec<_> = base.iter().filter(|c| c.0.1 >= 20).collect();
+        assert_eq!(rigid.len(), KEEP_POINTS, "{base:?}");
+        assert_eq!(rigid.iter().map(|c| c.2).sum::<f64>(), 9.0);
+        assert_eq!(pad.len(), 2, "{base:?}");
+        assert!(pad.iter().all(|c| c.2 == 2.0));
+        assert_eq!(base.iter().filter(|c| c.0.0 == 7).count(), 1);
+        // The deepest point is kept.
+        assert!(rigid.iter().any(|c| c.0.1 == 1));
+
+        let mut reversed = pile();
+        reversed.reverse();
+        let mut turned = pile();
+        turned.rotate_left(5);
+        for order in [reversed, turned] {
+            assert_eq!(kept(order), base);
+        }
+
+        let mirrored: Vec<_> = pile()
+            .into_iter()
+            .map(|mut c| {
+                c.touch.point.x = -c.touch.point.x;
+                c
+            })
+            .collect();
+        let back: Vec<_> = kept(mirrored)
+            .into_iter()
+            .map(|(k, p, w)| (k, DVec3::new(-p.x, p.y, p.z), w))
+            .collect();
+        assert_eq!(back, base);
     }
 }
 
