@@ -14,6 +14,7 @@ fn dump(r: &Run, every: f32) -> String {
     let fwd = heading(&r.scene);
     let right = fwd.cross(Vec3::Y);
     let mut next = 0.0;
+    let mg = body.total_mass * 9.81;
     for row in &r.rows {
         if row.t < next {
             continue;
@@ -30,7 +31,7 @@ fn dump(r: &Run, every: f32) -> String {
             .map(|b| if *b { 'S' } else { '.' })
             .collect();
         out += &format!(
-            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}]\n",
+            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}] c [{:.2} {:.2} {:.2} {:.2}] qpN [{:.2} {:.2} {:.2} {:.2}]\n",
             row.t,
             c.y,
             v.dot(fwd),
@@ -45,6 +46,14 @@ fn dump(r: &Run, every: f32) -> String {
             contact_point(body, s, 1).y * 1000.0,
             contact_point(body, s, 2).y * 1000.0,
             contact_point(body, s, 3).y * 1000.0,
+            row.decision.support[0],
+            row.decision.support[1],
+            row.decision.support[2],
+            row.decision.support[3],
+            row.decision.qp.forces[0].y / mg,
+            row.decision.qp.forces[1].y / mg,
+            row.decision.qp.forces[2].y / mg,
+            row.decision.qp.forces[3].y / mg,
         );
     }
     out
@@ -103,6 +112,7 @@ fn settings(list: &str) -> Settings {
             "ik_hold" => set.ik_hold = v,
             "ik_plan" => set.ik_plan = v,
             "ik_shift" => set.ik_shift = v,
+            "moment_arm" => set.moment_arm_m = v,
             "swing" => set.swing_stiffness = v,
             "damping" => set.damping_s = v,
             "height" => set.height_hz = v,

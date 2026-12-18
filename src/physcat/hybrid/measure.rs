@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::controller::CONTACT_BW;
 use super::reference::Joint;
-use super::{RAMP_MPS2, Run, STAND_S, heading};
+use super::{Row, Run, STAND_S, heading, ramp_end};
 use crate::physcat::body::BODY;
 use crate::physcat::control::{centre_of_mass, paw_centre};
 use crate::physcat::gait::{Graph, TABLE};
@@ -36,6 +36,8 @@ pub struct Report {
     pub in_band: Vec<(&'static str, f32)>,
     /// Per leg: measured duty and the table's.
     pub duty: [(f32, f32); 4],
+    /// Per leg: measured duty from the start to the ramp's end (reported, not checked).
+    pub ramp_duty: [f32; 4],
     /// Stride frequency, Hz: measured (left hind touchdowns) and the table's.
     pub frequency: (f32, f32),
     /// COM lateral peak-to-peak per stride, m (mean), and the reference band.
@@ -102,6 +104,17 @@ impl fmt::Display for Report {
             self.frequency.1,
             mark(self.timing_pass())
         )?;
+        let ramp: Vec<String> = self
+            .ramp_duty
+            .iter()
+            .zip(LEGS)
+            .map(|(m, (n, ..))| format!("{n} {m:.2}"))
+            .collect();
+        writeln!(
+            f,
+            "- duty during the ramp from the slowest row (measured, not checked): {}",
+            ramp.join(", ")
+        )?;
         writeln!(
             f,
             "- lateral sway {:.1} mm pp per stride (reference {:.0}-{:.0}) [{}]",
@@ -135,8 +148,13 @@ fn band(path: &str) -> (f32, f32) {
 pub fn report(run: &Run) -> Report {
     let body = &*BODY;
     let v = run.scene.intent(run.scene.seconds).speed;
-    let start = STAND_S + v / RAMP_MPS2 + 1.0;
+    let start = ramp_end(v) + 1.0;
     let end = run.fell_at.unwrap_or(run.scene.seconds);
+    let ramp_rows: Vec<_> = run
+        .rows
+        .iter()
+        .filter(|r| r.t >= STAND_S && r.t < ramp_end(v).min(end))
+        .collect();
     let rows: Vec<_> = run
         .rows
         .iter()
@@ -153,6 +171,7 @@ pub fn report(run: &Run) -> Report {
         ],
         ..Default::default()
     };
+    out.ramp_duty = duty(&ramp_rows);
     if rows.len() < 2 {
         return out;
     }
@@ -179,30 +198,16 @@ pub fn report(run: &Run) -> Report {
         out.in_band.push((j.name(), inside as f32 / n.max(1) as f32));
     }
 
-    // Contacts: touchdowns (rising edges of load > CONTACT_BW after two steps off).
-    let mut touchdowns: [Vec<usize>; 4] = Default::default();
-    for l in 0..4 {
-        for i in 2..rows.len() {
-            let on = |i: usize| rows[i].load[l] > CONTACT_BW;
-            if on(i) && !on(i - 1) && !on(i - 2) {
-                touchdowns[l].push(i);
-            }
-        }
-    }
+    let touchdowns = touchdowns(&rows);
     let graph = if v >= super::clock::trot_mps() as f32 {
         Graph::Trot
     } else {
         Graph::Walk
     };
     let timing = TABLE.timing(graph, f64::from(v));
+    let measured = duty(&rows);
     for l in 0..4 {
-        let td = &touchdowns[l];
-        let (mut on, mut all) = (0usize, 0usize);
-        for w in td.windows(2) {
-            on += (w[0]..w[1]).filter(|i| rows[*i].load[l] > CONTACT_BW).count();
-            all += w[1] - w[0];
-        }
-        out.duty[l] = (on as f32 / all.max(1) as f32, timing.duty(l) as f32);
+        out.duty[l] = (measured[l], timing.duty(l) as f32);
     }
     let lh = &touchdowns[2];
     let period = if lh.len() >= 2 {
@@ -246,4 +251,29 @@ pub fn report(run: &Run) -> Report {
         out.step_width_m[g] = widths.iter().sum::<f32>() / widths.len().max(1) as f32;
     }
     out
+}
+
+/// Each leg's touchdowns: rising edges of load > `CONTACT_BW` after two steps off.
+fn touchdowns(rows: &[&Row]) -> [Vec<usize>; 4] {
+    std::array::from_fn(|l| {
+        (2..rows.len())
+            .filter(|&i| {
+                let on = |i: usize| rows[i].load[l] > CONTACT_BW;
+                on(i) && !on(i - 1) && !on(i - 2)
+            })
+            .collect()
+    })
+}
+
+/// Each leg's duty over whole strides (touchdown to touchdown) in `rows`.
+fn duty(rows: &[&Row]) -> [f32; 4] {
+    let td = touchdowns(rows);
+    std::array::from_fn(|l| {
+        let (mut on, mut all) = (0usize, 0usize);
+        for w in td[l].windows(2) {
+            on += (w[0]..w[1]).filter(|i| rows[*i].load[l] > CONTACT_BW).count();
+            all += w[1] - w[0];
+        }
+        on as f32 / all.max(1) as f32
+    })
 }

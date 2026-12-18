@@ -48,6 +48,15 @@ const LIFT_FADE: f32 = 0.3;
 const IK_REG: f32 = 1e-6;
 /// The most the stance IK moves a paw against the trunk per step, m [E].
 const IK_STEP_M: f32 = 0.03;
+/// The lateral-place and roll virtual forces' latency, s: the spinal stretch-reflex path, the cat ankle
+/// stretch reflex's 16-19 ms after contact [D, Prochazka 1977 via the anatomy dossier §5.2, unverified],
+/// its low end. The other trunk loops keep `POSTURAL_DELAY_S` (the supraspinal and visual path). Coros
+/// 2011 used no delay at all.
+const REFLEX_DELAY_S: f32 = 0.016;
+/// Half the paw track, m: the shoulders and hips at ±40 mm (the common-cause review).
+const HALF_TRACK_M: f32 = 0.04;
+/// The walking fore step width, m: the shoulders' track (the review's ±40 mm).
+const FORE_STEP_WIDTH_M: f32 = 0.08;
 /// How far under the ground a landing stance paw reaches, m [E].
 const REACH_SINK_M: f32 = 0.005;
 /// The most the planned pose differs from now: COM height (m) and pitch or roll (rad) [E].
@@ -72,6 +81,10 @@ pub struct Settings {
     pub ik_plan: f32,
     /// Share of the COM's sideways offset from the support the planned pose moves it, per step.
     pub ik_shift: f32,
+    /// The QP's moment-row length, m (`qp::Problem::girdles_m`): its moment weight is 1/(m·g·this). The
+    /// half-track, not the girdle separation, so roll isn't traded for effort (the common-cause review, fix
+    /// 2); 0 takes the girdle separation.
+    pub moment_arm_m: f32,
     /// c/k, s (≤ 0.1, control.rs).
     pub damping_s: f32,
     /// Virtual-force loops: natural frequency (Hz) and damping ratio.
@@ -99,24 +112,27 @@ impl Default for Settings {
             ((lo + hi) / 2.0) as f32
         };
         Self {
-            stance_stiffness: 1.5,
+            stance_stiffness: 3.0,
             swing_stiffness: 3.0,
-            ik_hold: 1.0,
+            ik_hold: 0.3,
             ik_plan: 1.0,
-            ik_shift: 1.0,
+            ik_shift: 0.0,
+            moment_arm_m: HALF_TRACK_M,
             damping_s: 0.01,
             height_hz: 1.0,
             height_zeta: 1.0,
-            pitch_hz: 0.5,
+            pitch_hz: 0.0,
             pitch_zeta: 1.0,
-            roll_hz: 0.5,
+            roll_hz: 1.0,
             roll_zeta: 1.0,
             lateral_hz: 1.0,
             lateral_zeta: 1.0,
-            yaw_hz: 0.3,
+            yaw_hz: 0.0,
             drive_p: 1.0,
             placement: 1.0,
-            step_width_m: [width("fore"), width("hind")],
+            // Fore at the shoulders' ±40 mm: at the reference's 33.5 mm the paw sits 23 mm inside the
+            // ab/adduction hinge and 0.6 BW asks more than its cap (the common-cause review, fix 4).
+            step_width_m: [FORE_STEP_WIDTH_M, width("hind")],
         }
     }
 }
@@ -146,6 +162,8 @@ pub struct Decision {
     pub measured: [[f32; 3]; 4],
     pub band: [[(f32, f32); 3]; 4],
     pub qp: qp::Solution,
+    /// Each stance paw's support weight cᵢ in the QP (0 off it).
+    pub support: [f32; 4],
     /// The wrench asked of the stance, world: force (N) and moment about the COM (N·m).
     pub asked: [Vec3; 2],
 }
@@ -170,6 +188,20 @@ pub struct Controller {
     shifting_s: f32,
     /// Where each stance paw touched down, world.
     touchdown: [Option<Vec3>; 4],
+}
+
+/// Whether `p` lies inside the convex polygon of `pts` (any order; fewer than three never hold it).
+fn inside(pts: &[Vec2], p: Vec2) -> bool {
+    if pts.len() < 3 {
+        return false;
+    }
+    let c = pts.iter().copied().sum::<Vec2>() / pts.len() as f32;
+    let mut ring = pts.to_vec();
+    ring.sort_by(|a, b| (*a - c).to_angle().total_cmp(&(*b - c).to_angle()));
+    (0..ring.len()).all(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        (b - a).perp_dot(p - a) >= 0.0
+    })
 }
 
 /// The torque a leg hinge needs to hold up the segments below it.
@@ -395,6 +427,9 @@ impl Controller {
             self.trunks.pop_front();
         }
         let trunk = self.trunks[0];
+        // Lateral place and roll: the spinal stretch-reflex path, `REFLEX_DELAY_S` old.
+        let reflex_steps = (REFLEX_DELAY_S * PHYSICS_HZ as f32).round() as usize;
+        let reflex = self.trunks[self.trunks.len().saturating_sub(1 + reflex_steps)];
 
         // Each leg's phase and the reference's targets.
         let measured = reference::measured(s);
@@ -471,13 +506,13 @@ impl Controller {
             };
             (sum + contact_point(body, s, l) * w, total + w)
         });
-        let support = if total > 1e-3 { sum / total } else { trunk.com };
+        let support = if total > 1e-3 { sum / total } else { reflex.com };
         let lateral = m
             * pd(
                 set.lateral_hz,
                 set.lateral_zeta,
-                (support - trunk.com).dot(right),
-                -trunk.com_vel.dot(right),
+                (support - reflex.com).dot(right),
+                -reflex.com_vel.dot(right),
             );
         // The trunk's pitch about its stride mean (the reference's, phased on the left hind's touchdown).
         let pitch_wave = {
@@ -497,20 +532,31 @@ impl Controller {
                 -trunk.pitch_rate,
             );
         // + lifts the right side: the dorsal side held up.
-        let m_roll = self.roll_inertia * pd(set.roll_hz, set.roll_zeta, trunk.roll, trunk.roll_rate);
+        let m_roll = self.roll_inertia * pd(set.roll_hz, set.roll_zeta, reflex.roll, reflex.roll_rate);
         let yaw_err = (heading_yaw - trunk.yaw + PI).rem_euclid(TAU) - PI;
         let m_yaw = self.pitch_inertia * pd(set.yaw_hz, 1.0, yaw_err, -trunk.yaw_rate);
 
+        // The extrapolated COM (XcoM), on the reflex path.
+        let xcom = reflex.com + reflex.com_vel * (self.height_ref / G).sqrt();
         let mut paws: [Option<qp::Paw>; 4] = Default::default();
         for &leg in &stance {
             let at = contact_point(body, s, leg);
             let (p, d) = (self.clock.phase(leg), self.clock.duty(leg));
             let left = if walking { 1.0 - p / d } else { 1.0 };
-            let support = if left < C_RAMP {
+            // The lift ramp sheds the paw only when the paws that stay hold the XcoM; otherwise the QP keeps
+            // it loaded (the walk's common-cause review, fix 1).
+            let stays: Vec<Vec2> = stance
+                .iter()
+                .filter(|l| **l != leg)
+                .map(|l| contact_point(body, s, *l).xz())
+                .collect();
+            let held = inside(&stays, xcom.xz());
+            let support = if left < C_RAMP && held {
                 C_FLOOR + (1.0 - C_FLOOR) * left / C_RAMP
             } else {
                 1.0
             } as f32;
+            decision.support[leg] = support;
             let hinges = body.legs[leg]
                 .iter()
                 .map(|&seg| {
@@ -548,7 +594,11 @@ impl Controller {
             force: decision.asked[0],
             moment: decision.asked[1],
             weight: m * G,
-            girdles_m,
+            girdles_m: if set.moment_arm_m > 0.0 {
+                set.moment_arm_m
+            } else {
+                girdles_m
+            },
             friction: crate::physcat::FRICTION,
             right,
             heading,

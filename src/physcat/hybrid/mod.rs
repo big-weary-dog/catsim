@@ -24,14 +24,25 @@ use controller::{Controller, Decision, Settings};
 
 /// Standing before the speed ramp starts, s.
 pub const STAND_S: f32 = 1.0;
-/// The speed ramp from standing, m/s² [E] (walk review §3.3).
-pub const RAMP_MPS2: f32 = 0.15;
+/// The speed ramp from the walk table's slowest row, m/s² [E]: slow, so the start spends its first strides
+/// near the slowest row's four-paw time.
+pub const RAMP_MPS2: f32 = 0.075;
 /// The scenes' length, s.
 pub const SCENE_S: f32 = 20.0;
 pub const WALK_MPS: f32 = 0.4;
 pub const TROT_MPS: f32 = 1.0;
 
-/// The hybrid scenes: stand `STAND_S`, ramp at `RAMP_MPS2`, hold.
+/// The slowest speed the clock steps at, m/s: the walk table's first row.
+pub fn start_mps() -> f32 {
+    crate::physcat::gait::TABLE.start_mps() as f32
+}
+
+/// When the ramp to `v` ends, s.
+pub fn ramp_end(v: f32) -> f32 {
+    STAND_S + (v - start_mps()).max(0.0) / RAMP_MPS2
+}
+
+/// The hybrid scenes: stand `STAND_S`, step to the walk table's slowest row, ramp at `RAMP_MPS2`, hold.
 pub fn scene(name: &str) -> Scene {
     let v = match name {
         "h-walk" => WALK_MPS,
@@ -42,7 +53,12 @@ pub fn scene(name: &str) -> Scene {
         name: if v == WALK_MPS { "h-walk" } else { "h-trot" },
         seconds: SCENE_S,
         perturbations: Vec::new(),
-        speed: vec![(0.0, 0.0), (STAND_S, 0.0), (STAND_S + v / RAMP_MPS2, v)],
+        speed: vec![
+            (0.0, 0.0),
+            (STAND_S, 0.0),
+            (STAND_S, start_mps()),
+            (ramp_end(v), v),
+        ],
         yaw: COURSE_YAW,
     }
 }
