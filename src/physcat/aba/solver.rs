@@ -2384,16 +2384,16 @@ mod tests {
     /// The batched response is the one-row response to the bit, for every lane of a part-filled batch.
     #[test]
     fn batched_response_is_the_single_one() {
-        let angles: Vec<f64> = (0..Tree::anatomy31().links.len())
-            .map(|i| 0.1 * ((i * 7) % 5) as f64 - 0.2)
-            .collect();
-        let aba = Aba::new(
+        let ground = vec![crate::physcat::plant::ground()];
+        let mut aba = super::super::harness::stance(
             Tree::anatomy31(),
             Settings::default(),
-            DVec3::new(0.1, 0.3, -0.2),
-            DQuat::from_rotation_y(0.4),
-            &angles,
+            ground,
+            Vec3::ZERO,
         );
+        for _ in 0..10 {
+            aba.step(1.0 / 240.0);
+        }
         let n = aba.n();
         let order: Vec<usize> = (1..n).collect();
         let dim = 6 + order.len();
@@ -2424,6 +2424,7 @@ mod tests {
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "job {k} on link {link}"
             );
+            assert!(single.iter().all(|v| v.is_finite()));
         }
     }
 
