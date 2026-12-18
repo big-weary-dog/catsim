@@ -19,8 +19,8 @@
 //!    quantitative feline floor-getup kinematics in `cat-reference.json`].
 //! 3. **Gather legs (`Phase::Gather`).** Once sternal, splayed or trailing limbs adduct and flex into a
 //!    crouched sphinx/sternal-tuck posture beneath the shoulder and hip girdles [E: feline sternal gather
-//!    posture and 0.25–0.4 s settle window, analogous to quadruped sit-to-stand preparation, Feeney et al.
-//!    2007].
+//!    posture and 0.25–0.4 s settle window, analogous to quadruped sit-to-stand preparation; Feeney et al.
+//!    2007, *Am J Vet Res* 68:277, measure dog sit-to-stand joint ranges, not its duration].
 //! 4. **Stand fore then hind (`Phase::StandFore`, `Phase::StandAll`).** Real cats elevate the forequarters
 //!    first, then the hindquarters, keeping the head clear throughout [E: 0.18 s fore-lead ramp]. Each girdle
 //!    uses a critically damped vertical spring plus gentle horizontal COM stabilization mapped onto grounded
@@ -55,8 +55,35 @@ use crate::physcat::body::BODY;
 pub const STILL_MPS: f64 = 0.05;
 /// Standing COM height share over the paws' surface (matches `landing::scenes::HEIGHT_SHARE`).
 pub const HEIGHT_SHARE: f64 = 0.85;
-/// Maximum allowed time to reach a stable stand from any fallen pose, s [E].
-pub const MAX_GETUP_S: f64 = 3.0;
+#[cfg(test)]
+thread_local! {
+    /// Test-only round-off probe for this thread: `(link, factor)` scales one hinge's rate on every tick
+    /// `Getup` sees (`is_down` before engaging, `step` after), so tests can check that their verdicts do
+    /// not hang on round-off (`scenes::getup_roundoff_verdicts`, `scenes::getup_ingame_live_scenarios`).
+    pub(crate) static ROUNDOFF_NUDGE: std::cell::Cell<Option<(usize, f64)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Applies this thread's `ROUNDOFF_NUDGE` (tests only; a no-op otherwise).
+#[cfg_attr(not(test), allow(unused_variables))]
+fn roundoff_nudge(aba: &mut Aba) {
+    #[cfg(test)]
+    if let Some((link, factor)) = ROUNDOFF_NUDGE.get() {
+        aba.qd[link] *= factor;
+    }
+}
+
+/// Time to reach a stable stand from a fallen pose, s: a cited ceiling, scaled from dogs.
+///
+/// No study times a cat (or a rat, on contact righting) from lateral or supine recumbency to standing;
+/// Pellis et al. 1991/1997 describe the cephalocaudal sequence but give no durations. The nearest
+/// measured quadruped transition is sit-to-stand in greyhounds: 1.14 ± 0.16 s, range 0.64–1.94 s
+/// (Ellis, Rankin & Hutchinson 2018, *Front Bioeng Biotechnol* 6:162; 27 kg dogs). Under dynamic
+/// similarity, movement time scales as `√(L/g)` with `L ∝ M^(1/3)`, so a 4 kg cat takes
+/// `√((4/27)^(1/3)) = 0.73` of a greyhound's time: 0.83 s mean, 0.47–1.42 s range. Getting up from the side
+/// adds a roll to sternal before the sit-to-stand-like rise, so the ceiling is the top of the scaled range,
+/// rounded up: 1.5 s. Poses slower than this are reported as named measurements (see `scenes`), not failed.
+pub const MAX_GETUP_S: f64 = 1.5;
 /// Fraction of a joint's range a posture target may use so it never drives into the inelastic stop [E].
 const REACH: f64 = 0.88;
 
@@ -660,6 +687,7 @@ impl Getup {
 
     /// Convenience predicate for `landing` and the game: true if the cat is down and needs get-up.
     pub fn is_down(&self, aba: &mut Aba) -> bool {
+        roundoff_nudge(aba);
         let states = aba.states();
         self.sense_down(aba, &states).is_down
     }
@@ -727,6 +755,7 @@ impl Getup {
 
     /// Steps the get-up controller by `dt`, setting `aba.drives` (all muscle-capped) and returning `Status`.
     pub fn step(&mut self, aba: &mut Aba, dt: f64) -> Status {
+        roundoff_nudge(aba);
         let states = aba.states();
         let down = self.sense_down(aba, &states);
         let standing_now = self.is_standing(aba, &states);
