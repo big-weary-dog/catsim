@@ -256,6 +256,7 @@ def skin_graph(joints, reference):
                 node(lerp(s("radius"), s("front_paw"), 0.85), g("radius_girth_bottom_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.15), g("metacarpus_girth_top_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.6), g("metacarpus_girth_bottom_m")),
+                node(lerp(s("front_paw"), s("front_toes"), 0.8), g("metacarpus_girth_bottom_m") * 0.9),
             ],
             fore,
         )
@@ -263,7 +264,7 @@ def skin_graph(joints, reference):
         # body's toes are a tube of their own, so the foot's bend lies where the two overlap.
         chain(
             [
-                node(lerp(s("front_paw"), s("front_toes"), 0.75), g("metacarpus_girth_bottom_m") * 0.8),
+                node(lerp(s("front_paw"), s("front_toes"), 0.7), g("metacarpus_girth_bottom_m") * 0.8),
                 node(
                     lerp(s("front_toes"), s("front_toe_tip"), 0.3) + Vector((0, 0.002, 0)),
                     shape(reference, "fore_paw_width_m") / 2,
@@ -283,12 +284,13 @@ def skin_graph(joints, reference):
                 node(lerp(s("tibia"), s("tarsus"), 0.85), g("tibia_girth_bottom_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.15), g("metatarsus_girth_top_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.6), g("metatarsus_girth_bottom_m")),
+                node(lerp(s("tarsus"), s("hind_paw"), 0.8), g("metatarsus_girth_bottom_m") * 0.9),
             ],
             hind,
         )
         chain(
             [
-                node(lerp(s("tarsus"), s("hind_paw"), 0.75), g("metatarsus_girth_bottom_m") * 0.8),
+                node(lerp(s("tarsus"), s("hind_paw"), 0.7), g("metatarsus_girth_bottom_m") * 0.8),
                 node(
                     lerp(s("hind_paw"), s("hind_toes"), 0.4) + Vector((0, 0.002, 0)),
                     shape(reference, "hind_paw_width_m") / 2,
@@ -1092,7 +1094,7 @@ def segment_distance(p, a, b):
 
 
 # The span over which the nape's skin blends from neck_2 into head, behind the occiput, m.
-NAPE_BLEND = 0.05
+NAPE_BLEND = 0.02
 
 
 # Under the skull's axis the line between neck and head slopes forward by this much per metre down, so
