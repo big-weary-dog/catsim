@@ -130,6 +130,13 @@ pub struct Tuning {
     /// pressed into the face hard enough for friction to carry it [E; under the jump's mean take-off
     /// acceleration, 23 m/s², jump design §7].
     pub scramble_lift_g: f64,
+    /// The capture step's swing, s: the cat trot's fore swing, 0.20–0.24 s (Afelt & Kasicki 1975,
+    /// `gaits.trot.swing_s.fore`) [M].
+    pub step_s: f64,
+    /// How long a stepping paw's planned force ramps to zero before it lifts, s [E: about 20 ms].
+    pub unload_s: f64,
+    /// The swing's apex over the line from lift-off to the target, m [E: paw scale].
+    pub step_clear_m: f64,
 }
 
 impl Default for Tuning {
@@ -168,6 +175,9 @@ impl Default for Tuning {
             scramble_step_m: 0.05,
             stance_s: 0.13,
             scramble_lift_g: 1.0,
+            step_s: 0.20,
+            unload_s: 0.02,
+            step_clear_m: 0.03,
         }
     }
 }
@@ -193,6 +203,17 @@ pub enum Phase {
     /// A hind leg whose paw is below or behind a ledge the fore paws landed on: it tucks to the edge and,
     /// on the face, pushes up.
     Scramble,
+    /// A fore leg's capture step (`Step`): unloading, then swinging to the capture point.
+    Step,
+}
+
+/// A fore leg's capture step: which leg, when it began, where its paw lifted from, and whether it has lifted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub leg: usize,
+    pub t0: f64,
+    pub from: DVec3,
+    pub lifted: bool,
 }
 
 /// What a limb hinge does.
@@ -358,6 +379,9 @@ pub struct Landing {
     pub touchdown: [Option<f64>; 4],
     /// When recovery began, s, and each girdle's height over the ground then.
     pub recover_from: Option<(f64, [f64; 2])>,
+    /// The capture step under way, and how many have been taken.
+    pub stepping: Option<Step>,
+    pub steps: usize,
     pub t: f64,
 }
 
@@ -491,6 +515,8 @@ impl Landing {
             preactivated: [None; 4],
             touchdown: [None; 4],
             recover_from: None,
+            stepping: None,
+            steps: 0,
             t: 0.0,
         }
     }
@@ -498,6 +524,75 @@ impl Landing {
     /// Whether either paw under girdle `k` (0 front, 1 rear) stands.
     fn landed_girdle(&self, k: usize, stance: &[bool; 4]) -> bool {
         (0..4).any(|l| self.legs[l].fore == (k == 0) && stance[l])
+    }
+
+    /// The capture step (Pratt et al. 2006): advances the step under way and starts one when the capture point
+    /// ξ = x + v/ω, ω = √(g/h), passes the leading fore paw by more than a paw's radius with both fore paws
+    /// down, lifting the lighter. Returns where a swinging paw goes: ξ plus that margin, on the paw's own track.
+    fn capture_step(
+        &mut self,
+        aba: &Aba,
+        paws: &[(DVec3, DVec3); 4],
+        touching: &[bool; 4],
+        com: DVec3,
+        com_v: DVec3,
+        heading: DVec3,
+    ) -> Option<DVec3> {
+        let tune = self.tuning;
+        let g = aba.settings.gravity;
+        if let Some(mut st) = self.stepping {
+            let leg = st.leg;
+            let swung = self.t - st.t0 - tune.unload_s;
+            if !st.lifted && swung >= 0.0 {
+                st.lifted = true;
+                st.from = paws[leg].0;
+                self.phase[leg] = Phase::Step;
+            } else if st.lifted
+                && swung > 0.5 * tune.step_s
+                && aba.paw_forces[leg].y > TOUCH_BW * self.weight
+            {
+                self.phase[leg] = if self.recover_from.is_some() {
+                    Phase::Recover
+                } else {
+                    Phase::Absorb
+                };
+                self.steps += 1;
+                self.stepping = None;
+                return None;
+            }
+            self.stepping = Some(st);
+        }
+        let fore: Vec<usize> = (0..4).filter(|&l| self.legs[l].fore).collect();
+        let down = |l: usize| matches!(self.phase[l], Phase::Absorb | Phase::Recover) && touching[l];
+        let ground = fore
+            .iter()
+            .map(|&l| ground_under(&aba.obstacles, paws[l].0))
+            .sum::<f64>()
+            / fore.len() as f64;
+        let h = (com.y - ground).max(0.05);
+        let xi = com.with_y(0.0) + com_v.with_y(0.0) * (h / g).sqrt();
+        let margin = self.legs[fore[0]].paw.2;
+        if self.stepping.is_none() && fore.iter().all(|&l| down(l)) {
+            let lead = fore
+                .iter()
+                .map(|&l| (paws[l].0 - xi).dot(heading))
+                .fold(f64::NEG_INFINITY, f64::max);
+            if lead < -margin {
+                let leg = *fore
+                    .iter()
+                    .min_by(|&&a, &&b| aba.paw_forces[a].y.total_cmp(&aba.paw_forces[b].y))
+                    .expect("fore legs");
+                self.stepping = Some(Step {
+                    leg,
+                    t0: self.t,
+                    from: paws[leg].0,
+                    lifted: false,
+                });
+            }
+        }
+        let st = self.stepping?;
+        let from = st.from;
+        Some(from + heading * ((xi - from).dot(heading) + margin))
     }
 
     /// Body weight, N.
@@ -579,7 +674,11 @@ impl Landing {
             && com_v.y > -0.05
         {
             self.recover_from = Some((self.t, [girdle[0].0, girdle[1].0]));
-            self.phase = [Phase::Recover; 4];
+            for (leg, phase) in self.phase.iter_mut().enumerate() {
+                if self.stepping.is_none_or(|st| st.leg != leg) {
+                    *phase = Phase::Recover;
+                }
+            }
         }
         // Each girdle's vertical force from the ground, N.
         let force: [f64; 2] = std::array::from_fn(|k| {
@@ -632,8 +731,16 @@ impl Landing {
             .max(rear_roll.abs())
             .max((roll + 0.08 * roll_rate).abs());
 
-        let stance_paws: [bool; 4] =
-            std::array::from_fn(|leg| matches!(self.phase[leg], Phase::Absorb | Phase::Recover));
+        // A paw touches while the ground pushes on it or it is within `TOUCH_GAP_M` of it. Recovering, a paw
+        // stands only while it touches: one kicked off the ground is planned no force.
+        let touching: [bool; 4] = std::array::from_fn(|l| {
+            aba.paw_forces[l].y > 0.0 || paws[l].0.y - under[l] < TOUCH_GAP_M
+        });
+        let capture = self.capture_step(aba, &paws, &touching, com, com_v, heading);
+        let stance_paws: [bool; 4] = std::array::from_fn(|leg| {
+            matches!(self.phase[leg], Phase::Absorb | Phase::Recover)
+                && (self.recover_from.is_none() || touching[leg])
+        });
         let (mut f_y, mut m_pitch) = (0.0, 0.0);
         for (k, pair) in [[0, 1], [2, 3]].into_iter().enumerate() {
             let landed: Vec<usize> = pair.into_iter().filter(|&l| stance_paws[l]).collect();
@@ -778,10 +885,17 @@ impl Landing {
                     }
                 })
                 .collect();
+            // A paw about to step unloads over `Tuning::unload_s`, the others taking its share.
+            let support = match self.stepping {
+                Some(st) if st.leg == leg => {
+                    (1.0 - (self.t - st.t0) / tune.unload_s).clamp(0.02, 1.0) as f32
+                }
+                _ => 1.0,
+            };
             Some(qp::Paw {
                 contact: contact.as_vec3(),
                 hinges,
-                support: 1.0,
+                support,
             })
         });
         self.forces = self.qp.solve(&qp::Problem {
@@ -801,6 +915,13 @@ impl Landing {
             fz_min: [0.0; 4],
         });
         let solution = self.forces;
+        if std::env::var_os("PHYSCAT_TRACE").is_some() && (self.t * 240.0).round() as usize % 6 == 0 {
+            let h = (com.y - support.y).max(0.05);
+            let xi = (com + com_v * (h / g).sqrt() - support).dot(heading);
+            let fz: Vec<String> = (0..4).map(|l| format!("{:+.3}", (paws[l].0 - support).dot(heading))).collect();
+            let fy: Vec<String> = (0..4).map(|l| format!("{:.2}", aba.paw_forces[l].y / self.weight)).collect();
+            eprintln!("t {:.3} ph {:?} v {:+.2} h {:.3} xi {:+.3} paws {} fy {} pitch {:+.2} rec {}", self.t, self.phase.map(|p| format!("{p:?}").chars().next().unwrap()), com_v.dot(heading), h, xi, fz.join(" "), fy.join(" "), pitch, self.recover_from.is_some());
+        }
 
         // Axial hinges: held at their standing angles. `thorax_1`/`thorax_2` and the cervical/head
         // hinges use [E] epaxial / neck extensor strengths: the project's papers have no domestic-cat
@@ -868,6 +989,37 @@ impl Landing {
                     Some(reach_to(aba, &states, p, &self.legs[leg], heading, target))
                 })
                 .flatten();
+            // A stepping paw swings to the capture point, in task space (as the scramble reaches).
+            let swing = (self.phase[leg] == Phase::Step)
+                .then(|| {
+                    let (st, target) = (self.stepping?, capture?);
+                    let u = ((self.t - st.t0 - tune.unload_s) / tune.step_s).clamp(0.0, 1.0);
+                    let ease = u * u * (3.0 - 2.0 * u);
+                    let target = target.with_y(under[leg] - TOUCH_GAP_M);
+                    let mut at = st.from.lerp(target, ease);
+                    at.y += tune.step_clear_m * (std::f64::consts::PI * u).sin();
+                    Some(reach_to(aba, &states, p, &self.legs[leg], heading, at))
+                })
+                .flatten();
+            // Recovering on the ground, the posture spring acts only in the null space of the paw's fore-aft
+            // force, so the hinges carry exactly the planned brake (Jᵀ·F) and the posture only shapes the leg.
+            let free = (self.recover_from.is_some()
+                && self.phase[leg] == Phase::Recover
+                && stance_paws[leg])
+                .then(|| {
+                    let cols = sagittal_columns(aba, &states, p, &self.legs[leg]);
+                    let (t0, _) = self.recover_from.expect("recovering");
+                    let u = ((self.t - t0) / tune.recover_s).clamp(0.0, 1.0);
+                    let posture: Vec<(usize, f64, f64)> = cols
+                        .iter()
+                        .map(|&(i, _, c)| {
+                            let s = mean_strength(self.groups[i].expect("limb hinge"));
+                            let k = tune.absorb * s + (tune.hold * s - tune.absorb * s) * u;
+                            (i, c.dot(heading), k * (self.stand[i] - aba.q[i]))
+                        })
+                        .collect();
+                    without_fore_aft(&cols, &posture)
+                });
             let mut laws: Vec<(usize, Group, f64, f64, f64)> = Vec::new();
             for &(i, group, role) in &self.legs[leg].hinges {
                 let s = mean_strength(group);
@@ -938,7 +1090,28 @@ impl Landing {
                         let (t0, _) = self.recover_from.as_ref().expect("recovering");
                         let u = ((self.t - t0) / tune.recover_s).clamp(0.0, 1.0);
                         let k = tune.absorb * s + (hold - tune.absorb * s) * u;
-                        (k, k * tune.hold_damping_s, self.stand[i] + tau / k)
+                        let posture = free
+                            .as_ref()
+                            .and_then(|f| f.iter().find(|(j, _)| *j == i))
+                            .map(|(_, t)| *t);
+                        let theta_eq = match posture {
+                            Some(t) => aba.q[i] + (t + tau) / k,
+                            None => self.stand[i] + tau / k,
+                        };
+                        (k, k * tune.hold_damping_s, theta_eq)
+                    }
+                    Phase::Step => {
+                        let l = &aba.tree.links[i];
+                        let turn = swing
+                            .as_ref()
+                            .and_then(|d| d.iter().find(|(j, _)| *j == i))
+                            .map_or(0.0, |(_, dq)| *dq);
+                        let target = if role == Role::Abduction {
+                            self.stand[i]
+                        } else {
+                            (aba.q[i] + turn).clamp(l.lo, l.hi)
+                        };
+                        (hold, hold * tune.hold_damping_s, target)
                     }
                 };
                 laws.push((i, group, k, c, theta_eq));
@@ -954,6 +1127,25 @@ impl Landing {
         }
         self.t += dt;
     }
+}
+
+/// A paw this close over the ground touches it, m [E: the handoff's 5 mm].
+const TOUCH_GAP_M: f64 = 0.005;
+
+/// `torque` (by link: hinge, its column's fore-aft part, its torque) less what of it pushes the paw fore and aft:
+/// least squares, the paw force F = (J·Jᵀ)⁻¹·J·τ over the sagittal rows (fore-aft and up) of `cols`, and τ less
+/// the fore-aft row times F's fore-aft part.
+fn without_fore_aft(cols: &[(usize, Role, DVec3)], torque: &[(usize, f64, f64)]) -> Vec<(usize, f64)> {
+    let (mut a, mut b, mut d, mut jh, mut jy) = (1e-9, 0.0, 1e-9, 0.0, 0.0);
+    for (&(_, _, c), &(_, h, t)) in cols.iter().zip(torque) {
+        a += h * h;
+        b += h * c.y;
+        d += c.y * c.y;
+        jh += h * t;
+        jy += c.y * t;
+    }
+    let f_h = (d * jh - b * jy) / (a * d - b * b);
+    torque.iter().map(|&(i, h, t)| (i, t - h * f_h)).collect()
 }
 
 /// The paw's motion per hinge rate (axis × (paw − hinge)) for each of a leg's sagittal hinges, by link.

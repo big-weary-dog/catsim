@@ -869,3 +869,28 @@ fn rolled_landing_stands() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+#[test]
+#[ignore = "probe"]
+fn zz_probe() {
+    let only = std::env::var("PROBE").unwrap_or_default();
+    let runs: Vec<(f64, Surface, f64)> = match only.as_str() {
+        "j" => vec![(0.0, Surface::Jumped, 0.0)],
+        "v" => scenes().into_iter().map(|(h, s)| (h, s, 0.0)).collect(),
+        _ => FORWARD_MPS.map(|v| (FORWARD_M, Surface::Flat, v)).to_vec(),
+    };
+    for (height, surface, forward) in runs {
+        let d = drop_moving(height, surface, 0.0, forward, Tuning::default());
+        println!("{}", row(&d));
+        let Some(dir) = out_dir() else { continue };
+        let t0 = d.touchdown.iter().flatten().copied().fold(f64::INFINITY, f64::min) as f32;
+        let cut = Telemetry {
+            records: d.telemetry.records.iter().filter(|r| (t0 - 0.1..t0 + 1.2).contains(&r.t)).cloned().collect(),
+            fixed_hz: 2.0 * crate::physcat::clips::FPS as f32,
+            ..d.telemetry.clone()
+        };
+        for (dir, delay) in crate::physcat::clips::write(&cut, &dir).expect("clips") {
+            println!("clip {} {delay}", dir.display());
+        }
+    }
+}
