@@ -228,8 +228,9 @@ def skin_graph(joints, reference):
         r = tail_base + (tail_tip - tail_base) * i / (len(TAIL) - 1)
         ids.append(node(j[name], r))
     ids.append(node(j["tail_tip"] + last * 0.6, tail_tip * 0.6))
-    # The tail's root blends into the rump: both bones may weigh on it.
-    chain(ids[:2], ["pelvis", "tail_1"])
+    # The tail is a piece of its own (`build_body`), its root sunk into the rump, as the built-in
+    # body's tail tube is: skin joining the two would stretch as the tail swings.
+    chain(ids[:2], ["tail_1"])
     chain(ids[1:], TAIL)
 
     # Legs: girths at the stations `analysis::shape` measures.
@@ -552,7 +553,7 @@ THROAT_DEPTH = 0.026
 # How far each part's skin blends into the rest (the smooth minimum's reach, `smooth_union`), m: the
 # neck into the shoulders, the tail into the rump, and a muscle into what lies under
 # it (each head shape has its own, `HEAD_PARTS`, `Ear`).
-BLEND = {"neck": 0.02, "tail": 0.008, "trunk": 0.0}
+BLEND = {"neck": 0.02, "trunk": 0.0}
 MUSCLE_BLEND = 0.012
 # The bones of the legs: a muscle that only these carry is built with the legs (`build_body`).
 LEG_BONES = (
@@ -576,6 +577,7 @@ LIMB_CHAINS = {
     "shank": ((True, True, ("tibia_",)),),
     "foot": ((True, True, ("tarsus_",)),),
     "hpaw": ((True, True, ("hind_paw_", "hind_toes_")),),
+    "tail": ((True, True, tuple(TAIL)),),
 }
 # Which limb piece a skin-graph chain or a muscle belongs to, by its first bone.
 BONE_PIECE = {
@@ -584,7 +586,7 @@ BONE_PIECE = {
     "femur_": "thigh", "tibia_": "shank", "tarsus_": "foot", "hind_paw_": "hpaw", "hind_toes_": "hpaw",
 }
 # The body's separate pieces of skin (`build_body`), by the "piece" attribute's value.
-PIECES = ("trunk",) + tuple(f"{k}_{side}" for k in LIMB_CHAINS for side in "lr")
+PIECES = ("trunk", "tail") + tuple(f"{k}_{side}" for k in LIMB_CHAINS if k != "tail" for side in "lr")
 
 
 def is_leg_shape(m):
@@ -1174,6 +1176,9 @@ BONE_REACH = 0.008
 # `chain_weights`): its bone, shared with its neighbour within LEG_BLEND of each bone's length from their
 # joint, a half at it.
 LEG_BLEND = 0.35
+# The trunk's skin along the spine likewise (`spine_weights`), over half each vertebra so the weights run
+# straight from one bone's middle to the next: the belly lies deep under bones a few centimetres long.
+SPINE_BLEND = 0.5
 
 
 def compute_weights(obj, nodes, edges, ms, nape, joints, children):
@@ -1223,11 +1228,37 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         return max(0.0, min(1.0, 0.5 - side / (2 * reach)))
 
     seg = {}
+    spine = ["pelvis"] + SPINE
+    axis = (joints["neck_1"] - joints["pelvis"]).normalized()
+    stations = [(joints[n] - joints["pelvis"]).dot(axis) for n in spine + ["neck_1"]]
+
+    def spine_weights(game):
+        """The trunk's weights at `game` by its station along the straight line from the hip joint to
+        the neck's root: the bone whose span holds it, shared with its neighbour within SPINE_BLEND of the
+        span from their joint, a half at it. The spine bends more tightly than the belly lies deep, so
+        joint planes or the nearest bone would cross under it; a straight line's stations never do."""
+        x = (game - joints["pelvis"]).dot(axis)
+        i = 0
+        while i < len(spine) - 1 and x >= stations[i + 1]:
+            i += 1
+        lo, hi = stations[i], stations[i + 1]
+        t = (x - lo) / (hi - lo)
+        w = {}
+        if i > 0 and t < SPINE_BLEND:
+            w[spine[i - 1]] = 0.5 * (1.0 - max(t, 0.0) / SPINE_BLEND)
+        if i < len(spine) - 1 and t > 1.0 - SPINE_BLEND:
+            w[spine[i + 1]] = 0.5 * (1.0 - (1.0 - t) / SPINE_BLEND)
+        w[spine[i]] = 1.0 - sum(w.values())
+        return w
 
     def bone_weights(bones, game):
         if bones == "nape":
             t = nape_share(game, nape)
             return {"head": t, "neck_2": 1.0 - t}
+        if set(bones) <= set(spine):
+            # The back and belly: by station along the spine, the same all round it, so skin that two
+            # regions share does not pull two ways (`spine_weights`).
+            return spine_weights(game)
         d = {}
         for n in bones:
             if n not in seg:
@@ -1257,19 +1288,24 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         return kept
 
     def chain_weights(game, piece):
-        """A leg's or paw's weights at `game` along the nearer of its chains (`LIMB_CHAINS`): the bone
-        between the two joint planes it lies between, each plane bisecting its two bones, shared across it
-        within LEG_BLEND of the bone on each side. As the built-in body's rings, by plane rather than nearest
-        segment, so the weights stay continuous on the inside of a bent joint."""
+        """A limb piece's weights at `game` along the nearer of its chains (`LIMB_CHAINS`, `plane_weights`)."""
         best = None
-        for start, end, names in LIMB_CHAINS[piece[:-2]]:
-            chain = [n + piece[-1] for n in names]
+        sided = piece not in LIMB_CHAINS
+        for start, end, names in LIMB_CHAINS[piece[:-2] if sided else piece]:
+            chain = [n + piece[-1] if sided else n for n in names]
             first, last = (0 if start else 1), (len(chain) - 1 if end else len(chain) - 2)
             pts = [joints[n] for n in chain] + [joints[main_child(chain[-1]) or chain[-1]]]
             d = min(segment_distance(game, pts[k], pts[k + 1])[0] for k in range(first, last + 1))
             if best is None or d < best[0]:
                 best = (d, first, last, chain, pts)
-        _, first, last, chain, pts = best
+        return plane_weights(game, *best[1:])
+
+    def plane_weights(game, first, last, chain, pts):
+        """The weights at `game` along `chain` (its bones `first` to `last` weighing, its joints `pts`): the
+        bone between the two joint planes it lies between, each plane bisecting its two bones, shared across
+        it within LEG_BLEND of the bone on each side. As the built-in body's rings, by plane rather than
+        nearest segment, so the weights stay continuous on the inside of a bent joint and the same all
+        round the chain."""
         planes = []
         for k in range(first, last):
             da, db = pts[k + 1] - pts[k], pts[k + 2] - pts[k + 1]
@@ -1309,8 +1345,12 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         for m in ms:
             if not getattr(m, "carve", False):
                 gaps.append((m.gap(game), m.bones))
-        # The rest keeps to its own regions, apart from the legs' (`build_body`).
-        gaps = [(g, bones) for g, bones in gaps if leg_side(bones) is None]
+        # The rest keeps to its own regions, apart from the limbs' and the tail's (`build_body`).
+        gaps = [
+            (g, bones)
+            for g, bones in gaps
+            if leg_side(bones) is None and (bones == "nape" or not any(b.startswith("tail_") for b in bones))
+        ]
         nearest = min(g for g, _ in gaps)
         acc = {}
         for g, bones in gaps:
