@@ -20,7 +20,7 @@ fn stance_paws() -> (f64, [f64; 4]) {
     (p[0].0.z.min(p[1].0.z), p.map(|x| x.1))
 }
 
-/// A run's seconds: the plan's launch and 4 s after, time for the get-up to stand the cat.
+/// A run's seconds: the plan's launch and 4 s after, time for the stance hold to stand the cat and settle.
 fn seconds(plan: &Plan) -> f64 {
     plan.settle_s + plan.crouch_s + plan.hold_s + 4.0
 }
