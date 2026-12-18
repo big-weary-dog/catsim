@@ -44,7 +44,7 @@ use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
 
 use std::sync::Arc;
 
-use super::caps::{CapModel, Caps};
+use super::caps::{CapModel, Caps, RateCurve};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
 use super::world::{Obstacle, Touch, overlap, shape_bounds, touches_near};
@@ -346,6 +346,18 @@ enum Part {
     Joint(usize, f64),
 }
 
+impl Row {
+    /// The row's parts, in order: a body or joint row is one.
+    fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        let (one, many) = match self {
+            Row::Body { body, force, .. } => (Some(Part::Body(*body, *force)), &[][..]),
+            Row::Joint { joint, sign } => (Some(Part::Joint(*joint, *sign)), &[][..]),
+            Row::Parts(parts) => (None, &parts[..]),
+        };
+        one.into_iter().chain(many.iter().copied())
+    }
+}
+
 impl Part {
     fn link(&self) -> usize {
         match *self {
@@ -506,18 +518,15 @@ struct FvBox {
     angle: f64,
 }
 
-/// A hinge's caps, down then up, by its rate (`CapModel::by_rate`).
-type ByRate<'a> = Box<dyn Fn(f64) -> [f64; 2] + 'a>;
-
 impl FvBox {
     /// The hinge's caps by its rate, the plant's other hinges at `rates`.
-    fn curve<'a>(&self, caps: &'a dyn CapModel, rates: &'a [f64]) -> ByRate<'a> {
+    fn curve<'a>(&self, caps: &'a dyn CapModel, rates: &'a [f64]) -> RateCurve<'a> {
         caps.by_rate(self.link, self.group, self.angle, 1.0, rates)
     }
 
     /// The impulse bounds at end rate `rate`, from the hinge's `curve`.
-    fn bounds(&self, curve: &ByRate, rate: f64) -> (f64, f64) {
-        let [down, up] = curve(rate);
+    fn bounds(&self, curve: &RateCurve, rate: f64) -> (f64, f64) {
+        let [down, up] = curve.at(rate);
         (-self.h * down, self.h * up)
     }
 
@@ -529,7 +538,7 @@ impl FvBox {
     #[allow(clippy::too_many_arguments)]
     fn clamp(
         &self,
-        curve: &ByRate,
+        curve: &RateCurve,
         free: f64,
         lambda: f64,
         rate: f64,
@@ -539,7 +548,7 @@ impl FvBox {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
-            let [down, up] = curve(at);
+            let [down, up] = curve.at(at);
             if pulls_up {
                 l - self.h * up
             } else {
@@ -590,13 +599,77 @@ enum BlockRow {
     Bound(f64, f64),
 }
 
-/// Solves `a·x = rhs` (`a` row-major, `n` wide) by Gaussian elimination with partial pivoting. A column
-/// whose pivot falls under 1e-9 of the matrix's largest entry depends on the others and is left out: its `x`
-/// is 0.
-fn lu_solve(mut a: Vec<f64>, n: usize, mut rhs: Vec<f64>) -> Vec<f64> {
+/// The limit block solve's work (`Aba::constrain`): each limit row's place before and after a pass, the
+/// impulses and velocity changes it moves between, the rows solved for, and the dense solve's.
+#[derive(Debug, Default)]
+struct Block {
+    state: Vec<BlockRow>,
+    now: Vec<BlockRow>,
+    cur: Vec<f64>,
+    cx: Vec<f64>,
+    next: Vec<f64>,
+    nx: Vec<f64>,
+    base: Vec<f64>,
+    ks: Vec<usize>,
+    set: Vec<usize>,
+    rhs: Vec<f64>,
+    a: Vec<f64>,
+    dense: Dense,
+}
+
+/// `Aba::constrain`'s rows: each row, its kind and target, the capped drives in row order, the compliances,
+/// the Delassus diagonal, the free rates, the impulses, the velocities' change from them, the limit and
+/// motor rows, and the rates reached.
+#[derive(Debug, Default)]
+struct Rows {
+    rows: Vec<Row>,
+    kinds: Vec<Kind>,
+    target: Vec<f64>,
+    motors: Vec<Motor>,
+    soft: Vec<f64>,
+    diag: Vec<f64>,
+    free: Vec<f64>,
+    lambda: Vec<f64>,
+    x: Vec<f64>,
+    limits: Vec<usize>,
+    exact: Vec<f64>,
+}
+
+/// Buffers a substep fills and leaves, kept so it need not ask the allocator for them again. Not state: a
+/// clone starts with none.
+#[derive(Debug, Default)]
+struct Scratch {
+    qd_start: Vec<f64>,
+    qd0: Vec<f64>,
+    qd1: Vec<f64>,
+    boxed: Vec<bool>,
+    muscles: Vec<MuscleRow>,
+    motors: Vec<Motor>,
+    tau: Vec<f64>,
+    armature: Vec<f64>,
+    contacts: Vec<Contact>,
+    rows: Rows,
+    block: Block,
+    space: Space,
+    generalized: Generalized,
+}
+
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// Solves `a·x = rhs` (`a` row-major, `n` wide, both overwritten) by Gaussian elimination with partial
+/// pivoting, into `dense.x`. A column whose pivot falls under 1e-9 of the matrix's largest entry depends on
+/// the others and is left out: its `x` is 0.
+fn lu_solve(a: &mut [f64], n: usize, rhs: &mut [f64], dense: &mut Dense) {
     let scale = a.iter().fold(0.0f64, |s, v| s.max(v.abs()));
-    let mut pivot_of = vec![None; n];
-    let mut used = vec![false; n];
+    let (pivot_of, used, x) = (&mut dense.pivot_of, &mut dense.used, &mut dense.x);
+    pivot_of.clear();
+    pivot_of.resize(n, None);
+    used.clear();
+    used.resize(n, false);
     for col in 0..n {
         let Some(p) = (0..n)
             .filter(|&r| !used[r])
@@ -619,23 +692,37 @@ fn lu_solve(mut a: Vec<f64>, n: usize, mut rhs: Vec<f64>) -> Vec<f64> {
             }
         }
     }
-    let mut x = vec![0.0; n];
+    x.clear();
+    x.resize(n, 0.0);
     for col in (0..n).rev() {
         if let Some(p) = pivot_of[col] {
             let sum: f64 = (col + 1..n).map(|c| a[p * n + c] * x[c]).sum();
             x[col] = (rhs[p] - sum) / a[p * n + col];
         }
     }
-    x
+}
+
+/// `lu_solve`'s and `cholesky_solve`'s work: the answer `x` (`lu_solve`'s), the factor `l`, and the
+/// pivots, kept between solves.
+#[derive(Debug, Default)]
+struct Dense {
+    x: Vec<f64>,
+    l: Vec<f64>,
+    kept: Vec<bool>,
+    pivot_of: Vec<Option<usize>>,
+    used: Vec<bool>,
 }
 
 /// Solves `w[rows, rows]·x = rhs` (`w` row-major, `m` wide, symmetric positive semi-definite) by Cholesky.
 /// A row whose pivot falls under 1e-6 of its diagonal depends on the rows before it (two contacts holding
-/// the same motion) and is left out: its `x` is 0.
-fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec<f64> {
+/// the same motion) and is left out: its `x` is 0. The answer overwrites `rhs`.
+fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], rhs: &mut [f64], dense: &mut Dense) {
     let n = rows.len();
-    let mut l = vec![0.0; n * n];
-    let mut kept = vec![true; n];
+    let (l, kept) = (&mut dense.l, &mut dense.kept);
+    l.clear();
+    l.resize(n * n, 0.0);
+    kept.clear();
+    kept.resize(n, true);
     for j in 0..n {
         let diag = w[rows[j] * m + rows[j]];
         let d = diag - (0..j).map(|k| l[j * n + k] * l[j * n + k]).sum::<f64>();
@@ -665,7 +752,6 @@ fn cholesky_solve(w: &[f64], m: usize, rows: &[usize], mut rhs: Vec<f64>) -> Vec
             0.0
         };
     }
-    rhs
 }
 
 /// The ground's push on each paw over the last substep, world, N.
@@ -678,6 +764,7 @@ pub type PawForces = [DVec3; 4];
 /// J·(M + h·D)⁻¹·Jᵀ is their product and is never formed: PGS keeps the velocities' change instead of
 /// every row's rate, so an impulse's change costs `dim`, not the row count (as Bullet's multibody solver
 /// keeps its "delta velocities").
+#[derive(Debug, Default)]
 struct Space {
     dim: usize,
     start: Vec<usize>,
@@ -701,6 +788,33 @@ impl Space {
     fn resp(&self, r: usize) -> &[f64] {
         &self.resp[r * self.dim..(r + 1) * self.dim]
     }
+}
+
+/// How many test impulses `Aba::respond_batch` runs down the tree together.
+const LANES: usize = 4;
+
+/// `Aba::generalized`'s work: the links the rows need and their places, the Jacobian's dense row, the test
+/// impulses and where each answer goes, the bodies answered from their unit forces, and the responses.
+#[derive(Debug, Default)]
+struct Generalized {
+    needed: Vec<bool>,
+    order: Vec<usize>,
+    place: Vec<usize>,
+    dense: Vec<f64>,
+    jobs: Vec<(usize, Force, f64)>,
+    into_row: Vec<Option<usize>>,
+    groups: Vec<(usize, Vec<usize>)>,
+    done: Vec<bool>,
+    cols: Vec<usize>,
+    batch: Batch,
+}
+
+/// `Aba::respond_batch`'s answers (`out`) and its per-lane work.
+#[derive(Debug, Default)]
+struct Batch {
+    out: Vec<f64>,
+    u: Vec<[f64; LANES]>,
+    dv: Vec<[Motion; LANES]>,
 }
 
 /// An obstacle's bounds and the pose and shape they were built for.
@@ -890,6 +1004,7 @@ pub struct Aba {
     d: Vec<f64>,
     u: Vec<f64>,
     acc: Vec<Motion>,
+    qdd: Vec<f64>,
     manifolds: Vec<ContactManifold>,
     found: Vec<Touch>,
     /// Each obstacle's bounds, kept while it stays put (the broad phase).
@@ -898,6 +1013,7 @@ pub struct Aba {
     /// built (`mirror_order`).
     mirror: Option<Arc<Mirror>>,
     order: Vec<usize>,
+    scratch: Scratch,
 }
 
 /// A muscle-driven hinge's drive as a soft joint row: the target rate, the compliance, and the impulse
@@ -999,9 +1115,11 @@ impl Aba {
             d: vec![0.0; n],
             u: vec![0.0; n],
             acc: vec![Motion::ZERO; n],
+            qdd: vec![0.0; n],
             manifolds: Vec::new(),
             found: Vec::new(),
             bounds: Vec::new(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -1127,11 +1245,11 @@ impl Aba {
         }
     }
 
-    /// The ABA's third pass: accelerations (or velocity changes) root to leaves.
-    fn descend(&mut self, with_bias: bool) -> (Motion, Vec<f64>) {
+    /// The ABA's third pass: accelerations (or velocity changes) root to leaves, the root's returned and
+    /// the hinges' into `qdd`.
+    fn descend(&mut self, with_bias: bool) -> Motion {
         let root = -self.ia[0].solve(&self.pa[0]);
         self.acc[0] = root;
-        let mut qdd = vec![0.0; self.n()];
         for i in 1..self.n() {
             let p = self.tree.links[i].parent.expect("a hinge");
             let a = if with_bias {
@@ -1139,10 +1257,10 @@ impl Aba {
             } else {
                 self.acc[p]
             };
-            qdd[i] = (self.u[i] - self.uf[i].dot(&a)) / self.d[i];
-            self.acc[i] = a + self.s[i] * qdd[i];
+            self.qdd[i] = (self.u[i] - self.uf[i].dot(&a)) / self.d[i];
+            self.acc[i] = a + self.s[i] * self.qdd[i];
         }
-        (root, qdd)
+        root
     }
 
     /// The velocity change from impulses on bodies and hinges, through the articulated inertias of the last
@@ -1176,22 +1294,28 @@ impl Aba {
         Response { root, joints: dq }
     }
 
-    /// The rows in generalized velocities (`Space`). A body's response is linear in the spatial force on
-    /// it, so a body with more than six rows answers all of them from its six unit forces' responses.
-    fn generalized(&self, rows: &[Row]) -> Space {
+    /// The rows in generalized velocities, into `space` (`Space`). A body's response is linear in the
+    /// spatial force on it, so a body with more than six rows answers all of them from its six unit forces'
+    /// responses. `work` is the build's own, kept between calls.
+    fn generalized(&self, rows: &[Row], space: &mut Space, work: &mut Generalized) {
         let (n, m) = (self.n(), rows.len());
-        let parts: Vec<Vec<Part>> = rows
-            .iter()
-            .map(|row| match row {
-                Row::Body { body, force, .. } => vec![Part::Body(*body, *force)],
-                Row::Joint { joint, sign } => vec![Part::Joint(*joint, *sign)],
-                Row::Parts(parts) => parts.clone(),
-            })
-            .collect();
+        let Generalized {
+            needed,
+            order,
+            place,
+            dense,
+            jobs,
+            into_row,
+            groups,
+            done,
+            cols,
+            batch,
+        } = work;
         // The links the rows read, with their ancestors, in tree order: all a response needs, and the
         // only hinges a row's rate reads.
-        let mut needed = vec![false; n];
-        for part in parts.iter().flatten() {
+        needed.clear();
+        needed.resize(n, false);
+        for part in rows.iter().flat_map(Row::parts) {
             let mut i = part.link();
             while !needed[i] {
                 needed[i] = true;
@@ -1201,22 +1325,34 @@ impl Aba {
                 }
             }
         }
-        let order: Vec<usize> = (1..n).filter(|&i| needed[i]).collect();
-        let mut place = vec![usize::MAX; n];
+        order.clear();
+        order.extend((1..n).filter(|&i| needed[i]));
+        place.clear();
+        place.resize(n, usize::MAX);
         for (k, &i) in order.iter().enumerate() {
             place[i] = 6 + k;
         }
         let dim = 6 + order.len();
         // The Jacobians, sparse: a body's force reads the root's motion and the hinges on its path.
-        let mut start = vec![0];
-        let (mut index, mut value) = (Vec::new(), Vec::new());
-        let mut dense = vec![0.0; dim];
-        for row_parts in &parts {
-            for part in row_parts {
-                match *part {
+        let Space {
+            dim: space_dim,
+            start,
+            index,
+            value,
+            resp,
+        } = space;
+        *space_dim = dim;
+        start.clear();
+        start.push(0);
+        index.clear();
+        value.clear();
+        dense.clear();
+        dense.resize(dim, 0.0);
+        for row in rows {
+            for part in row.parts() {
+                match part {
                     Part::Body(body, force) => {
-                        let spatial = [force.n, force.f].map(|v| v.to_array()).concat();
-                        for (d, x) in dense.iter_mut().zip(spatial) {
+                        for (d, x) in dense.iter_mut().zip(force.to_array()) {
                             *d += x;
                         }
                         let mut i = body;
@@ -1239,20 +1375,22 @@ impl Aba {
         }
         // The test impulses to respond to: a body with more than six rows its six unit forces, any other
         // row its parts, each into its row's response.
-        let mut jobs: Vec<(usize, Force, f64)> = Vec::new();
-        let mut into_row: Vec<Option<usize>> = Vec::new();
-        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-        let mut done = vec![false; m];
+        jobs.clear();
+        into_row.clear();
+        groups.clear();
+        done.clear();
+        done.resize(m, false);
         for c in 0..m {
             if done[c] {
                 continue;
             }
-            let cols: Vec<usize> = match rows[c] {
-                Row::Body { body, .. } => (c..m)
-                    .filter(|&k| matches!(rows[k], Row::Body { body: b, .. } if b == body))
-                    .collect(),
-                Row::Joint { .. } | Row::Parts(_) => vec![c],
-            };
+            cols.clear();
+            match rows[c] {
+                Row::Body { body, .. } => cols.extend(
+                    (c..m).filter(|&k| matches!(rows[k], Row::Body { body: b, .. } if b == body)),
+                ),
+                Row::Joint { .. } | Row::Parts(_) => cols.push(c),
+            }
             if let (Row::Body { body, .. }, true) = (&rows[c], cols.len() > 6) {
                 groups.push((jobs.len(), cols.clone()));
                 for k in 0..6 {
@@ -1266,9 +1404,9 @@ impl Aba {
                     into_row.push(None);
                 }
             } else {
-                for &k in &cols {
-                    for part in &parts[k] {
-                        jobs.push(match *part {
+                for &k in cols.iter() {
+                    for part in rows[k].parts() {
+                        jobs.push(match part {
                             Part::Body(body, force) => (body, force, 0.0),
                             Part::Joint(joint, share) => (joint, Force::ZERO, share),
                         });
@@ -1276,53 +1414,57 @@ impl Aba {
                     }
                 }
             }
-            for &k in &cols {
+            for &k in cols.iter() {
                 done[k] = true;
             }
         }
-        let answers = self.respond_batch(&jobs, &order, dim);
-        let mut resp = vec![0.0; m * dim];
-        for (answer, row) in answers.chunks(dim).zip(&into_row) {
+        self.respond_batch(jobs, order, dim, batch);
+        let answers = &batch.out;
+        resp.clear();
+        resp.resize(m * dim, 0.0);
+        for (answer, row) in answers.chunks(dim).zip(into_row.iter()) {
             if let Some(k) = *row {
                 for (o, g) in resp[k * dim..(k + 1) * dim].iter_mut().zip(answer) {
                     *o += g;
                 }
             }
         }
-        for (first, cols) in &groups {
+        for (first, cols) in groups.iter() {
             let unit = &answers[first * dim..(first + 6) * dim];
             for &k in cols {
                 let Row::Body { force, .. } = rows[k] else {
                     unreachable!()
                 };
                 let out = &mut resp[k * dim..(k + 1) * dim];
-                let spatial = [force.n, force.f].map(|v| v.to_array()).concat();
-                for (x, unit) in spatial.into_iter().zip(unit.chunks(dim)) {
+                for (x, unit) in force.to_array().into_iter().zip(unit.chunks(dim)) {
                     for (o, g) in out.iter_mut().zip(unit) {
                         *o += x * g;
                     }
                 }
             }
         }
-        Space {
-            dim,
-            start,
-            index,
-            value,
-            resp,
-        }
     }
 
-    /// `respond_along` for each of `jobs` (a force on a link and a torque on its hinge), each answer in
-    /// generalized velocities (`Space`, `dim` wide: the root's motion, then `order`'s hinge rates). The jobs
+    /// `respond_along` for each of `jobs` (a force on a link and a torque on its hinge), into `work.out`, each
+    /// answer in generalized velocities (`Space`, `dim` wide: the root's motion, then `order`'s hinge rates). The jobs
     /// run `LANES` at a time down the tree, so each link's arithmetic for them overlaps: one response is a
     /// chain of dependent steps from the root out. Each lane does `respond_along`'s arithmetic exactly.
-    fn respond_batch(&self, jobs: &[(usize, Force, f64)], order: &[usize], dim: usize) -> Vec<f64> {
-        const LANES: usize = 4;
+    fn respond_batch(
+        &self,
+        jobs: &[(usize, Force, f64)],
+        order: &[usize],
+        dim: usize,
+        work: &mut Batch,
+    ) {
         let n = self.n();
-        let mut out = vec![0.0; jobs.len() * dim];
-        let mut u = vec![[0.0; LANES]; n];
-        let mut dv = vec![[Motion::ZERO; LANES]; n];
+        let Batch { out, u, dv } = work;
+        out.clear();
+        out.resize(jobs.len() * dim, 0.0);
+        u.clear();
+        u.resize(n, [0.0; LANES]);
+        dv.clear();
+        dv.resize(n, [Motion::ZERO; LANES]);
+        let root = self.ia[0].factor();
         for (batch, answers) in jobs.chunks(LANES).zip(out.chunks_mut(LANES * dim)) {
             for (k, &(link, force, torque)) in batch.iter().enumerate() {
                 let mut pa = Force::ZERO - force;
@@ -1332,9 +1474,8 @@ impl Aba {
                     pa += self.uf[i] * (u[i][k] / self.d[i]);
                     i = p;
                 }
-                dv[0][k] = -self.ia[0].solve(&pa);
-                let root = [dv[0][k].w, dv[0][k].v].map(|v| v.to_array()).concat();
-                answers[k * dim..k * dim + 6].copy_from_slice(&root);
+                dv[0][k] = -root.solve(&pa);
+                answers[k * dim..k * dim + 6].copy_from_slice(&dv[0][k].to_array());
             }
             for (place, &i) in order.iter().enumerate() {
                 let p = self.tree.links[i].parent.expect("a hinge");
@@ -1353,7 +1494,6 @@ impl Aba {
                 }
             }
         }
-        out
     }
 
     /// `respond` to one force on `link` and torque on its hinge, solved only along the link's path to the
@@ -1617,8 +1757,12 @@ impl Aba {
     /// at the mean of the start and the latest end velocity.
     fn free_motion(&mut self, h: f64, tau: &[f64], armature: &[f64]) {
         let n = self.n();
-        let (root0, qd0) = (self.root_vel, self.qd.clone());
-        let (mut root1, mut qd1) = (root0, qd0.clone());
+        let root0 = self.root_vel;
+        let mut qd0 = std::mem::take(&mut self.scratch.qd0);
+        let mut qd1 = std::mem::take(&mut self.scratch.qd1);
+        qd0.clone_from(&self.qd);
+        qd1.clone_from(&qd0);
+        let mut root1 = root0;
         for _ in 0..self.settings.midpoint_passes.max(1) {
             self.root_vel = (root0 + root1) * 0.5;
             for i in 0..n {
@@ -1634,14 +1778,15 @@ impl Aba {
             // The drive's −(c + h·k)·q̇ is at the start velocity: with the armature it makes the drive's
             // velocity terms act at the end, whatever the bias terms' velocity.
             self.articulate(tau, armature);
-            let (root_acc, qdd) = self.descend(true);
+            let root_acc = self.descend(true);
             root1 = root0 + root_acc * h;
             for i in 1..n {
-                qd1[i] = qd0[i] + h * qdd[i];
+                qd1[i] = qd0[i] + h * self.qdd[i];
             }
         }
         self.root_vel = root1;
-        self.qd = qd1;
+        self.qd.clone_from(&qd1);
+        (self.scratch.qd0, self.scratch.qd1) = (qd0, qd1);
         self.velocities();
     }
 
@@ -1665,14 +1810,20 @@ impl Aba {
         // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
         // can pass a cap the explicit law is under, or pull against a cap of 0.
-        let (root_start, qd_start) = (self.root_vel, self.qd.clone());
+        let root_start = self.root_vel;
+        let mut qd_start = std::mem::take(&mut self.scratch.qd_start);
+        qd_start.clone_from(&self.qd);
         self.cap_rates.clone_from(&qd_start);
         self.mirror_order();
-        let mut boxed = vec![false; n];
-        let mut muscles = Vec::new();
+        let mut boxed = std::mem::take(&mut self.scratch.boxed);
+        boxed.clear();
+        boxed.resize(n, false);
+        let mut muscles = std::mem::take(&mut self.scratch.muscles);
+        let mut motors = std::mem::take(&mut self.scratch.motors);
+        let mut contacts = std::mem::take(&mut self.scratch.contacts);
         loop {
             // 1. Free motion.
-            let motors = self.free_motion_boxed(h, &qd_start, &mut boxed, root_start);
+            self.free_motion_boxed(h, &qd_start, &mut boxed, root_start, &mut motors);
             // The muscle rows, from the predicted rates.
             muscles.clear();
             if let Some(actuators) = self.actuators.as_mut() {
@@ -1689,12 +1840,13 @@ impl Aba {
                 );
             }
             // 2. Constraints.
-            let contacts = self.contacts(h);
+            contacts = self.contacts(h, contacts);
             self.constrain(h, &contacts, &motors, &muscles);
             if !self.box_over_cap(h, &mut boxed) {
                 break;
             }
-            (self.root_vel, self.qd) = (root_start, qd_start.clone());
+            self.root_vel = root_start;
+            self.qd.clone_from(&qd_start);
             self.velocities();
         }
         for i in 1..n {
@@ -1725,12 +1877,19 @@ impl Aba {
             actuators.after(&self.q, &self.qd, impulses, &v_end, h);
         }
         self.rebuild_base(mass, ang, lin);
+        let mut qd = self.held.take().map_or_else(Vec::new, |held| held.qd);
+        qd.clone_from(&self.qd);
         self.held = Some(Held {
             ang,
             lin,
             root_vel: self.root_vel,
-            qd: self.qd.clone(),
+            qd,
         });
+        self.scratch.qd_start = qd_start;
+        self.scratch.boxed = boxed;
+        self.scratch.muscles = muscles;
+        self.scratch.motors = motors;
+        self.scratch.contacts = contacts;
     }
 
     /// Marks each muscle-driven hinge not yet `boxed` whose implicit torque at the rate now passes its cap
@@ -1762,18 +1921,24 @@ impl Aba {
 
     /// The free motion from the substep's start (`root_start`, `qd_start`), the drives acting implicitly
     /// but for the `boxed` hinges, rerun with each hinge that passes its cap boxed; the boxed hinges'
-    /// motor rows.
+    /// motor rows into `motors`.
     fn free_motion_boxed(
         &mut self,
         h: f64,
         qd_start: &[f64],
         boxed: &mut [bool],
         root_start: Motion,
-    ) -> Vec<Motor> {
+        motors: &mut Vec<Motor>,
+    ) {
         let n = self.n();
-        let (mut tau, mut armature, mut motors);
+        let mut tau = std::mem::take(&mut self.scratch.tau);
+        let mut armature = std::mem::take(&mut self.scratch.armature);
         loop {
-            (tau, armature, motors) = (vec![0.0; n], vec![0.0; n], Vec::new());
+            tau.clear();
+            tau.resize(n, 0.0);
+            armature.clear();
+            armature.resize(n, 0.0);
+            motors.clear();
             for i in 1..n {
                 let Drive::Law {
                     k,
@@ -1813,9 +1978,12 @@ impl Aba {
             }
             self.free_motion(h, &tau, &armature);
             if !self.box_over_cap(h, boxed) {
-                return motors;
+                (self.scratch.tau, self.scratch.armature) = (tau, armature);
+                return;
             }
-            (self.root_vel, self.qd) = (root_start, qd_start.to_vec());
+            self.root_vel = root_start;
+            self.qd.clear();
+            self.qd.extend_from_slice(qd_start);
             self.velocities();
         }
     }
@@ -1831,9 +1999,23 @@ impl Aba {
         let mut muscles = muscles.to_vec();
         self.pull_impulse = vec![0.0; pulls.len()];
         self.relinearised = 0;
-        let mut rows: Vec<Row> = Vec::new();
-        let mut kinds: Vec<Kind> = Vec::new();
-        let mut target = Vec::new();
+        let mut work = std::mem::take(&mut self.scratch.rows);
+        let Rows {
+            rows,
+            kinds,
+            target,
+            motors: sorted,
+            soft,
+            diag,
+            free,
+            lambda,
+            x,
+            limits,
+            exact,
+        } = &mut work;
+        rows.clear();
+        kinds.clear();
+        target.clear();
         self.max_penetration = 0.0;
         self.max_pad = 0.0;
         self.contact_impulse = Force::ZERO;
@@ -1917,9 +2099,10 @@ impl Aba {
             }
         }
         let place = |joint: usize| self.order.iter().position(|&i| i == joint);
-        let mut motors = motors.to_vec();
-        motors.sort_by_key(|motor| place(motor.joint));
-        for motor in &motors {
+        sorted.clear();
+        sorted.extend_from_slice(motors);
+        sorted.sort_by_key(|motor| place(motor.joint));
+        for motor in sorted.iter() {
             rows.push(Row::Joint {
                 joint: motor.joint,
                 sign: 1.0,
@@ -1958,21 +2141,25 @@ impl Aba {
             self.warm_motors.clear();
             self.warm_pulls = self.pull_impulse.clone();
             self.publish_pulls(h);
+            self.scratch.rows = work;
             return;
         }
         let model = self.caps.clone();
         let rates = std::mem::take(&mut self.cap_rates);
-        let space = self.generalized(&rows);
+        let mut space = std::mem::take(&mut self.scratch.space);
+        let mut generalized = std::mem::take(&mut self.scratch.generalized);
+        self.generalized(rows, &mut space, &mut generalized);
+        self.scratch.generalized = generalized;
         let dim = space.dim;
         let resp_of = |r: usize| space.resp(r);
 
         // Each row's compliance, and the Delassus matrix's diagonal with it.
-        let mut soft: Vec<f64> = kinds.iter().map(|k| k.soft().unwrap_or(0.0)).collect();
-        let mut diag: Vec<f64> = (0..m)
-            .map(|r| space.read(r, resp_of(r)) + soft[r])
-            .collect();
+        soft.clear();
+        soft.extend(kinds.iter().map(|k| k.soft().unwrap_or(0.0)));
+        diag.clear();
+        diag.extend((0..m).map(|r| space.read(r, resp_of(r)) + soft[r]));
         // Each motor row's caps by its rate.
-        let curves: Vec<Option<ByRate>> = kinds
+        let curves: Vec<Option<RateCurve>> = kinds
             .iter()
             .map(|kind| match kind {
                 Kind::Motor { caps, .. } => Some(caps.curve(&*model, &rates)),
@@ -1980,18 +2167,18 @@ impl Aba {
             })
             .collect();
         let curve = |r: usize| curves[r].as_ref().expect("a motor row");
-        let free: Vec<f64> = rows
-            .iter()
-            .map(|row| {
-                let off = match row {
-                    Row::Body { offset, .. } => *offset,
-                    Row::Joint { .. } | Row::Parts(_) => 0.0,
-                };
-                Self::measure(row, &self.vel, &self.qd) - off
-            })
-            .collect();
+        free.clear();
+        free.extend(rows.iter().map(|row| {
+            let off = match row {
+                Row::Body { offset, .. } => *offset,
+                Row::Joint { .. } | Row::Parts(_) => 0.0,
+            };
+            Self::measure(row, &self.vel, &self.qd) - off
+        }));
+        let free = &*free;
         // Warm start from last substep's impulses of the same shape point on the same obstacle.
-        let mut lambda = vec![0.0; m];
+        lambda.clear();
+        lambda.resize(m, 0.0);
         for (r, kind) in kinds.iter().enumerate() {
             let (k, part) = match kind {
                 Kind::Normal { contact } | Kind::PadNormal { contact, .. } => (*contact, 0),
@@ -2034,13 +2221,15 @@ impl Aba {
         // parts are fixed in the substep, so only its target and its compliance on the diagonal move.
         self.sweeps = 0;
         self.solves = 0;
-        let mut exact: Vec<f64>;
+        let mut block_work = std::mem::take(&mut self.scratch.block);
+        let bk = &mut block_work;
         loop {
             // The solve keeps the generalized velocities' change `x` from the impulses, Σ G·λ: a row's rate
             // is its free rate, its Jacobian's reading of `x`, and its compliance's share. An impulse's
             // change moves `x` by its response, n + 5 numbers, where the rows' rates would be m.
-            let moved_by = |lambda: &[f64]| -> Vec<f64> {
-                let mut x = vec![0.0; dim];
+            let moved_by = |lambda: &[f64], x: &mut Vec<f64>| {
+                x.clear();
+                x.resize(dim, 0.0);
                 for (c, &l) in lambda.iter().enumerate() {
                     if l != 0.0 {
                         for (v, g) in x.iter_mut().zip(resp_of(c)) {
@@ -2048,7 +2237,6 @@ impl Aba {
                         }
                     }
                 }
-                x
             };
             let vel_at = |r: usize, lambda: &[f64], x: &[f64]| {
                 free[r] + space.read(r, x) + soft[r] * lambda[r]
@@ -2083,7 +2271,7 @@ impl Aba {
                     _ => 0.0,
                 }
             };
-            let mut x = moved_by(&lambda);
+            moved_by(lambda, x);
             // Sets row `r`'s impulse.
             let set = |r: usize, l: f64, lambda: &mut [f64], x: &mut [f64]| {
                 let d = l - lambda[r];
@@ -2212,11 +2400,13 @@ impl Aba {
             // stops left short join it, a few passes over. The result is clamped (stops only push) and kept only
             // if it lowers the error. Taking contacts into the block too was tried and does not converge: their
             // near-dependent points (a capsule's two on a face) and friction cones defeat the active set.
-            let limits: Vec<usize> = (0..m)
-                .filter(|&r| matches!(kinds[r], Kind::Limit { .. } | Kind::Motor { .. }))
-                .collect();
+            limits.clear();
+            limits.extend(
+                (0..m).filter(|&r| matches!(kinds[r], Kind::Limit { .. } | Kind::Motor { .. })),
+            );
+            let limits = &*limits;
             let moved = |from: &[f64], to: &[f64], x: &mut [f64]| {
-                for &r in &limits {
+                for &r in limits {
                     let d = to[r] - from[r];
                     if d != 0.0 {
                         for (v, g) in x.iter_mut().zip(resp_of(r)) {
@@ -2226,14 +2416,19 @@ impl Aba {
                 }
             };
             // The Delassus matrix's block on the limit and motor rows, by their place in `limits`.
+            // Built at the first block solve: a substep whose sweeps converge first never needs it.
             let nl = limits.len();
-            let mut wl = vec![0.0; nl * nl];
-            for (i, &r) in limits.iter().enumerate() {
-                for (j, &c) in limits.iter().enumerate() {
-                    wl[i * nl + j] = space.read(r, resp_of(c));
+            let wl_of = || {
+                let mut wl = vec![0.0; nl * nl];
+                for (i, &r) in limits.iter().enumerate() {
+                    for (j, &c) in limits.iter().enumerate() {
+                        wl[i * nl + j] = space.read(r, resp_of(c));
+                    }
+                    wl[i * nl + i] += soft[r];
                 }
-                wl[i * nl + i] += soft[r];
-            }
+                wl
+            };
+            let mut wl_built: Option<Vec<f64>> = None;
             // A row's place in the block: solved, or held: a limit that neither pushes nor is short at 0, a
             // motor whose own update would pass a bound at that bound. A motor's bound moves with its own
             // rate (force–velocity), steeply near rest on a light link, so it is held at the bound
@@ -2261,38 +2456,55 @@ impl Aba {
                     _ => BlockRow::Zero,
                 }
             };
-            let block = |lambda: &mut Vec<f64>, x: &mut Vec<f64>| -> bool {
+            let mut block = |lambda: &mut Vec<f64>, x: &mut Vec<f64>, before: f64| -> bool {
                 if limits.is_empty() {
                     return false;
                 }
-                let before = error(lambda, x);
-                let mut state: Vec<BlockRow> = limits.iter().map(|&r| held(r, lambda, x)).collect();
-                let (mut cur, mut cx) = (lambda.clone(), x.clone());
+                let wl = &*wl_built.get_or_insert_with(wl_of);
+                let Block {
+                    state,
+                    now,
+                    cur,
+                    cx,
+                    next,
+                    nx,
+                    base,
+                    ks,
+                    set,
+                    rhs,
+                    a,
+                    dense,
+                } = &mut *bk;
+                state.clear();
+                state.extend(limits.iter().map(|&r| held(r, lambda, x)));
+                cur.clone_from(lambda);
+                cx.clone_from(x);
                 for _ in 0..cfg.active_set_passes {
-                    let mut next = cur.clone();
+                    next.clone_from(cur);
                     for (k, &r) in limits.iter().enumerate() {
                         if state[k] == BlockRow::Zero {
                             next[r] = 0.0;
                         }
                     }
-                    let mut nx = cx.clone();
-                    moved(&cur, &next, &mut nx);
-                    let ks: Vec<usize> = (0..limits.len())
-                        .filter(|&k| state[k] != BlockRow::Zero)
-                        .collect();
-                    let set: Vec<usize> = ks.iter().map(|&k| limits[k]).collect();
-                    let step = if ks.iter().all(|&k| state[k] == BlockRow::Solve) {
-                        let rhs = set
-                            .iter()
-                            .map(|&r| target[r] - vel_at(r, &next, &nx))
-                            .collect();
-                        cholesky_solve(&wl, nl, &ks, rhs)
+                    nx.clone_from(cx);
+                    moved(cur, next, nx);
+                    ks.clear();
+                    ks.extend((0..limits.len()).filter(|&k| state[k] != BlockRow::Zero));
+                    set.clear();
+                    set.extend(ks.iter().map(|&k| limits[k]));
+                    let step: &[f64] = if ks.iter().all(|&k| state[k] == BlockRow::Solve) {
+                        rhs.clear();
+                        rhs.extend(set.iter().map(|&r| target[r] - vel_at(r, next, nx)));
+                        cholesky_solve(wl, nl, ks, rhs, dense);
+                        rhs
                     } else {
                         // A held motor's row: λ + Δλ = b + s·(Σ W·Δλ − γ·Δλ), its rate's change.
                         let n = set.len();
-                        let mut a = vec![0.0; n * n];
-                        let mut rhs = vec![0.0; n];
-                        for (i, (&k, &r)) in ks.iter().zip(&set).enumerate() {
+                        a.clear();
+                        a.resize(n * n, 0.0);
+                        rhs.clear();
+                        rhs.resize(n, 0.0);
+                        for (i, (&k, &r)) in ks.iter().zip(set.iter()).enumerate() {
                             match state[k] {
                                 BlockRow::Bound(b, slope) => {
                                     let Kind::Motor { gamma, .. } = kinds[r] else {
@@ -2308,43 +2520,47 @@ impl Aba {
                                     for (j, &c) in ks.iter().enumerate() {
                                         a[i * n + j] = wl[k * nl + c];
                                     }
-                                    rhs[i] = target[r] - vel_at(r, &next, &nx);
+                                    rhs[i] = target[r] - vel_at(r, next, nx);
                                 }
                             }
                         }
-                        lu_solve(a, n, rhs)
+                        lu_solve(a, n, rhs, dense);
+                        &dense.x
                     };
-                    let base = next.clone();
+                    base.clone_from(next);
                     for (k, &r) in set.iter().enumerate() {
                         next[r] += step[k];
                     }
-                    moved(&base, &next, &mut nx);
-                    let now: Vec<BlockRow> = limits.iter().map(|&r| held(r, &next, &nx)).collect();
+                    moved(base, next, nx);
+                    now.clear();
+                    now.extend(limits.iter().map(|&r| held(r, next, nx)));
                     let settled = now
                         .iter()
-                        .zip(&state)
+                        .zip(state.iter())
                         .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
-                    (cur, cx, state) = (next, nx, now);
+                    std::mem::swap(cur, next);
+                    std::mem::swap(cx, nx);
+                    std::mem::swap(state, now);
                     if settled {
                         break;
                     }
                 }
                 // Limits only push; motors stay in their boxes at the rate reached.
-                let mut next = cur.clone();
-                for &r in &limits {
+                next.clone_from(cur);
+                for &r in limits {
                     next[r] = match kinds[r] {
                         Kind::Motor { caps, gamma, .. } => {
-                            let rate = vel_at(r, &cur, &cx) - gamma * cur[r];
+                            let rate = vel_at(r, cur, cx) - gamma * cur[r];
                             let (lo, hi) = caps.bounds(curve(r), rate);
                             cur[r].clamp(lo, hi)
                         }
                         _ => cur[r].max(0.0),
                     };
                 }
-                let mut nx = cx;
-                moved(&cur, &next, &mut nx);
-                if error(&next, &nx) < before {
-                    (*lambda, *x) = (next, nx);
+                moved(cur, next, cx);
+                if error(next, cx) < before {
+                    lambda.clone_from(next);
+                    x.clone_from(cx);
                     true
                 } else {
                     false
@@ -2352,18 +2568,19 @@ impl Aba {
             };
             let mut swept = 0;
             while swept < cfg.iterations {
-                sweep(&mut lambda, &mut x);
+                sweep(lambda, x);
                 swept += 1;
                 self.sweeps += 1;
-                if error(&lambda, &x) < cfg.converged {
+                let err = error(lambda, x);
+                if err < cfg.converged {
                     break;
                 }
                 if cfg.limit_block_every > 0
                     && swept.is_multiple_of(cfg.limit_block_every)
-                    && block(&mut lambda, &mut x)
+                    && block(lambda, x, err)
                 {
                     self.solves += 1;
-                    if error(&lambda, &x) < cfg.converged {
+                    if error(lambda, x) < cfg.converged {
                         break;
                     }
                 }
@@ -2373,7 +2590,7 @@ impl Aba {
             // rate it reaches, as a sweep puts it.
             for r in 0..m {
                 if let Kind::Motor { caps, gamma, .. } = kinds[r] {
-                    let rate = vel_at(r, &lambda, &x) - gamma * lambda[r];
+                    let rate = vel_at(r, lambda, x) - gamma * lambda[r];
                     let rigid = diag[r] - gamma;
                     let l = caps.clamp(
                         curve(r),
@@ -2383,12 +2600,13 @@ impl Aba {
                         rigid,
                         1e-2 * cfg.converged / diag[r],
                     );
-                    set(r, l, &mut lambda, &mut x);
+                    set(r, l, lambda, x);
                 }
             }
-            let x = moved_by(&lambda);
-            exact = (0..m).map(|r| vel_at(r, &lambda, &x)).collect();
-            self.residual = error(&lambda, &x);
+            moved_by(lambda, x);
+            exact.clear();
+            exact.extend((0..m).map(|r| vel_at(r, lambda, x)));
+            self.residual = error(lambda, x);
             if muscles.is_empty() || self.relinearised >= RELINEARISE_MAX {
                 break;
             }
@@ -2443,11 +2661,13 @@ impl Aba {
                 diag[r] += gamma - old;
             }
         }
+        self.scratch.block = block_work;
+        self.scratch.space = space;
         self.apply_rows(rows.iter().zip(lambda.iter().copied()));
         self.warm.clear();
         self.warm_limits.clear();
         self.warm_motors.clear();
-        for (r, (kind, l)) in kinds.iter().zip(&lambda).enumerate() {
+        for (r, (kind, l)) in kinds.iter().zip(lambda.iter()).enumerate() {
             if let Kind::Pull { pull, .. } | Kind::Held { pull } = *kind {
                 self.pull_impulse[pull] = *l;
             }
@@ -2475,6 +2695,7 @@ impl Aba {
             }
         }
         drop(curves);
+        self.scratch.rows = work;
         self.cap_rates = rates;
     }
 
@@ -2553,13 +2774,14 @@ impl Aba {
     /// question.
     ///
     /// Each body's points on an obstacle are then merged where repeated and cut to four (`reduce_contacts`).
-    fn contacts(&mut self, h: f64) -> Vec<Contact> {
-        let all = self.every_contact(h);
-        reduce_contacts(all)
+    fn contacts(&mut self, h: f64, mut out: Vec<Contact>) -> Vec<Contact> {
+        out.clear();
+        self.every_contact(h, &mut out);
+        reduce_contacts(out)
     }
 
-    /// `contacts` before `reduce_contacts`: every point parry finds within its shape's margin.
-    fn every_contact(&mut self, h: f64) -> Vec<Contact> {
+    /// `contacts` before `reduce_contacts`, into `out`: every point parry finds within its shape's margin.
+    fn every_contact(&mut self, h: f64, out: &mut Vec<Contact>) {
         self.refresh_bounds();
         let mut shapes = Vec::new();
         let mut all: Option<ColliderAabb> = None;
@@ -2582,7 +2804,7 @@ impl Aba {
             }
         }
         let Some(all) = all else {
-            return Vec::new();
+            return;
         };
         let near: Vec<usize> = (0..self.obstacles.len())
             .filter(|&oi| overlap(&all, &self.bounds[oi].aabb))
@@ -2603,7 +2825,6 @@ impl Aba {
                 })
             })
             .collect();
-        let mut out = Vec::new();
         for (i, si, at, margin, b) in shapes {
             let shape = &self.tree.links[i].shapes[si];
             // The side that asks parry: a left-side or midline shape right of the plane as it is, the others
@@ -2672,7 +2893,6 @@ impl Aba {
                 }
             }
         }
-        out
     }
 
     /// The hinges' rates the last substep's caps read the other hinges' from (`CapModel::caps_moving`):
@@ -2869,7 +3089,9 @@ mod tests {
             })
             .collect();
         assert_ne!(jobs.len() % 4, 0, "a part-filled batch");
-        let batch = aba.respond_batch(&jobs, &order, dim);
+        let mut work = Batch::default();
+        aba.respond_batch(&jobs, &order, dim, &mut work);
+        let batch = work.out;
         let (mut u, mut dv, mut dq) = (vec![0.0; n], vec![Motion::ZERO; n], vec![0.0; n]);
         for (k, &(link, force, torque)) in jobs.iter().enumerate() {
             aba.respond_along(link, force, torque, &order, &mut u, &mut dv, &mut dq);
@@ -2938,7 +3160,8 @@ mod tests {
             aba.pa[i] = aba.vel[i].cross_force(&momentum) - weight(&aba, i);
         }
         aba.articulate(&tau, &vec![0.0; n]);
-        let (root, qdd) = aba.descend(true);
+        let root = aba.descend(true);
+        let qdd = aba.qdd.clone();
         let mut acc = vec![Motion::ZERO; n];
         let mut f = vec![Force::ZERO; n];
         for i in 0..n {
@@ -3060,11 +3283,9 @@ mod tests {
         let (mut found, mut pairs) = (0, 0);
         for _ in 0..240 * aba.settings.substeps {
             aba.states();
-            let got: Vec<_> = aba
-                .every_contact(h)
-                .iter()
-                .map(|c| (c.key, c.touch))
-                .collect();
+            let mut every = Vec::new();
+            aba.every_contact(h, &mut every);
+            let got: Vec<_> = every.iter().map(|c| (c.key, c.touch)).collect();
             let mut want = Vec::new();
             let (mut scratch, mut out) = (Vec::new(), Vec::new());
             for (i, l) in aba.tree.links.iter().enumerate() {

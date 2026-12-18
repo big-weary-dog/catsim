@@ -58,8 +58,8 @@ pub trait CapModel: Debug + Send + Sync {
     }
 
     /// `caps_moving` at `theta` with the other hinges at `rates`, as a function of this hinge's rate
-    /// alone, giving the same values: for a solve that reads one hinge's caps at many of its rates, so what
-    /// the rate does not change is worked out once.
+    /// alone (`RateCurve::at`), giving the same values: for a solve that reads one hinge's caps at many of
+    /// its rates, so what the rate does not change is worked out once.
     fn by_rate<'a>(
         &'a self,
         link: usize,
@@ -67,10 +67,43 @@ pub trait CapModel: Debug + Send + Sync {
         theta: f64,
         activation: f64,
         rates: &'a [f64],
-    ) -> Box<dyn Fn(f64) -> [f64; 2] + 'a> {
-        Box::new(move |theta_dot| {
-            self.caps_moving(link, group, theta, theta_dot, activation, rates)
-        })
+    ) -> RateCurve<'a>;
+}
+
+/// A hinge's caps, down then up, by its rate (`CapModel::by_rate`): what the rate does not change, held
+/// inline so a solve can make one per capped hinge each substep without touching the heap.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made on the stack per capped hinge each substep; boxing the table is the allocation this avoids"
+)]
+pub enum RateCurve<'a> {
+    /// `caps_moving` called outright at each rate.
+    Moving {
+        model: &'a dyn CapModel,
+        link: usize,
+        group: Group,
+        theta: f64,
+        activation: f64,
+        rates: &'a [f64],
+    },
+    /// A Hill hinge's full-activation tables (`HillHinge::table_by_rate`).
+    Table(TableCurve),
+}
+
+impl RateCurve<'_> {
+    /// The caps down then up at this hinge's rate `theta_dot`.
+    pub fn at(&self, theta_dot: f64) -> [f64; 2] {
+        match self {
+            RateCurve::Moving {
+                model,
+                link,
+                group,
+                theta,
+                activation,
+                rates,
+            } => model.caps_moving(*link, *group, *theta, theta_dot, *activation, rates),
+            RateCurve::Table(curve) => curve.at(theta_dot),
+        }
     }
 }
 
@@ -135,6 +168,24 @@ impl CapModel for MuscleCaps {
         activation: f64,
     ) -> [f64; 2] {
         [-1.0, 1.0].map(|pull| activation * muscle::lumped_cap(group, pull, theta_dot))
+    }
+
+    fn by_rate<'a>(
+        &'a self,
+        link: usize,
+        group: Group,
+        theta: f64,
+        activation: f64,
+        rates: &'a [f64],
+    ) -> RateCurve<'a> {
+        RateCurve::Moving {
+            model: self,
+            link,
+            group,
+            theta,
+            activation,
+            rates,
+        }
     }
 }
 
@@ -513,53 +564,51 @@ impl HillHinge {
         theta: f64,
         others: [f64; 5],
         tables: &'static [Table],
-    ) -> Box<dyn Fn(f64) -> [f64; 2]> {
+    ) -> TableCurve {
         let j = self.joint.index();
         let q = self.rest[j] + self.slope * theta;
         let mut angles = self.rest;
         angles[j] = q;
+        assert!(
+            self.parts.len() <= MAX_PARTS,
+            "a Hill hinge of more than {MAX_PARTS} parts"
+        );
         // By part: for a lone two-joint unit with an arm here, its arms (joint, value) in its own order.
-        let arms: Vec<Option<Vec<(usize, f64)>>> = self
-            .parts
-            .iter()
-            .map(|part| {
-                let [m] = part.as_slice() else {
-                    return None;
-                };
-                let m = &hill::model().muscles[*m];
-                let arms: Vec<(usize, f64)> = m
-                    .arms
-                    .iter()
-                    .map(|a| (a.joint.index(), a.shape.arm(angles[a.joint.index()])))
-                    .collect();
-                let here: f64 = arms.iter().filter(|(k, _)| *k == j).map(|(_, a)| *a).sum();
-                (here != 0.0).then_some(arms)
-            })
-            .collect();
-        Box::new(move |theta_dot| {
-            let mut rates = others;
-            rates[j] = self.slope * theta_dot;
-            let mut tau = [0.0; 2];
-            for ((part, table), arms) in self.parts.iter().zip(tables).zip(&arms) {
-                let rate = match arms {
-                    Some(arms) => {
-                        let here: f64 = arms.iter().filter(|(k, _)| *k == j).map(|(_, a)| *a).sum();
-                        let speed = -arms.iter().map(|(k, a)| a * rates[*k]).sum::<f64>();
-                        -speed / here
-                    }
-                    None => rates[j],
-                };
-                let t = self.table_read(part, table, q, rate);
-                tau = [tau[0] + t[0], tau[1] + t[1]];
+        let mut arms = [None; MAX_PARTS];
+        for (slot, part) in arms.iter_mut().zip(&self.parts) {
+            let [m] = part.as_slice() else {
+                continue;
+            };
+            let m = &hill::model().muscles[*m];
+            assert!(
+                m.arms.len() <= MAX_ARMS,
+                "a Hill unit of more than {MAX_ARMS} arms"
+            );
+            let mut unit = UnitArms {
+                n: m.arms.len(),
+                here: 0.0,
+                arms: [(0, 0.0); MAX_ARMS],
+            };
+            for (out, a) in unit.arms.iter_mut().zip(&m.arms) {
+                *out = (a.joint.index(), a.shape.arm(angles[a.joint.index()]));
             }
-            let [closing, opening] = [(-tau[0]).max(0.0), tau[1].max(0.0)];
-            let scale = self.slope.abs();
-            if self.slope > 0.0 {
-                [closing * scale, opening * scale]
-            } else {
-                [opening * scale, closing * scale]
+            unit.here = unit.arms[..unit.n]
+                .iter()
+                .filter(|(k, _)| *k == j)
+                .map(|(_, a)| *a)
+                .sum();
+            if unit.here != 0.0 {
+                *slot = Some(unit);
             }
-        })
+        }
+        TableCurve {
+            hinge: self,
+            tables,
+            j,
+            at: self.table_angle(q),
+            others,
+            arms,
+        }
     }
 
     /// `table`'s node `i` (angle node by rate node) for `part`, computed the first time it is read.
@@ -577,17 +626,31 @@ impl HillHinge {
     /// `part`'s net torque pulling closing then opening at Hill angle `q` and rate `qdot` here (the leg's
     /// other joints still), from `table`.
     fn table_read(&self, part: &[usize], table: &Table, q: f64, qdot: f64) -> [f64; 2] {
-        let rates = 2 * TABLE_RATE_NODES + 1;
+        self.table_read_at(part, table, self.table_angle(q), qdot)
+    }
+
+    /// Where Hill angle `q` falls in the tables: its lower angle node and the fraction past it.
+    fn table_angle(&self, q: f64) -> (usize, f64) {
         let max_a = (TABLE_ANGLES - 1) as f64;
-        let max_r = (rates - 1) as f64;
         let a = (q / TABLE_ANGLE_STEP).clamp(0.0, max_a);
+        let a0 = (a.floor() as usize).min(TABLE_ANGLES - 2);
+        (a0, a - a0 as f64)
+    }
+
+    /// `table_read` at the angle `table_angle` gave.
+    fn table_read_at(
+        &self,
+        part: &[usize],
+        table: &Table,
+        (a0, fa): (usize, f64),
+        qdot: f64,
+    ) -> [f64; 2] {
+        let rates = 2 * TABLE_RATE_NODES + 1;
+        let max_r = (rates - 1) as f64;
         let r = ((qdot / TABLE_RATE_SCALE).asinh() / TABLE_RATE_STEP + TABLE_RATE_NODES as f64)
             .clamp(0.0, max_r);
-        let (a0, r0) = (
-            (a.floor() as usize).min(TABLE_ANGLES - 2),
-            (r.floor() as usize).min(rates - 2),
-        );
-        let (fa, fr) = (a - a0 as f64, r - r0 as f64);
+        let r0 = (r.floor() as usize).min(rates - 2);
+        let fr = r - r0 as f64;
         let node = |ai: usize, ri: usize| self.table_node(part, table, ai * rates + ri);
         let (c00, c01, c10, c11) = (
             node(a0, r0),
@@ -599,6 +662,60 @@ impl HillHinge {
             (c00[k] * (1.0 - fr) + c01[k] * fr) * (1.0 - fa)
                 + (c10[k] * (1.0 - fr) + c11[k] * fr) * fa
         })
+    }
+}
+
+/// The most parts a Hill hinge's caps are read in, and arms a unit has: `TableCurve` holds them inline.
+const MAX_PARTS: usize = 8;
+const MAX_ARMS: usize = 5;
+
+/// A lone two-joint unit's moment arms at a curve's angle, (joint, value) in its own order, and their sum
+/// at the curve's joint.
+#[derive(Debug, Clone, Copy)]
+struct UnitArms {
+    n: usize,
+    here: f64,
+    arms: [(usize, f64); MAX_ARMS],
+}
+
+/// A Hill hinge's caps at one angle with the leg's other joints at fixed rates, by its own rate
+/// (`HillHinge::table_by_rate`).
+pub struct TableCurve {
+    hinge: &'static HillHinge,
+    tables: &'static [Table],
+    j: usize,
+    at: (usize, f64),
+    others: [f64; 5],
+    arms: [Option<UnitArms>; MAX_PARTS],
+}
+
+impl TableCurve {
+    fn at(&self, theta_dot: f64) -> [f64; 2] {
+        let (hinge, j) = (self.hinge, self.j);
+        let mut rates = self.others;
+        rates[j] = hinge.slope * theta_dot;
+        let mut tau = [0.0; 2];
+        for ((part, table), arms) in hinge.parts.iter().zip(self.tables).zip(&self.arms) {
+            let rate = match arms {
+                Some(unit) => {
+                    let speed = -unit.arms[..unit.n]
+                        .iter()
+                        .map(|(k, a)| a * rates[*k])
+                        .sum::<f64>();
+                    -speed / unit.here
+                }
+                None => rates[j],
+            };
+            let t = hinge.table_read_at(part, table, self.at, rate);
+            tau = [tau[0] + t[0], tau[1] + t[1]];
+        }
+        let [closing, opening] = [(-tau[0]).max(0.0), tau[1].max(0.0)];
+        let scale = hinge.slope.abs();
+        if hinge.slope > 0.0 {
+            [closing * scale, opening * scale]
+        } else {
+            [opening * scale, closing * scale]
+        }
     }
 }
 
@@ -654,15 +771,20 @@ impl CapModel for HillCaps {
         theta: f64,
         activation: f64,
         rates: &'a [f64],
-    ) -> Box<dyn Fn(f64) -> [f64; 2] + 'a> {
+    ) -> RateCurve<'a> {
         match self.hinges.get(link).and_then(Option::as_ref) {
             Some((k, leg)) if activation == 1.0 => {
                 let (_, hinge, tables) = &GROUPS[*k];
-                hinge.table_by_rate(theta, leg_rates(leg, rates), tables)
+                RateCurve::Table(hinge.table_by_rate(theta, leg_rates(leg, rates), tables))
             }
-            _ => Box::new(move |theta_dot| {
-                self.caps_moving(link, group, theta, theta_dot, activation, rates)
-            }),
+            _ => RateCurve::Moving {
+                model: self,
+                link,
+                group,
+                theta,
+                activation,
+                rates,
+            },
         }
     }
 }
