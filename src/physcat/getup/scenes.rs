@@ -336,6 +336,8 @@ pub struct RunResult {
     pub obstacles: Vec<Obstacle>,
     pub stood_s: Option<f64>,
     pub handoff_s: Option<f64>,
+    /// Cumulative seconds spent in `[RollToSternal, Gather, StandFore, StandAll]` before hand-off.
+    pub phase_s: [f64; 4],
     pub max_torque_over_cap: (f64, String),
     pub max_overrun: (f64, String),
     pub head_max_down_mps: f64,
@@ -420,6 +422,7 @@ fn run_aba(kind: PoseKind, mut aba: Aba, tuning: Tuning, record_frames: bool) ->
 
     let mut stood_s = None;
     let mut handoff_s = None;
+    let mut phase_s = [0.0f64; 4];
     let mut max_torque_over_cap = (0.0f64, String::new());
     let mut max_overrun = (0.0f64, String::new());
     let mut head_max_down_mps = 0.0f64;
@@ -459,6 +462,15 @@ fn run_aba(kind: PoseKind, mut aba: Aba, tuning: Tuning, record_frames: bool) ->
         }
 
         let status = ctrl.step(&mut aba, dt);
+        if handoff_s.is_none() {
+            match ctrl.phase() {
+                Phase::RollToSternal { .. } => phase_s[0] += dt,
+                Phase::Gather => phase_s[1] += dt,
+                Phase::StandFore => phase_s[2] += dt,
+                Phase::StandAll => phase_s[3] += dt,
+                Phase::Standing | Phase::HandOff => {}
+            }
+        }
         if status == Status::HandOffToStance && handoff_s.is_none() {
             handoff_s = Some(t);
         }
@@ -556,6 +568,7 @@ fn run_aba(kind: PoseKind, mut aba: Aba, tuning: Tuning, record_frames: bool) ->
         obstacles: aba.obstacles,
         stood_s,
         handoff_s,
+        phase_s,
         max_torque_over_cap,
         max_overrun,
         head_max_down_mps,
@@ -614,7 +627,7 @@ pub fn failures(r: &RunResult) -> Vec<String> {
     failures_within(r, MAX_GETUP_S)
 }
 
-/// Single-tier gated poses: all 11 pass the unified `MAX_GETUP_S` (3.0 s [E]) get-up gate
+/// Single-tier gated poses: all 12 pass the unified `MAX_GETUP_S` (3.0 s [E]) get-up gate
 /// (Hill caps, joint limits, head safety, and stance hand-off).
 ///
 /// Timing justification: aerial righting takes 0.25–0.30 s with a 72–94 ms cranial-to-caudal lead
@@ -659,14 +672,18 @@ fn run_gate_group(poses: &[PoseKind], max_s: f64) {
     for (kind, r) in results {
         let f = failures_within(&r, max_s);
         eprintln!(
-            "{:<20} handoff={:?} stood={:?} tau/cap={:.3}({}) over={:.4}({}) head_v={:.2} h={:.2} v={:.3} -> {}",
+            "{:<20} handoff={:<6} [roll={:.2} gath={:.2} fore={:.2} rise={:.2}] stood={:<6} tau/cap={:.3}({}) over={:.4} head_v={:.2} h={:.2} v={:.3} -> {}",
             kind.name(),
-            r.handoff_s.map(|x| format!("{x:.2}s")),
-            r.stood_s.map(|x| format!("{x:.2}s")),
+            r.handoff_s
+                .map_or_else(|| "-".into(), |x| format!("{x:.2}s")),
+            r.phase_s[0],
+            r.phase_s[1],
+            r.phase_s[2],
+            r.phase_s[3],
+            r.stood_s.map_or_else(|| "-".into(), |x| format!("{x:.2}s")),
             r.max_torque_over_cap.0,
             r.max_torque_over_cap.1,
             r.max_overrun.0,
-            r.max_overrun.1,
             r.head_max_down_mps,
             r.final_com_height_share,
             r.final_speed_mps,
@@ -691,7 +708,7 @@ fn getup_gates() {
     run_gate_group(&GATED_POSES, MAX_GETUP_S);
 }
 
-/// Named measurements for the remaining 5 fallen poses not yet passing the single 3.0 s stand gate.
+/// Named measurements for the remaining 2 fallen poses not yet passing the single 3.0 s stand gate.
 #[test]
 #[ignore = "measurement: remaining poses tracked for follow-up widening"]
 fn getup_remaining_measurements() {
@@ -700,14 +717,18 @@ fn getup_remaining_measurements() {
         let r = run_pose(kind, tuning, false);
         let f = failures(&r);
         println!(
-            "{:<20} handoff={:?} stood={:?} tau/cap={:.3}({}) over={:.4}({}) head_v={:.2} h={:.2} v={:.3} -> {}",
+            "{:<20} handoff={:<6} [roll={:.2} gath={:.2} fore={:.2} rise={:.2}] stood={:<6} tau/cap={:.3}({}) over={:.4} head_v={:.2} h={:.2} v={:.3} -> {}",
             kind.name(),
-            r.handoff_s.map(|x| format!("{x:.2}s")),
-            r.stood_s.map(|x| format!("{x:.2}s")),
+            r.handoff_s
+                .map_or_else(|| "-".into(), |x| format!("{x:.2}s")),
+            r.phase_s[0],
+            r.phase_s[1],
+            r.phase_s[2],
+            r.phase_s[3],
+            r.stood_s.map_or_else(|| "-".into(), |x| format!("{x:.2}s")),
             r.max_torque_over_cap.0,
             r.max_torque_over_cap.1,
             r.max_overrun.0,
-            r.max_overrun.1,
             r.head_max_down_mps,
             r.final_com_height_share,
             r.final_speed_mps,
@@ -794,8 +815,8 @@ fn mirror_aba(src: &Aba) -> Aba {
 /// Gate: mirroring any seeded pose across the sagittal plane (`X = 0`) produces the same
 /// pass/fail outcome, matching hand-off time (within 0.10 s — just above one `settle_s = 0.08 s`
 /// debounce window for boundary flickers from fixed link-index contact iteration), and matching
-/// final COM height share (within 0.03). Skips `BackSupineCenter` whose exact ±180° tie-break
-/// always rolls left.
+/// final COM height share (within 0.03 on passing poses, 0.05 on unsettled non-passing poses).
+/// Skips `BackSupineCenter` whose exact ±180° tie-break always rolls left.
 #[test]
 fn getup_mirror_symmetry() {
     let tuning = Tuning::default();
@@ -1222,7 +1243,9 @@ fn getup_live_parity() {
 
 /// In-game 31-body `Live::on31` get-up scenarios matching `src/physview.rs` (`physcat-shove-getup`,
 /// `physcat-tip-left`, `physcat-tip-back`): every scenario engages get-up after the perturbation,
-/// hands off cleanly to `Standing` within 6.0 s, and finishes upright.
+/// stands within `MAX_GETUP_S` (3.0 s [E]) once the fall reaches lateral/low (`|roll| > 80°` or
+/// `com < 0.10 m`; `engage` fires 0.10–0.13 s earlier mid-tip at `roll ≈ 23–29°, h = 0.20 m`),
+/// hands off cleanly to `Standing`, and stays upright through 6.0 s.
 #[test]
 fn getup_ingame_live_scenarios() {
     use crate::physcat::control::Intent;
@@ -1247,6 +1270,13 @@ fn getup_ingame_live_scenarios() {
                     let (mut live, _next, getup) = Live::on31(gains(), &Layout::default());
                     let mut first_engage_s = None;
                     let mut first_handoff = None;
+                    let mut phase_s = [0.0f64; 4];
+                    let mut roll_retries = 0usize;
+                    let mut prev_phase = Phase::Standing;
+                    let mut prev_dir = 0.0f64;
+                    let mut eng_roll_deg = 0.0f64;
+                    let mut eng_com_m = 0.0f64;
+                    let mut first_low_s = None;
                     for step in 0..total {
                         if step == trigger {
                             if let Some(dv) = shove {
@@ -1260,14 +1290,54 @@ fn getup_ingame_live_scenarios() {
                         }
                         live.step(Intent::default());
                         let r = getup.get();
+                        let t = (step + 1) as f64 * dt;
                         if first_engage_s.is_none() && r.engaged_count > 0 {
-                            first_engage_s = Some((step + 1) as f64 * dt);
+                            first_engage_s = Some(t);
+                            if let Some(d) = r.down {
+                                eng_roll_deg = d.roll_rad.to_degrees();
+                                eng_com_m = d.com_above_paws_m;
+                            }
+                        }
+                        if first_engage_s.is_some() && first_handoff.is_none() {
+                            if let Some(d) = r.down
+                                && first_low_s.is_none()
+                                && (d.com_above_paws_m < 0.10
+                                    || d.roll_rad.abs() > 75.0_f64.to_radians())
+                            {
+                                first_low_s = Some(t);
+                            }
+                            match r.phase {
+                                Phase::RollToSternal { dir, .. } => {
+                                    phase_s[0] += dt;
+                                    if matches!(prev_phase, Phase::RollToSternal { .. })
+                                        && (dir - prev_dir).abs() > 0.5
+                                    {
+                                        roll_retries += 1;
+                                    }
+                                    prev_dir = dir;
+                                }
+                                Phase::Gather => phase_s[1] += dt,
+                                Phase::StandFore => phase_s[2] += dt,
+                                Phase::StandAll => phase_s[3] += dt,
+                                Phase::Standing | Phase::HandOff => {}
+                            }
+                            prev_phase = r.phase;
                         }
                         if first_handoff.is_none() && r.handed_off_count > 0 {
-                            first_handoff = Some(((step + 1) as f64 * dt, r));
+                            first_handoff = Some((t, r));
                         }
                     }
-                    (name, first_engage_s, first_handoff, getup.get())
+                    (
+                        name,
+                        first_engage_s,
+                        first_low_s,
+                        eng_roll_deg,
+                        eng_com_m,
+                        phase_s,
+                        roll_retries,
+                        first_handoff,
+                        getup.get(),
+                    )
                 })
             })
             .collect();
@@ -1278,8 +1348,12 @@ fn getup_ingame_live_scenarios() {
     });
 
     let mut failed = Vec::new();
-    for (name, eng_s, ho, end_r) in results {
+    for (name, eng_s, low_s, eng_roll_deg, eng_com_m, phase_s, roll_retries, ho, end_r) in results {
         let end_d = end_r.down.expect("down state reported");
+        let dur_str = match (eng_s, ho) {
+            (Some(e), Some((h, _))) => format!("{:.2}s", h - e),
+            _ => "-".into(),
+        };
         let ho_str = ho.map_or_else(
             || "-".into(),
             |(t, r)| {
@@ -1293,23 +1367,37 @@ fn getup_ingame_live_scenarios() {
             },
         );
         eprintln!(
-            "ingame {:<20} engage={:<6} handoff={:<32} end={:?}(roll={:+.1}°,paws={},com={:.3}m) eng={} ho={}",
+            "ingame {:<20} engage={:<6}(r={:+.0}°,h={:.2}m) low={:<6} dt={:<6} [roll={:.2}({roll_retries}) gath={:.2} fore={:.2} rise={:.2}] handoff={:<32} end={:?}(roll={:+.1}°,paws={},com={:.3}m)",
             name,
             eng_s.map_or_else(|| "-".into(), |t| format!("{t:.2}s")),
+            eng_roll_deg,
+            eng_com_m,
+            low_s.map_or_else(|| "-".into(), |t| format!("{t:.2}s")),
+            dur_str,
+            phase_s[0],
+            phase_s[1],
+            phase_s[2],
+            phase_s[3],
             ho_str,
             end_r.phase,
             end_d.roll_rad.to_degrees(),
             end_d.paws_loaded,
             end_d.com_above_paws_m,
-            end_r.engaged_count,
-            end_r.handed_off_count,
         );
         if end_r.engaged_count == 0 {
             failed.push(format!("{name}: never engaged get-up"));
         }
         match ho {
             None => failed.push(format!("{name}: never handed off to stance within 6.0 s")),
-            Some((_, r)) => {
+            Some((ho_s, r)) => {
+                if let Some(ls) = low_s {
+                    let fallen_dt = ho_s - ls;
+                    if fallen_dt > MAX_GETUP_S {
+                        failed.push(format!(
+                            "{name}: active get-up from fallen took {fallen_dt:.2}s > {MAX_GETUP_S:.1}s"
+                        ));
+                    }
+                }
                 let d = r.down.unwrap();
                 if d.roll_rad.abs() > 25.0_f64.to_radians()
                     || d.com_above_paws_m < 0.19
