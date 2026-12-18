@@ -1093,7 +1093,7 @@ def nape_share(p, nape):
 # the nearest one.
 REGION_SOFT = 0.6
 # How a region's skin passes from one bone to the next (`compute_weights`). Along a bone, a joint's two
-# bones share the skin within JOINT_BLEND of the bone's length either side of it, as the built-in body's
+# bones share the skin within JOINT_BLEND of the shorter one's length either side of it, as the built-in body's
 # tubes do (`cat::mesh`); that spreads each joint's bend along the limb, however deep a crease lies. A
 # vertex's share in each bone's view falls by e for each BONE_REACH (m) it lies further from that bone
 # than from the nearest, so it passes from one view to the next smoothly.
@@ -1136,7 +1136,7 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
     def joint_share(a, b, p):
         """The share of parent bone `a` (the rest is child `b`'s) at game point `p`, by its side of the
         plane bisecting the two at their joint: a half on the plane, all of one past JOINT_BLEND of
-        their mean length. Both bones' views of the joint agree, however deep a crease lies."""
+        the shorter's length, so a bone's two joints' ramps meet at most at its middle. Both bones' views of the joint agree, however deep a crease lies."""
         for n in (a, b):
             if n not in seg:
                 seg[n] = bone_segment(n)
@@ -1147,7 +1147,7 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
         normal = da.normalized() + db.normalized()
         if normal.length < 1e-6:
             normal = db.normalized()
-        reach = JOINT_BLEND * (da.length + db.length) / 2
+        reach = JOINT_BLEND * min(da.length, db.length)
         side = (p - hb).dot(normal.normalized())
         return max(0.0, min(1.0, 0.5 - side / (2 * reach)))
 
