@@ -112,6 +112,24 @@ def mlp(i, o, h=(512, 256, 128)):
     return nn.Sequential(*layers)
 
 
+def load_net(net, sd):
+    """Loads a checkpoint's weights into `net`, which may observe more than it did: new inputs (at the end)
+    start normalised as N(0, 1) and with zero weights into the first layers, so the policy acts as before."""
+    own = net.state_dict()
+    for k, v in sd.items():
+        if own[k].shape != v.shape:
+            pad = own[k].clone()
+            if k == "norm.mean":
+                pad.zero_()
+            elif k == "norm.var":
+                pad.fill_(1.0)
+            else:
+                pad.zero_()
+            pad[tuple(slice(0, d) for d in v.shape)] = v
+            sd[k] = pad
+    net.load_state_dict(sd)
+
+
 class ActorCritic(nn.Module):
     def __init__(self, no, na):
         super().__init__()
@@ -188,7 +206,7 @@ def main():
     start_it = 0
     if a.resume:
         ck = torch.load(a.resume, map_location=dev)
-        net.load_state_dict(ck["net"])
+        load_net(net, ck["net"])
         stage = ck["stage"]
         if a.stage:
             stage = json.loads(a.stage)

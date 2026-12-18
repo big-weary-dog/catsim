@@ -174,7 +174,7 @@ struct Env {
     external: u64,
 }
 
-const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1;
+const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1 + 2;
 const ACT: usize = 17 * 2;
 
 impl Env {
@@ -224,6 +224,11 @@ impl Env {
         o.extend([p.sin(), p.cos()]);
         o.extend(self.last.iter().take(17));
         o.push(self.speed);
+        // The asked heading (−Z, the start's) from the trunk's: sin and cos of the turn back to it, the
+        // steering command, so the policy can see a drift it has to undo.
+        let fwd = s[1].0 - s[0].0;
+        let len = fwd.x.hypot(fwd.z).max(1e-9);
+        o.extend([fwd.x / len, -fwd.z / len]);
         debug_assert_eq!(o.len(), OBS);
         for (d, x) in out.iter_mut().zip(o) {
             *d = x as f32;

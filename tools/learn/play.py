@@ -17,7 +17,7 @@ import torch
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from train import ActorCritic, Envs  # noqa: E402
+from train import ActorCritic, Envs, load_net  # noqa: E402
 
 W, H, SCALE = 640, 360, 900.0  # px, px per m
 
@@ -128,7 +128,7 @@ def main():
     envs = Envs(1, 1, a.seed)
     info = envs.info
     net = ActorCritic(envs.no, envs.na).to(dev)
-    net.load_state_dict(ck["net"])
+    load_net(net, ck["net"])
     net.eval()
     envs.speed(ck["stage"]["speed"])
     obs = torch.tensor(envs.reset(), device=dev)

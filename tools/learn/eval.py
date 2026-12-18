@@ -18,7 +18,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from play import rotate  # noqa: E402
-from train import ActorCritic, Envs  # noqa: E402
+from train import ActorCritic, Envs, load_net  # noqa: E402
 
 LEGS = ["LF", "RF", "LH", "RH"]
 
@@ -40,7 +40,7 @@ def main():
     info = envs.info
     names = info["terms"]
     net = ActorCritic(envs.no, envs.na).to(dev)
-    net.load_state_dict(ck["net"])
+    load_net(net, ck["net"])
     v_ask = ck["stage"]["speed"]
     envs.speed(v_ask)
     obs = torch.tensor(envs.reset(), device=dev)
