@@ -12,12 +12,12 @@
 //!    opens from crouch toward the take-off angles (`jump.joint_angles_deg.takeoff`). A limb whose paws
 //!    leave the ground lifts (fore) or opens toward take-off (hind).
 //! 4. **Flight**, from the hind paws' lift-off: the hind limb tucks, the fore limb reaches up and forward.
-//! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold, the hind limb
-//!    folds under and the stance hold returns.
+//! 5. **Land**, from the first paw's touch on the ledge: the fore paws hook its top and hold and the hind
+//!    limb stays tucked for `Plan::land_tuck_s`, then the stance hold stands the cat.
 //!
 //! The push never asks a hinge for more than its cap, so the controller never asks more than a muscle can
-//! give. On the Hill caps it is a hop, not a ledge jump: the ankle's force–velocity loss bounds take-off near
-//! 0.8 m/s (REPORT.md). `measure` reads a run against
+//! give. On the Hill caps, read at every hinge's rate, it takes off at up to about 2 m/s and lands on a
+//! 0.25 m ledge (`Plan::ledge_25`; REPORT.md). `measure` reads a run against
 //! the reference; `view` draws its side view.
 #![cfg_attr(
     not(test),
@@ -165,9 +165,18 @@ impl Cat {
     }
 
     /// The most `link`'s muscles can pull it the way `tau` asks, at `theta` and `rate`, by the cap model
-    /// `caps` (the solver's, `Aba::caps`), the agonists fully active.
-    pub fn cap(&self, caps: &dyn CapModel, link: usize, tau: f64, theta: f64, rate: f64) -> f64 {
-        let [down, up] = caps.caps(link, self.groups[link], theta, rate, 1.0);
+    /// `caps` (the solver's, `Aba::caps`), the agonists fully active, with the plant's other hinges turning
+    /// at `rates` (`CapModel::caps_moving`, as the solver reads its caps: `Aba::cap_rates`).
+    pub fn cap(
+        &self,
+        caps: &dyn CapModel,
+        link: usize,
+        tau: f64,
+        theta: f64,
+        rate: f64,
+        rates: &[f64],
+    ) -> f64 {
+        let [down, up] = caps.caps_moving(link, self.groups[link], theta, rate, 1.0, rates);
         if tau >= 0.0 { up } else { down }
     }
 }
@@ -297,7 +306,20 @@ impl Default for Plan {
     }
 }
 
+/// `Plan::ledge_25`'s searched part (`Plan::as_vec`): CMA-ES's best onto a 0.25 m ledge whose face is 0.10 m
+/// ahead of the standing fore paws (`tests::explore`, seed 23, 150 generations from the max-effort plan,
+/// on the Hill caps).
+const LEDGE_25: [f64; 20] = [
+    0.3450, 0.0772, 79.8638, 116.1843, 25.0000, 153.1679, 0.1500, 25.0000, 143.8153, 66.3489,
+    25.0000, 170.0000, 0.1688, 0.4000, 0.3689, 0.2583, 0.1913, 86.0124, 25.0000, 90.0362,
+];
+
 impl Plan {
+    /// The jump onto a 0.25 m ledge 0.10 m ahead (`LEDGE_25`).
+    pub fn ledge_25() -> Self {
+        Self::default().with_vec(&LEDGE_25)
+    }
+
     /// The searched part of a plan as a vector (the search's order), and back. The hind limb's take-off
     /// angles are the reference's and stay out of it.
     pub fn as_vec(self) -> Vec<f64> {
@@ -524,6 +546,7 @@ impl Controller {
                 for joint in fore {
                     set(&mut drives, joint, stand_deg(joint), None);
                 }
+                // The hind limb stays tucked so its paws come over the edge, then the stance hold stands it.
                 let landed = self.land_at.unwrap_or(t);
                 for (j, joint) in hind.iter().enumerate() {
                     if t - landed < p.land_tuck_s {
@@ -541,8 +564,8 @@ impl Controller {
                 {
                     let (th, w) = (aba.q[i], aba.qd[i]);
                     let law = k * (theta_eq - th) - c * w;
-                    let tau = law.signum()
-                        * (scale * self.cat.cap(&*aba.caps, i, law, th, w)).min(law.abs());
+                    let cap = self.cat.cap(&*aba.caps, i, law, th, w, &aba.qd);
+                    let tau = law.signum() * (scale * cap).min(law.abs());
                     *d = Drive::Law {
                         k: 1.0,
                         c: 0.0,
@@ -629,10 +652,10 @@ pub fn run_each(
         let t = k as f64 * STEP_S;
         ctl.drive(&mut aba, t);
         for sub in 0..substeps {
-            let (q0, qd0) = (aba.q.clone(), aba.qd.clone());
+            let q0 = aba.q.clone();
             aba.step(h);
             let at = t + h * f64::from(sub + 1);
-            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, &qd0, h);
+            log.push(&mut aba, &ctl.cat, ctl.phase, at, &q0, h);
         }
         ctl.ground = log.samples.last().map_or(DVec3::ZERO, |x| x.ground);
         each(&mut aba, &ctl, t + STEP_S);

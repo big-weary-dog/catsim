@@ -2,6 +2,11 @@
 //! its paws on the pad, released at rest nose down (`PITCH_RAD`) with its lowest paw `height` over flat
 //! ground or over a ledge whose edge is `LEDGE_EDGE_M` ahead of where its fore paws touch down in the flat drop.
 //!
+//! It also runs, reported but not gated (`MOTION_MEASURED_UNTIL`), forward landings (`p-land-forward`,
+//! `FORWARD_MPS` from `FORWARD_M`), a ledge catch (`p-land-catch`, `CATCH_*`: fore paws on the edge, hind
+//! paws hanging) and the jump onto the 0.25 m ledge handed to the landing once settled (`p-land-jumped`,
+//! `JUMP_*`).
+//!
 //! `landing_gates` runs every drop and asserts the gates; `landing_report` (ignored, with
 //! `PHYSCAT_LANDING_OUT` set) writes the table and the side-view clips:
 //!
@@ -33,6 +38,28 @@ pub const PITCH_RAD: f64 = 0.25;
 /// drop onto flat ground, m [E].
 pub const LEDGE_TOP_M: f64 = 0.3;
 pub const LEDGE_EDGE_M: f64 = 0.03;
+/// The forward landings (`p-land-forward`): from `FORWARD_M`, at these horizontal speeds, m/s. A jump that
+/// reaches a ledge arrives with 0.5–1 m/s forward (jump design §3.4); 1.5 m/s is the gap-crossing end [E].
+pub const FORWARD_M: f64 = 0.5;
+pub const FORWARD_MPS: [f64; 3] = [0.5, 1.0, 1.5];
+/// The ledge catch (`p-land-catch`): the jump design's middle ledge, m (§8, `p-jump-ledge-35`); the fore
+/// paws `CATCH_IN_M` past its edge (§9's d_in) and `CATCH_ABOVE_M` over its top; the cat pitched
+/// `CATCH_PITCH_RAD` nose up, so its hind paws hang below the top behind the face; at the apex of a short
+/// jump-up, `CATCH_MPS` forward and not falling (§3.4) [E].
+pub const CATCH_TOP_M: f64 = 0.35;
+pub const CATCH_IN_M: f64 = 0.06;
+pub const CATCH_ABOVE_M: f64 = 0.01;
+pub const CATCH_PITCH_RAD: f64 = 0.6;
+pub const CATCH_MPS: f64 = 0.5;
+/// The jumped scene (`p-land-jumped`): the jump module's first ledge (`Plan::ledge_25`, 0.25 m high, its face
+/// `JUMP_GAP_M` ahead of the standing fore paws as the jump's own tests place it), handed to the landing
+/// `JUMP_SETTLE_S` after the jump's first touch on the top: settled, sitting back on folded hind legs with the
+/// trunk pitched and the paws at uneven heights [E: from the jump's run].
+pub const JUMP_TOP_M: f64 = 0.25;
+pub const JUMP_GAP_M: f64 = 0.10;
+pub const JUMP_SETTLE_S: f64 = 0.45;
+/// The jump's gate G4c: both hind paws on the top within this of the fore paws, s (jump design §7).
+pub const HIND_ON_TOP_S: f64 = 0.5;
 /// Every drop runs this long after its first touchdown, s.
 pub const AFTER_S: f64 = 1.5;
 /// Standing: every paw loaded, the trunk within `UPRIGHT_DEG` of upright, the centre of mass slower than
@@ -59,6 +86,10 @@ pub const WU_M: f64 = 1.0;
 pub enum Surface {
     Flat,
     Ledge,
+    /// The ledge catch: fore paws on the ledge's edge, hind paws hanging below it.
+    Catch,
+    /// The jump onto a 0.25 m ledge (`p-jump-ledge-25`), handed to the landing once it has settled on the top.
+    Jumped,
 }
 
 impl Surface {
@@ -67,6 +98,8 @@ impl Surface {
         match self {
             Surface::Flat => 0.0,
             Surface::Ledge => LEDGE_TOP_M,
+            Surface::Catch => CATCH_TOP_M,
+            Surface::Jumped => JUMP_TOP_M,
         }
     }
 
@@ -74,6 +107,8 @@ impl Surface {
         match self {
             Surface::Flat => "flat",
             Surface::Ledge => "ledge",
+            Surface::Catch => "catch",
+            Surface::Jumped => "jumped",
         }
     }
 }
@@ -83,6 +118,14 @@ impl Surface {
 pub struct Drop {
     pub height: f64,
     pub surface: Surface,
+    /// The horizontal speed at release, m/s, forward.
+    pub forward: f64,
+    /// The plate peak of the four paws' summed fore-aft braking force, BW, and how far the centre of mass
+    /// travelled forward from the first touchdown to the end, m.
+    pub brake: f64,
+    pub travel: f64,
+    /// The ledge catch: whether the centre of mass ended over the ledge's top.
+    pub over_top: Option<bool>,
     /// Per leg: peak vertical force over the substeps and of the plate means, BW.
     pub peak: [f64; 4],
     pub plate: [f64; 4],
@@ -185,6 +228,74 @@ pub fn release_rolled(
     aba
 }
 
+/// The ledge catch's start (`CATCH_*`): the cat pitched nose up about its centre of mass, its fore paws over
+/// the ledge's top just past its edge and its hind paws hanging behind the face, moving forward; and the
+/// ledge's edge, z.
+pub fn release_catch(settings: Settings) -> (Aba, f64) {
+    let mut aba = standing(settings);
+    let turn = DQuat::from_rotation_x(CATCH_PITCH_RAD);
+    let states = aba.states();
+    let (_, com, _) = centre_of_mass(&aba, &states);
+    aba.root_at = com + turn * (aba.root_at - com);
+    aba.root_rot = (turn * aba.root_rot).normalize();
+    let control = Landing::new(&aba, &mut standing(settings), Tuning::default());
+    let states = aba.states();
+    let paws = control.paws(&aba, &states);
+    let fore = [paws[0].0, paws[1].0];
+    aba.root_at.y += CATCH_TOP_M + CATCH_ABOVE_M - fore[0].y.min(fore[1].y);
+    // The cat faces −Z: the ledge lies ahead of its edge, and the rearmost fore paw is `CATCH_IN_M` in.
+    let edge = fore[0].z.max(fore[1].z) + CATCH_IN_M;
+    let depth = 1.0;
+    aba.obstacles = vec![
+        plant::ground(),
+        Obstacle::cuboid(
+            DVec3::new(0.0, CATCH_TOP_M / 2.0, edge - depth / 2.0),
+            DVec3::new(1.0, CATCH_TOP_M, depth),
+            DQuat::IDENTITY,
+        )
+        .with_friction(plant::ground().friction),
+    ];
+    aba.root_vel.v = DVec3::NEG_Z * CATCH_MPS;
+    (aba, edge)
+}
+
+/// The jumped scene's start (`JUMP_*`): the jump onto the 0.25 m ledge run to `JUMP_SETTLE_S` after its first
+/// touch on the top, on the jump's own engine settings.
+pub fn release_jumped() -> Aba {
+    use crate::physcat::jump::{self, Phase, Plan};
+    let plan = Plan::ledge_25();
+    let front = {
+        let mut a = jump::spawn(Settings::default(), vec![jump::ground()], 0.0, 0.0, 0.0);
+        let p = jump::measure::paws(&mut a);
+        p[0].0.z.min(p[1].0.z)
+    };
+    let face = front - JUMP_GAP_M;
+    let s = Settings {
+        caps: Caps::Hill,
+        ..settings()
+    };
+    let seconds = plan.settle_s + plan.crouch_s + plan.hold_s + 1.8;
+    let mut land: Option<f64> = None;
+    let mut out: Option<Aba> = None;
+    jump::run_each(
+        plan,
+        s,
+        vec![jump::ground(), jump::ledge(JUMP_TOP_M, face)],
+        Some((JUMP_TOP_M, face)),
+        seconds,
+        None,
+        |aba, ctl, t| {
+            if ctl.phase == Phase::Land {
+                let t0 = *land.get_or_insert(t);
+                if out.is_none() && t - t0 >= JUMP_SETTLE_S {
+                    out = Some(aba.clone());
+                }
+            }
+        },
+    );
+    out.expect("the jump lands on the ledge")
+}
+
 /// The cat posed for the drop: standing, turned `PITCH_RAD` nose down about its centre of mass, its lowest
 /// paw `height` over the landing surface; and the obstacles. A ledge's edge is at `edge_z`.
 pub fn release(height: f64, surface: Surface, edge_z: f64, settings: Settings) -> Aba {
@@ -227,19 +338,41 @@ pub fn drop(height: f64, surface: Surface, tuning: Tuning) -> Drop {
 
 /// `drop` released with an initial roll `roll_rad` about the cat's long axis.
 pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning) -> Drop {
+    drop_moving(height, surface, roll_rad, 0.0, tuning)
+}
+
+/// `drop_rolled` released moving `forward` m/s horizontally, the way it faces; on `Surface::Catch`, the ledge
+/// catch (`release_catch`; `height`, `roll_rad` and `forward` are its own).
+pub fn drop_moving(
+    height: f64,
+    surface: Surface,
+    roll_rad: f64,
+    forward: f64,
+    tuning: Tuning,
+) -> Drop {
     let s = settings();
     let substeps = s.substeps;
-    let edge_z = match surface {
-        Surface::Flat => 0.0,
-        Surface::Ledge => fore_touchdown_z(height, tuning) - LEDGE_EDGE_M,
+    let one = Settings { substeps: 1, ..s };
+    let (mut aba, edge_z) = match surface {
+        Surface::Flat => (release_rolled(height, surface, 0.0, roll_rad, one), 0.0),
+        Surface::Ledge => {
+            let edge_z = fore_touchdown_z(height, tuning) - LEDGE_EDGE_M;
+            (
+                release_rolled(height, surface, edge_z, roll_rad, one),
+                edge_z,
+            )
+        }
+        Surface::Catch => release_catch(one),
+        Surface::Jumped => (release_jumped(), 0.0),
     };
-    let mut aba = release_rolled(
-        height,
-        surface,
-        edge_z,
-        roll_rad,
-        Settings { substeps: 1, ..s },
-    );
+    if surface != Surface::Catch {
+        aba.root_vel.v += DVec3::NEG_Z * forward;
+    }
+    let (height, forward) = match surface {
+        Surface::Catch => (CATCH_ABOVE_M, CATCH_MPS),
+        Surface::Jumped => (0.0, 0.0),
+        _ => (height, forward),
+    };
     let mut stand = standing(s);
     let mut control = Landing::new(&aba, &mut stand, tuning);
     let weight = control.weight();
@@ -270,9 +403,21 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
     let mut stood_since: Option<f64> = None;
     let mut com_touch: Option<f64> = None;
     let mut com_low = f64::INFINITY;
+    let mut com_z_touch: Option<f64> = None;
+    let mut com_z = 0.0;
+    let mut brakes: Vec<f64> = Vec::new();
     let mut telemetry = Telemetry {
         version: SCHEMA_VERSION,
-        scene: format!("p-land-{}-{:.0}cm", surface.name(), height * 100.0),
+        scene: match surface {
+            Surface::Catch => format!("p-land-catch-{:.0}cm", CATCH_TOP_M * 100.0),
+            Surface::Jumped => format!("p-land-jumped-{:.0}cm", JUMP_TOP_M * 100.0),
+            _ if forward > 0.0 => format!(
+                "p-land-forward-{:.0}cm-{:.0}cmps",
+                height * 100.0,
+                forward * 100.0
+            ),
+            _ => format!("p-land-{}-{:.0}cm", surface.name(), height * 100.0),
+        },
         course: "physcat".into(),
         render_hz: PHYSICS_HZ as f32,
         fixed_hz: PHYSICS_HZ as f32,
@@ -294,6 +439,7 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
                 peak[leg] = peak[leg].max(f[leg]);
             }
             forces.push(f);
+            brakes.push(aba.paw_forces.iter().map(|f| f.z).sum::<f64>() / weight);
         }
         step += 1;
         let t = step as f64 * dt;
@@ -318,7 +464,9 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
             elbow_track.push((t, flex));
         }
         let (_, c, v) = centre_of_mass(&aba, &states);
+        com_z = c.z;
         if first(&control).is_some() {
+            com_z_touch.get_or_insert(c.z);
             com_touch.get_or_insert(c.y);
             com_low = com_low.min(c.y);
         }
@@ -365,6 +513,10 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
         }
         total = total.max(w.iter().flatten().sum::<f64>() / window as f64);
     }
+    let brake = brakes
+        .windows(window)
+        .map(|w| w.iter().sum::<f64>() / window as f64)
+        .fold(0.0f64, f64::max);
     let t0 = first(&control);
     let td = control.touchdown;
     let earliest = |a: Option<f64>, b: Option<f64>| match (a, b) {
@@ -386,6 +538,10 @@ pub fn drop_rolled(height: f64, surface: Surface, roll_rad: f64, tuning: Tuning)
     Drop {
         height,
         surface,
+        forward,
+        brake,
+        travel: com_z_touch.map_or(0.0, |z| z - com_z),
+        over_top: (surface == Surface::Catch).then_some(com_z < edge_z),
         peak,
         plate,
         touchdown: td,
@@ -460,6 +616,19 @@ pub const TRUNK_MEASURED: [(u32, Surface); 0] = [];
 /// serratus ventralis).
 pub const STERNUM_MEASURED: [(u32, Surface); 1] = [(100, Surface::Flat)];
 pub const MEASURED_UNTIL: &str = "until the slung scapula (#93, M6)";
+/// The forward landings, the ledge catch and the jumped hand-off are reported, not gated. With forward
+/// momentum the centre of mass's capture point (v / √(g/h), Pratt 2006) passes the fore paws by the end of
+/// the absorb, so no paw force left under them stops the cat without pitching it nose down: real cats run such
+/// landings out into the next stride, which the landing has no step for. The catch's hind paws don't reach the
+/// top. The jumped hand-off sits on its rump with no load on its hind paws, which recovery doesn't push under it.
+pub const MOTION_MEASURED_UNTIL: &str =
+    "until a capture-point fore step, and a rump-to-stand for the catch and the jumped hand-off";
+
+/// Whether a drop is a forward landing, the ledge catch or the jumped hand-off: measured
+/// (`MOTION_MEASURED_UNTIL`).
+pub fn motion_measured(d: &Drop) -> bool {
+    d.forward > 0.0 || matches!(d.surface, Surface::Catch | Surface::Jumped)
+}
 
 /// Whether a drop is one of `MEASURED`.
 pub fn measured(height: f64, surface: Surface) -> bool {
@@ -472,22 +641,26 @@ pub fn measured(height: f64, surface: Surface) -> bool {
 pub fn failures(d: &Drop) -> Vec<String> {
     let mut out = Vec::new();
     let cm = (d.height * 100.0).round() as u32;
+    // Wang's and Wu's bands are vertical drops'; a forward landing and the catch are gated on the rest.
+    let vertical = d.forward == 0.0;
     let limit = energy_limit(d.height, d.stroke);
-    if d.total > limit {
+    if d.surface == Surface::Catch {
+        catch_failures(d, &mut out);
+    } else if d.surface != Surface::Jumped && d.total > limit {
         out.push(format!(
             "total {:.2} BW over {limit:.2} for a {:.0} mm stroke",
             d.total,
             d.stroke * 1e3
         ));
     }
-    if d.surface == Surface::Flat && wang_height(d.height) {
+    if vertical && d.surface == Surface::Flat && wang_height(d.height) {
         let (lo, hi) = wang_fore_share(cm);
         let share = fore_share(d);
         if !(lo..=hi).contains(&share) {
             out.push(format!("fore share {share:.2} outside {lo:.2}–{hi:.2}"));
         }
     }
-    if d.surface == Surface::Flat && (d.height - WU_M).abs() < 1e-9 {
+    if vertical && d.surface == Surface::Flat && (d.height - WU_M).abs() < 1e-9 {
         let (lo, hi) = wu_fore_band();
         for (leg, &p) in d.plate[..2].iter().enumerate() {
             if !(lo..=hi).contains(&p) {
@@ -499,6 +672,7 @@ pub fn failures(d: &Drop) -> Vec<String> {
     }
     let order = CatReference::get().check("landing_fore_first");
     match d.fore_lead {
+        _ if matches!(d.surface, Surface::Catch | Surface::Jumped) => {}
         Some(l) if (order.min..=order.max).contains(&l) => {}
         other => out.push(format!(
             "fore lead {other:?} s outside {}–{}",
@@ -522,6 +696,23 @@ pub fn failures(d: &Drop) -> Vec<String> {
         other => out.push(format!("stood {other:?}")),
     }
     out
+}
+
+/// The ledge catch's own gates, the jump's G4c and G4d (jump design §7): both hind paws on the top within
+/// `HIND_ON_TOP_S` of the fore paws (by the scramble), and the centre of mass over the top. Energy and the
+/// fore lead don't apply: the paws barely fall.
+fn catch_failures(d: &Drop, out: &mut Vec<String>) {
+    let fore = d.touchdown[0].zip(d.touchdown[1]).map(|(a, b)| a.min(b));
+    let hind = d.touchdown[2].zip(d.touchdown[3]).map(|(a, b)| a.max(b));
+    match fore.zip(hind).map(|(f, h)| h - f) {
+        Some(t) if t <= HIND_ON_TOP_S => {}
+        other => out.push(format!(
+            "hind on the top after {other:?} s, over {HIND_ON_TOP_S}"
+        )),
+    }
+    if d.over_top != Some(true) {
+        out.push("centre of mass not over the top".into());
+    }
 }
 
 /// The fore limbs' share of the four plate peaks.
@@ -549,11 +740,11 @@ pub fn row(d: &Drop) -> String {
     };
     let f = failures(d);
     format!(
-        "| {} | {cm} | {:.2} | {:.0} | {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {} | {:.1} / {:.1} / {:.1} / {:.1} | {} | {} / {} | {} | {:.0} | {:.1} ({}) | {} | {:.0} ({}) | {} | {} |\n",
-        match d.surface {
-            Surface::Flat => "flat",
-            Surface::Ledge => "ledge",
-        },
+        "| {} | {cm} | {:.1} | {:.2} / {:.0} | {:.2} | {:.0} | {:.2} | {:.2} / {:.2} | {:.2} / {:.2} | {} | {:.1} / {:.1} / {:.1} / {:.1} | {} | {} / {} | {} | {:.0} | {:.1} ({}) | {} | {:.0} ({}) | {} | {} |\n",
+        d.surface.name(),
+        d.forward,
+        d.brake,
+        d.travel * 1e3,
         d.total,
         d.stroke * 1e3,
         energy_limit(d.height, d.stroke),
@@ -587,13 +778,16 @@ pub fn row(d: &Drop) -> String {
         d.stood.map_or("no".into(), |s| format!("{s:.2}")),
         match (f.is_empty(), measured(d.height, d.surface)) {
             (true, _) => "pass".into(),
+            (false, _) if motion_measured(d) => {
+                format!("measured, {MOTION_MEASURED_UNTIL}: {}", f.join("; "))
+            }
             (false, false) => f.join("; "),
             (false, true) => format!("measured, {MEASURED_UNTIL}: {}", f.join("; ")),
         },
     )
 }
 
-pub const HEADER: &str = "| surface | drop (cm) | total, plate (BW) | stroke (mm) | energy limit (BW) | peak fore / hind, plate (BW) | peak fore / hind, substep (BW) | fore share (Wang) | plate LF / RF / LH / RH (BW) | hind after fore (ms) | preactivation lead fore / hind (ms) | fore buffer (ms) | elbow flexion (°) | worst overrun (°, hinge) | sternum clearance (mm) | head and trunk clearance (mm, link) | stood after (s) | gates |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+pub const HEADER: &str = "| surface | drop (cm) | forward (m/s) | fore-aft brake, plate (BW) / travel (mm) | total, plate (BW) | stroke (mm) | energy limit (BW) | peak fore / hind, plate (BW) | peak fore / hind, substep (BW) | fore share (Wang) | plate LF / RF / LH / RH (BW) | hind after fore (ms) | preactivation lead fore / hind (ms) | fore buffer (ms) | elbow flexion (°) | worst overrun (°, hinge) | sternum clearance (mm) | head and trunk clearance (mm, link) | stood after (s) | gates |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 fn out_dir() -> Option<PathBuf> {
     std::env::var_os("PHYSCAT_LANDING_OUT").map(PathBuf::from)
@@ -605,8 +799,13 @@ fn out_dir() -> Option<PathBuf> {
 #[ignore = "a measurement: writes the report and clips"]
 fn landing_report() {
     let mut text = String::from(HEADER);
-    for (height, surface) in scenes() {
-        let d = drop(height, surface, Tuning::default());
+    let runs = scenes()
+        .into_iter()
+        .map(|(h, s)| (h, s, 0.0))
+        .chain(FORWARD_MPS.map(|v| (FORWARD_M, Surface::Flat, v)))
+        .chain([(0.0, Surface::Catch, 0.0), (0.0, Surface::Jumped, 0.0)]);
+    for (height, surface, forward) in runs {
+        let d = drop_moving(height, surface, 0.0, forward, Tuning::default());
         text += &row(&d);
         println!("{}", row(&d));
         let Some(dir) = out_dir() else { continue };

@@ -90,8 +90,8 @@ const UNSCORABLE: f64 = 1.0e3;
 fn objective(name: &str) -> Result<Vec<&'static str>, String> {
     match name {
         "p0" => Ok(vec!["p-stand"]),
-        // §6.2 adds p-start (physcat-start) to P1, and P2 needs p-sweep (physcat-sweep).
-        "p1" => Ok(vec!["p-stand", "p-walk"]),
+        // §6.2: P1 is the stand, the start and the walk; P2 needs p-sweep (physcat-sweep).
+        "p1" => Ok(vec!["p-stand", "p-start", "p-walk"]),
         other => Err(format!("no physcat objective `{other}` (have: p0, p1)")),
     }
 }
@@ -121,6 +121,7 @@ fn rollouts(base: &Scene) -> Vec<Scene> {
                     // Unturned: a turned tow is a side load, which the feet-in-place stance isn't asked to
                     // hold (`p-stand-tow-lateral` is reported, not gated).
                     Perturbation::Tow(f) => Perturbation::Tow(f),
+                    other => other,
                 };
             }
             s
@@ -263,7 +264,16 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
     let standing = settled.iter().sum::<f32>() / settled.len().max(1) as f32;
 
     let mut v = Terms::default();
-    let fall = run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t);
+    // A scene that asks for travel and a start not released within `START_DEADLINE_S` of the ask: not
+    // starting is a failure, scored as a fall at the onset (deviation from coupling §V, which scored it as only
+    // short).
+    let released = run.trace.iter().find(|s| s.released.is_some()).map(|s| s.t);
+    let late = onset.filter(|t| released.is_none_or(|r| r > t + super::START_DEADLINE_S));
+    let fall = if let Some(onset) = late {
+        (big_t - onset).max(0.0) / big_t
+    } else {
+        run.fell_at.map_or(0.0, |t| (big_t - t).max(0.0) / big_t)
+    };
     // Distance along the heading over [t₀, T], and its target ∫v*.
     let mut d = 0.0;
     let mut short = 0.0;
@@ -378,7 +388,9 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
             );
         }
     }
-    v.add("fall", fall.max(short));
+    // Time lost added to the worse of the two (deviation from coupling §V's max alone): a run that falls
+    // early is short by 1 whenever it falls, so without the sum a fall at 4 s scores as one at 9 s.
+    v.add("fall", fall.max(short) + fall);
 
     // Mean heading error of the rear half, over [t₀, T] when travelling.
     let from = onset.map_or(0.0, |t| t + DISTANCE_AFTER_ONSET_S);

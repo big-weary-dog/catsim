@@ -1,4 +1,5 @@
-//! G1, stand and recover (design §8), the hinge motor's physics, and measurements (not gates).
+//! G1, stand and recover (design §8), the hinge motor's physics, and measurements (not gates). G-start is
+//! physcat-hybrid-walk's.
 
 use std::sync::OnceLock;
 
@@ -648,8 +649,11 @@ fn standing_holds_the_load_split() {
 /// A measurement on the ABA gains, handed to physcat-gait-start: quiet stance passes, and the first window
 /// of each platform translation misses (the cat's inertia carried by friction before the soft lateral and
 /// roll loops answer). P0's third run cleared it, but only by giving up the ledge and the drop's debounce.
+/// `wrench_probe` measures the realisation open loop: a stepped QP target is realised at about 0.74 in the
+/// first 50 ms, fading to about 0 by 300 ms as the stance hinges' damper (on the ABA, −c·θ̇ with no θ̇_ref)
+/// takes it back; with the damper zeroed it is realised in full until the undamped stance goes unstable.
 #[test]
-#[ignore = "measurement: translation-onset wrench misses on the ABA gains, handed to physcat-gait-start"]
+#[ignore = "measurement: translation-onset misses; the stance damper's share is measured open loop by wrench_probe"]
 fn stance_wrench_is_realised() {
     let failed: Vec<String> = wrench_misses(stand(), &scene("p-stand"), Some(QUIET_S), |p| {
         !matches!(p, Perturbation::Tow(_))
@@ -658,6 +662,80 @@ fn stance_wrench_is_realised() {
     .map(|(miss, _)| miss)
     .collect();
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The wrench probe, open loop (a measurement behind `stance_wrench_is_realised`): on `p-probe` and its
+/// undamped arm, the stance QP's target is stepped by ±`PROBE_BW` across and along the course. Per window
+/// after each onset, against the 200 ms before: the QP's change in summed paw force along the step (asked),
+/// the measured contact force's (the measured force at a step is the step before's), realised / asked, and
+/// the centre of mass's acceleration against the measured change / m.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn wrench_probe() {
+    use super::{PROBE_AT, PROBE_BW};
+    let weight = BODY.total_mass * 9.81;
+    for name in ["p-probe", "p-probe-undamped"] {
+        let scene = scene(name);
+        let run = {
+            let _slot = Slot::take();
+            run(&scene, gains(), true)
+        };
+        let trace = &run.trace;
+        eprintln!("{name}: fell {:?}", run.fell_at);
+        let dt = trace[1].t - trace[0].t;
+        let at = |t: f32| trace.partition_point(|r| r.t < t);
+        let sum = |v: &[Vec3; 4]| v.iter().sum::<Vec3>();
+        let vel = |i: usize| (trace[i + 1].com - trace[i - 1].com) / (2.0 * dt);
+        let mut ratios = Vec::new();
+        for (onset, (_, p)) in PROBE_AT.iter().zip(
+            scene
+                .perturbations
+                .iter()
+                .filter(|(_, p)| matches!(p, Perturbation::Bias(_))),
+        ) {
+            let Perturbation::Bias(f) = p else { continue };
+            if run.fell_at.is_some_and(|fell| fell < onset + 0.3) {
+                eprintln!("  step at {onset} s: after the fall, not measured");
+                continue;
+            }
+            let dir = f.normalize();
+            let mean = |a: f32, b: f32| {
+                let (i, j) = (at(onset + a), at(onset + b));
+                let n = (j - i).max(1) as f32;
+                let asked = trace[i..j].iter().map(|r| sum(&r.qp.forces)).sum::<Vec3>() / n;
+                let got = trace[i + 1..j + 1]
+                    .iter()
+                    .map(|r| sum(&r.grf))
+                    .sum::<Vec3>()
+                    / n;
+                (asked.dot(dir), got.dot(dir))
+            };
+            let (asked0, got0) = mean(-0.2, 0.0);
+            let mut line = format!("  step {:+.0?} BW {PROBE_BW}:", dir.to_array());
+            for (a, b) in [(0.0, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.3)] {
+                let (asked, got) = mean(a, b);
+                let (da, dg) = (asked - asked0, got - got0);
+                let acc = (vel(at(onset + b)) - vel(at(onset + a))).dot(dir) / (b - a);
+                let ratio = dg / da;
+                if a < 0.1 {
+                    ratios.push(ratio);
+                }
+                line += &format!(
+                    " | {:.0}–{:.0} ms asked {da:+.2} N got {dg:+.2} N ratio {ratio:.2}, COM a {acc:+.2} vs got/m {:+.2} m/s²",
+                    a * 1e3,
+                    b * 1e3,
+                    dg / BODY.total_mass
+                );
+            }
+            eprintln!("{line}");
+        }
+        let n = ratios.len().max(1) as f32;
+        eprintln!(
+            "{name}: realised / asked over the first 100 ms, mean {:.2} (probe {:.2} N, weight {weight:.1} N)",
+            ratios.iter().sum::<f32>() / n,
+            PROBE_BW * weight
+        );
+    }
 }
 
 /// The forward tow's window of G1 (no fall), item 3 (caps) and item 8 (the wrench, with its live window):
@@ -710,6 +788,428 @@ fn g1_rerun_is_byte_identical() {
     };
     let second = serde_json::to_string(again.telemetry.as_ref().unwrap()).unwrap();
     assert!(first == second, "p-stand differs between runs");
+}
+
+/// The least-squares slope of `ys` on `xs` and their correlation.
+fn slope_fit(xs: &[f32], ys: &[f32]) -> (f32, f32) {
+    let n = xs.len().max(1) as f32;
+    let (mx, my) = (xs.iter().sum::<f32>() / n, ys.iter().sum::<f32>() / n);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (x, y) in xs.iter().zip(ys) {
+        sxy += (x - mx) * (y - my);
+        sxx += (x - mx) * (x - mx);
+        syy += (y - my) * (y - my);
+    }
+    (sxy / sxx, sxy / (sxx * syy).sqrt())
+}
+
+#[test]
+fn triangle_margin_is_signed() {
+    use super::control::triangle_margin;
+    let tri = [Vec2::ZERO, Vec2::X, Vec2::Y];
+    assert!((triangle_margin(&tri, Vec2::splat(0.25)) - 0.25).abs() < 1e-6);
+    let back = [tri[0], tri[2], tri[1]];
+    assert!((triangle_margin(&back, Vec2::splat(0.25)) - 0.25).abs() < 1e-6);
+    assert!(triangle_margin(&tri, Vec2::new(-0.1, 0.5)) < 0.0);
+}
+
+/// The strides after the start's release on `$PHYSCAT_SCENE` (default p-start) and `$PHYSCAT_GAINS`, measured,
+/// not gated: per touchdown, where the paw landed against the extrapolated centre of mass and its placement
+/// target (along the heading, across it), when against the swing planned at its lift-off, how fast the
+/// load came onto it, and the pitch moment the effort QP left unmet until the next touchdown.
+#[test]
+#[ignore = "a measurement, not a gate"]
+fn start_strides() {
+    let gains = std::env::var("PHYSCAT_GAINS").map_or_else(
+        |_| gains(),
+        |path| ron::from_str(&std::fs::read_to_string(&path).expect("gains file")).expect("gains"),
+    );
+    let name = std::env::var("PHYSCAT_SCENE").unwrap_or_else(|_| "p-start".into());
+    // `$PHYSCAT_YAWS`, degrees, comma-separated: the scene turned by each, one run apiece, so a change is
+    // ranked over runs that differ by the rounding a turn brings, not by one run's chaos.
+    let yaws: Vec<f32> = std::env::var("PHYSCAT_YAWS").map_or_else(
+        |_| vec![0.0],
+        |list| {
+            list.split(',')
+                .map(|d| d.trim().parse().expect("degrees"))
+                .collect()
+        },
+    );
+    for deg in yaws {
+        let mut scene = scene(&name);
+        scene.yaw += deg.to_radians();
+        eprintln!("{name}: turned {deg}°");
+        strides(&name, &scene, gains);
+    }
+}
+
+/// `start_strides` on one scene.
+fn strides(name: &str, scene: &super::Scene, gains: Gains) {
+    let run = {
+        let _slot = Slot::take();
+        run(scene, gains, true)
+    };
+    let trace = &run.trace;
+    let heading = Vec3::new(-scene.yaw.sin(), 0.0, -scene.yaw.cos());
+    let right = heading.cross(Vec3::Y);
+    let released = trace.iter().position(|t| t.released.is_some());
+    eprintln!(
+        "{name}: fell {:?}, release at {:?} s",
+        run.fell_at,
+        released.map(|i| trace[i].t)
+    );
+    let Some(from) = released else { return };
+    let mut planned_td: [Option<(f32, Vec3)>; 4] = [None; 4];
+    // Per lift-off: the XcoM's margin inside the remaining tripod at the lift, its least over the swing, and
+    // the lift's wait.
+    let mut lifts: Vec<(f32, f32, f64)> = Vec::new();
+    // The stability holds: each wait and the margin it lifted with.
+    let mut holds: Vec<(f64, f64)> = Vec::new();
+    let touchdowns: Vec<usize> = (from..trace.len())
+        .filter(|i| {
+            trace[*i]
+                .events
+                .iter()
+                .any(|e| matches!(e.event, super::gait::Event::Touchdown { .. }))
+        })
+        .collect();
+    for i in from..trace.len() {
+        let t = &trace[i];
+        for e in &t.events {
+            match e.event {
+                super::gait::Event::Planned { leg, swing_s, .. } => {
+                    planned_td[leg] = Some((t.t + swing_s as f32, Vec3::ZERO));
+                }
+                super::gait::Event::Liftoff { leg, wait_s } => {
+                    // The extrapolated centre of mass inside the other three paws, at the lift and its least
+                    // over the swing.
+                    let margin = |w: &Trace| {
+                        let tri: Vec<Vec2> = (0..4)
+                            .filter(|l| *l != leg)
+                            .map(|l| w.paws[l].xz())
+                            .collect();
+                        super::control::triangle_margin(&tri, w.xcom)
+                    };
+                    // Hof's lateral margin of stability (Hof, Gazendam & Sinke 2005): ξ to the nearer side
+                    // of the stance paws' span across the heading.
+                    let hof = |w: &Trace| {
+                        w.balance.base.map_or(f32::NEG_INFINITY, |(lo, hi)| {
+                            (hi - w.balance.xi).min(w.balance.xi - lo)
+                        })
+                    };
+                    let swing = || {
+                        trace[i..].iter().take_while(|w| !w.events.iter().any(|e| matches!(e.event, super::gait::Event::Touchdown { leg: l, .. } if l == leg)))
+                    };
+                    // The sagittal one: ξ along the heading to the nearer end of the stance paws' span.
+                    let sagittal = |w: &Trace| {
+                        let along = (0..4)
+                            .filter(|l| w.stance[*l] && w.contact[*l])
+                            .map(|l| w.paws[l].xz().dot(heading.xz()));
+                        let (lo, hi) = along
+                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), y| {
+                                (a.min(y), b.max(y))
+                            });
+                        let x = w.xcom.dot(heading.xz());
+                        (hi - x).min(x - lo)
+                    };
+                    let least = swing().map(margin).fold(f32::INFINITY, f32::min);
+                    lifts.push((margin(t), least, wait_s));
+                    let least_hof = swing().map(hof).fold(f32::INFINITY, f32::min);
+                    let least_sag = swing().map(sagittal).fold(f32::INFINITY, f32::min);
+                    eprintln!(
+                        "{:6.3} lift {} wait {:.3} s, XcoM in tripod {:+.3} m, least in swing {:+.3} m, Hof margin {:+.3} least {:+.3} m, sagittal {:+.3} least {:+.3} m, n̂ {:.3}, pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2} BW",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        wait_s,
+                        margin(t),
+                        least,
+                        hof(t),
+                        least_hof,
+                        sagittal(t),
+                        least_sag,
+                        t.filtered[leg],
+                        pitch_deg(t, heading),
+                        speed(t, heading),
+                        t.drive,
+                    );
+                }
+                super::gait::Event::Touchdown { leg, phase, target } => {
+                    let paw = t.paws[leg];
+                    let x = Vec2::new(t.xcom.x, t.xcom.y);
+                    let rel = paw.xz() - x;
+                    let aim = trace[i.saturating_sub(1)].planned[leg];
+                    let miss = paw - aim;
+                    let next = touchdowns
+                        .iter()
+                        .find(|j| **j > i)
+                        .copied()
+                        .unwrap_or(trace.len());
+                    let window = &trace[i..next.min(trace.len())];
+                    let pitch_miss = window
+                        .iter()
+                        .map(|w| w.qp.miss[1].dot(right))
+                        .collect::<Vec<_>>();
+                    let mean = pitch_miss.iter().sum::<f32>() / pitch_miss.len().max(1) as f32;
+                    let worst = pitch_miss
+                        .iter()
+                        .fold(0.0f32, |a, b| if b.abs() > a.abs() { *b } else { a });
+                    let n_at = |dt: f32| {
+                        trace
+                            .iter()
+                            .skip(i)
+                            .find(|w| w.t >= t.t + dt)
+                            .map_or(f64::NAN, |w| w.filtered[leg])
+                    };
+                    let late = planned_td[leg].map_or(f32::NAN, |(at, _)| t.t - at);
+                    eprintln!(
+                        "{:6.3} touchdown {} phase {:.3} (graph {:.3}), {:+.3} s vs planned; paw − XcoM ahead {:+.3} \
+                         across {:+.3} m; paw − target ahead {:+.3} across {:+.3} up {:+.3} m; n̂ +50 ms {:.3} +100 ms \
+                         {:.3}; QP pitch miss mean {:+.2} worst {:+.2} N·m; pitch {:+.1}°, v {:+.2} m/s, F_x* {:+.2}",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        phase,
+                        target,
+                        late,
+                        rel.dot(heading.xz()),
+                        rel.dot(right.xz()),
+                        miss.dot(heading),
+                        miss.dot(right),
+                        miss.y,
+                        n_at(0.05),
+                        n_at(0.1),
+                        mean,
+                        worst,
+                        pitch_deg(t, heading),
+                        speed(t, heading),
+                        t.drive,
+                    );
+                }
+                super::gait::Event::Held {
+                    leg,
+                    wait_s,
+                    margin_m,
+                } => {
+                    holds.push((wait_s, margin_m));
+                    eprintln!(
+                        "{:6.3} held {} {:.3} s, lifting with {:+.3} m",
+                        t.t,
+                        crate::telemetry::joints::LEGS[leg].0,
+                        wait_s,
+                        margin_m
+                    );
+                }
+                super::gait::Event::Stumble { leg } | super::gait::Event::Search { leg } => {
+                    eprintln!(
+                        "{:6.3} {:?} {}",
+                        t.t,
+                        e.event,
+                        crate::telemetry::joints::LEGS[leg].0
+                    );
+                }
+                _ => {}
+            }
+        }
+        if run.fell_at.is_some_and(|f| t.t > f + 0.2) {
+            break;
+        }
+    }
+    // The walk-start review's checks: XcoM ≥ 10 mm inside the remaining tripod at every lift and ≥ 0 through
+    // every swing; lifts held longer than 50 ms.
+    let n = lifts.len();
+    let count = |f: &dyn Fn(&(f32, f32, f64)) -> bool| lifts.iter().filter(|l| f(l)).count();
+    eprintln!(
+        "summary: {n} lifts ({:.1} strides), {} with the tripod margin ≥ 10 mm at the lift, {} with ≥ 0 through the swing, {} held > 50 ms; fell {:?}",
+        n as f32 / 4.0,
+        count(&|l| l.0 >= 0.010),
+        count(&|l| l.1 >= 0.0),
+        count(&|l| l.2 > 0.050),
+        run.fell_at,
+    );
+    // The lateral wrench's realisation, from the release to the fall: the measured horizontal contact
+    // force across the heading against the QP's (the measured force at a step is the step before's), and
+    // the centre of mass's acceleration (second difference over `k` steps) against the measured force / m.
+    let end = run
+        .fell_at
+        .map_or(trace.len(), |f| trace.partition_point(|t| t.t < f));
+    let lateral = |v: &[Vec3; 4]| v.iter().sum::<Vec3>().dot(right);
+    let (asked, measured): (Vec<f32>, Vec<f32>) = (from..end.saturating_sub(1))
+        .map(|i| (lateral(&trace[i].qp.forces), lateral(&trace[i + 1].grf)))
+        .unzip();
+    let mass: f32 = BODY.segments.iter().map(|g| g.mass).sum();
+    let k = 6;
+    let dt = trace[1].t - trace[0].t;
+    let (force, acc): (Vec<f32>, Vec<f32>) = (from + k..end.saturating_sub(k))
+        .map(|i| {
+            let y = |j: usize| trace[j].com.dot(right);
+            let a = (y(i + k) - 2.0 * y(i) + y(i - k)) / (k as f32 * dt).powi(2);
+            let f = trace[i - k + 1..=i + k]
+                .iter()
+                .map(|t| lateral(&t.grf))
+                .sum::<f32>()
+                / (2 * k) as f32;
+            (f / mass, a)
+        })
+        .unzip();
+    let (s1, r1) = slope_fit(&asked, &measured);
+    let (s2, r2) = slope_fit(&force, &acc);
+    eprintln!(
+        "lateral realisation: measured / asked {s1:.2} (r {r1:.2}); COM acceleration / (measured / m) {s2:.2} (r {r2:.2}); |asked| mean {:.2} N",
+        asked.iter().map(|a| a.abs()).sum::<f32>() / asked.len().max(1) as f32
+    );
+    for (axis, dir) in [("fore-aft", heading), ("vertical", Vec3::Y)] {
+        let (a, m): (Vec<f32>, Vec<f32>) = (from..end.saturating_sub(1))
+            .map(|i| {
+                let sum = |v: &[Vec3; 4]| v.iter().sum::<Vec3>().dot(dir);
+                (sum(&trace[i].qp.forces), sum(&trace[i + 1].grf))
+            })
+            .unzip();
+        let (sl, r) = slope_fit(&a, &m);
+        eprintln!("{axis} realisation: measured / asked {sl:.2} (r {r:.2})");
+    }
+    // The lateral chain, per stance window (three paws down, and four for contrast): asked F* (the QP's
+    // forces less its miss, A F − w*) → the QP's forces → the stance hinges past their caps → the ground's
+    // force → the centre of mass. Each share is a least-squares slope through zero (`slope_fit`); per paw,
+    // the QP's lateral force against the ground's on that paw.
+    for paws_down in [3, 4] {
+        let steps: Vec<usize> = (from..end.saturating_sub(1))
+            .filter(|i| trace[*i].stance.iter().filter(|s| **s).count() == paws_down)
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        let lat = |v: Vec3| v.dot(right);
+        let mut col: [Vec<f32>; 4] = Default::default();
+        let mut per_paw: [(Vec<f32>, Vec<f32>); 4] = Default::default();
+        let (mut capped, mut bound, mut leg_steps) = (0, 0, 0);
+        let (mut roll_miss, mut pitch_miss, mut lat_miss) = (0.0, 0.0, 0.0);
+        for &i in &steps {
+            let (t, next) = (&trace[i], &trace[i + 1]);
+            let given: Vec3 = t.qp.forces.iter().sum();
+            col[0].push(lat(given - t.qp.miss[0]));
+            col[1].push(lat(given));
+            col[2].push(lat(next.grf.iter().sum()));
+            lat_miss += lat(t.qp.miss[0]).abs();
+            pitch_miss += t.qp.miss[1].dot(right).abs();
+            roll_miss += t.qp.miss[1].dot(heading).abs();
+            capped += usize::from(t.qp.capped);
+            for leg in 0..4 {
+                if !t.stance[leg] {
+                    continue;
+                }
+                per_paw[leg].0.push(lat(t.qp.forces[leg]));
+                per_paw[leg].1.push(lat(next.grf[leg]));
+                for &seg in &BODY.legs[leg] {
+                    let (tau, cap) = t.held.get(seg).copied().unwrap_or_default();
+                    leg_steps += 1;
+                    bound += usize::from(cap > 0.0 && tau.abs() > cap);
+                }
+            }
+        }
+        if std::env::var("PHYSCAT_CHAIN_STEPS").is_ok() && paws_down == 4 {
+            for &i in steps.iter().step_by(4) {
+                let t = &trace[i];
+                let given: Vec3 = t.qp.forces.iter().sum();
+                let paws: Vec<String> = (0..4)
+                    .map(|l| {
+                        let f = t.qp.forces[l];
+                        format!(
+                            "{:+.1}/{:.1}({:.2})",
+                            f.dot(right),
+                            f.y,
+                            f.xz().length() / f.y.max(1e-3)
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "  4-paw t {:.3}: F* lat {:+.2} QP {:+.2} miss lat {:+.2} | paws lat/normal(tan/n) {:?}",
+                    t.t,
+                    lat(given - t.qp.miss[0]),
+                    lat(given),
+                    lat(t.qp.miss[0]),
+                    paws
+                );
+            }
+        }
+        let n = steps.len() as f32;
+        let (qp_share, _) = slope_fit(&col[0], &col[1]);
+        let (grf_share, r) = slope_fit(&col[1], &col[2]);
+        let mean_abs = |v: &[f32]| v.iter().map(|x| x.abs()).sum::<f32>() / v.len().max(1) as f32;
+        eprintln!(
+            "lateral chain, {paws_down} paws ({} steps): |F*| {:.2} N → QP {:.2} N (share {qp_share:.2}; mean |miss| lateral {:.2} N, pitch {:.3} N·m, roll {:.3} N·m; capped {:.0}% of steps) → hinges past cap {:.1}% of stance hinge-steps → ground {:.2} N (share {grf_share:.2}, r {r:.2})",
+            steps.len(),
+            mean_abs(&col[0]),
+            mean_abs(&col[1]),
+            lat_miss / n,
+            pitch_miss / n,
+            roll_miss / n,
+            100.0 * capped as f32 / n,
+            100.0 * bound as f32 / leg_steps.max(1) as f32,
+            mean_abs(&col[2]),
+        );
+        for (leg, (q, g)) in per_paw.iter().enumerate() {
+            if q.is_empty() {
+                continue;
+            }
+            let (sh, r) = slope_fit(q, g);
+            eprintln!(
+                "  {}: {} steps, QP lateral mean {:+.2} |{:.2}| N, ground mean {:+.2} |{:.2}| N, share {sh:.2} (r {r:.2})",
+                crate::telemetry::joints::LEGS[leg].0,
+                q.len(),
+                q.iter().sum::<f32>() / q.len() as f32,
+                mean_abs(q),
+                g.iter().sum::<f32>() / g.len() as f32,
+                mean_abs(g),
+            );
+        }
+    }
+    // Where the Hill caps bind: stance hinges whose Jᵀ F + g is past the cap that way.
+    let mut binds: std::collections::BTreeMap<usize, usize> = Default::default();
+    let mut stance_steps = 0;
+    for t in &trace[from..end] {
+        for (leg, segs) in BODY.legs.iter().enumerate() {
+            if !t.stance[leg] {
+                continue;
+            }
+            stance_steps += 1;
+            for &seg in segs {
+                let (tau, cap) = t.held.get(seg).copied().unwrap_or_default();
+                if cap > 0.0 && tau.abs() > cap {
+                    *binds.entry(seg).or_default() += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "caps bound (segment: steps) over {stance_steps} stance leg-steps: {:?}",
+        binds
+            .iter()
+            .map(|(seg, n)| (BODY.segments[*seg].name, *n))
+            .collect::<Vec<_>>()
+    );
+    eprintln!(
+        "holds: {} ({} > 50 ms, {} at the cap), {:.1}% of lifts held > 50 ms by the stability hold",
+        holds.len(),
+        holds.iter().filter(|h| h.0 > 0.050).count(),
+        holds
+            .iter()
+            .filter(|h| h.1 < super::gait::LIFT_MARGIN_M)
+            .count(),
+        100.0 * holds.iter().filter(|h| h.0 > 0.050).count() as f64 / n.max(1) as f64,
+    );
+}
+
+/// The trunk's pitch from the rear half's dorsal axis, deg (+ nose up).
+fn pitch_deg(t: &Trace, heading: Vec3) -> f32 {
+    // The dorsal axis tips back, against the heading, as the nose rises.
+    let up = t.up[0] + t.up[1];
+    (-up.dot(heading)).atan2(up.y).to_degrees()
+}
+
+/// The centre of mass's speed along `heading`, m/s, from its velocity in the segments.
+fn speed(t: &Trace, heading: Vec3) -> f32 {
+    super::control::centre_of_mass(&BODY, &t.segments)
+        .1
+        .dot(heading)
 }
 
 /// `$PHYSCAT_SCENE` (default p-walk) on the gains in `$PHYSCAT_GAINS` (a RON file; default the shipped

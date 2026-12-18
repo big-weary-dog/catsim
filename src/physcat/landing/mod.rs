@@ -1,7 +1,8 @@
 //! physcat's landing controller on the reduced-coordinate engine (`aba`), for the 31-body cat (`anatomy31`).
 //!
 //! Every hinge is driven only through the engine's own drive (`Drive::Law`), always capped by what its
-//! muscles can pull (the engine's cap model, `aba::caps`; the drops use the Hill units). A drop has four phases per leg:
+//! muscles can pull (the engine's cap model, `aba::caps`; the drops use the Hill units). A drop has four
+//! phases per leg, and a fifth for a hind leg that comes up short of a ledge:
 //!
 //! 1. **Reach.** In flight the legs extend towards the ground (`Tuning::reach`), loosely held.
 //! 2. **Preactivation.** A leg stiffens `preactivation_s` before its paw's predicted touchdown, from its
@@ -11,7 +12,9 @@
 //!    stops each girdle at a constant deceleration just above the ground under its paws (what its legs push
 //!    on; past a ledge's edge the ground under the girdle itself is a step lower): the front girdle's sternum
 //!    `Tuning::sternum_low_m` over it, the pelvis `Tuning::pelvis_low_m` over it. The girdles' vertical
-//!    forces and the roll, yaw and lateral restoring wrench are distributed across the stance paws through
+//!    forces, the fore-aft brake (horizontal momentum stopped over the vertical stop's time, so the planned
+//!    deceleration points back along the velocity, within friction), the roll, yaw and lateral restoring
+//!    wrench and the pitch moment (below) are distributed across the stance paws through
 //!    the body-force QP (`qp::Solver`), so an asymmetric or rolled landing carries a restoring moment
 //!    without an early paw taking 100%. Each step the vertical deceleration is the one that stops the
 //!    girdle's present fall in the height left, a = v²/(2·Δy), so the force stays flat over the whole
@@ -19,7 +22,23 @@
 //!    hold it (Jᵀ·F); a weak spring towards a crouch (`Tuning::crouch`) shapes how the leg folds. The legs
 //!    flex while their extensors pull: eccentric work, the elbow foremost (Wu et al. 2019, Table 4). The
 //!    fore legs land first because the drop releases the cat nose down (the scene's).
-//! 4. **Recover.** Once the trunk stops falling, each girdle is raised back to its standing height on a
+//!
+//!    **Pitch.** The trunk's pitch is the pelvis-to-sternum line's, from its standing pitch. While absorbing,
+//!    only its rate is fed back (the nose-down release and fore-first landing are the reference's); in
+//!    recovery the pitch too, on a critically damped `Tuning::pitch_hz` spring on the trunk's pitch inertia.
+//!    The moment is clamped to what the stance paws can carry from their fore-aft spread with the brake's own
+//!    moment, so the QP is never asked for a pitch the paws can't make. With forward speed this can't stop a
+//!    somersault: the capture point passes the fore paws (`scenes::MOTION_MEASURED_UNTIL`).
+//!
+//!    **Hind placement.** With forward speed a reaching hind leg's hip swings forward by half the distance
+//!    the cat covers in a stance (`Tuning::stance_s`), Raibert's neutral point; at rest it is the reach pose.
+//! 4. **Scramble** (hind legs only). When the fore paws have landed on ground more than
+//!    `Tuning::scramble_step_m` above a hind paw's (a ledge caught with the hind paws below or behind its
+//!    edge), that leg reaches in task space (damped least squares on hip, knee and ankle) for a point just
+//!    over the ledge's edge between the fore paws instead of reaching for the floor and, touching the face,
+//!    pushes up it within friction; over the top it reaches and lands as the others. It doesn't yet bring the
+//!    hind paws onto the top in the ledge catch (`scenes`).
+//! 5. **Recover.** Once the trunk stops falling, each girdle is raised back to its standing height on a
 //!    critically damped vertical spring, and the hinges' set points return to the standing posture on the
 //!    stance hold's stiffness, both along a `Tuning::recover_s` ramp.
 //!
@@ -94,6 +113,23 @@ pub struct Tuning {
     /// Roll, lateral and yaw balance loops for the stance wrench QP, Hz (critically damped) [E].
     pub roll_hz: f64,
     pub lateral_hz: f64,
+    /// The pitch row's loop, Hz (critically damped) [E]: the trunk's pitch from standing and its rate, fed
+    /// back as a moment the stance paws' vertical forces carry.
+    pub pitch_hz: f64,
+    /// The fore-aft row's shortest stop, s: once the girdles' vertical stop is (nearly) done, horizontal
+    /// momentum is braked over no less than this. Wu et al. 2019's fore buffer, about 47 ms [M].
+    pub brake_floor_s: f64,
+    /// A hind leg scrambles when the landed fore paws' ground is more than this above its paw's ground,
+    /// m [E: paw scale].
+    pub scramble_step_m: f64,
+    /// The stance time of Raibert's neutral point, s: a hind paw lands v·T_s/2 further ahead of its hip than the
+    /// reach puts it, v the centre of mass's forward speed (Raibert 1986, ch. 2). Afelt & Kasicki 1975's cat
+    /// trot stance, 0.13–0.23 s (`gaits.trot.stance_s`) [D].
+    pub stance_s: f64,
+    /// The scrambling paw's planned push on the face: the rear girdle's weight times (1 + this) upwards,
+    /// pressed into the face hard enough for friction to carry it [E; under the jump's mean take-off
+    /// acceleration, 23 m/s², jump design §7].
+    pub scramble_lift_g: f64,
 }
 
 impl Default for Tuning {
@@ -127,6 +163,11 @@ impl Default for Tuning {
             recover_hz: 3.0,
             roll_hz: 11.0,
             lateral_hz: 1.2,
+            pitch_hz: 4.0,
+            brake_floor_s: 0.047,
+            scramble_step_m: 0.05,
+            stance_s: 0.13,
+            scramble_lift_g: 1.0,
         }
     }
 }
@@ -149,6 +190,9 @@ pub enum Phase {
     Preactive,
     Absorb,
     Recover,
+    /// A hind leg whose paw is below or behind a ledge the fore paws landed on: it tucks to the edge and,
+    /// on the face, pushes up.
+    Scramble,
 }
 
 /// What a limb hinge does.
@@ -302,6 +346,10 @@ pub struct Landing {
     girdles_m: f64,
     roll_inertia: f64,
     yaw_inertia: f64,
+    /// The standing body's pitch inertia about its centre of mass, kg·m², and the girdle line's standing pitch,
+    /// rad (the line from the pelvis to the sternum, nose up positive).
+    pitch_inertia: f64,
+    stand_pitch: f64,
     qp: qp::Solver,
     pub forces: qp::Solution,
     pub phase: [Phase; 4],
@@ -407,6 +455,23 @@ impl Landing {
         let girdles_m = (hz - fz).abs().max(0.1);
         let roll_inertia = mass * paws.iter().map(|p| (p.x - com.x).powi(2)).sum::<f64>() / 4.0;
         let yaw_inertia = mass * (girdles_m * 0.5).powi(2);
+        // About the across axis (+X: the cat faces −Z) through the centre of mass.
+        let pitch_inertia = standing
+            .tree
+            .links
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let (at, rot, ..) = states[i];
+                let d = at + rot * (l.com - l.origin) - com;
+                let own = bevy::math::DMat3::from_quat(rot)
+                    * l.inertia
+                    * bevy::math::DMat3::from_quat(rot).transpose();
+                l.mass * (d.y * d.y + d.z * d.z) + own.x_axis.x
+            })
+            .sum();
+        let girdle_line = sternum.at(standing, &states).0 - pelvis.at(standing, &states).0;
+        let stand_pitch = girdle_line.y.atan2(-girdle_line.z);
         Self {
             tuning,
             legs,
@@ -418,6 +483,8 @@ impl Landing {
             girdles_m,
             roll_inertia,
             yaw_inertia,
+            pitch_inertia,
+            stand_pitch,
             qp: qp::Solver::default(),
             forces: qp::Solution::default(),
             phase: [Phase::Reach; 4],
@@ -426,6 +493,11 @@ impl Landing {
             recover_from: None,
             t: 0.0,
         }
+    }
+
+    /// Whether either paw under girdle `k` (0 front, 1 rear) stands.
+    fn landed_girdle(&self, k: usize, stance: &[bool; 4]) -> bool {
+        (0..4).any(|l| self.legs[l].fore == (k == 0) && stance[l])
     }
 
     /// Body weight, N.
@@ -455,15 +527,34 @@ impl Landing {
         let paws = self.paws(aba, &states);
         let g = aba.settings.gravity;
         let lead = preactivation_s();
+        let under: [f64; 4] = std::array::from_fn(|l| ground_under(&aba.obstacles, paws[l].0));
+        // The ground the landed fore paws stand on: a hind paw whose own ground is a step below it is below
+        // or behind the ledge's edge, and scrambles (`Phase::Scramble`) rather than reaching for the floor.
+        let fore_top = {
+            let landed: Vec<f64> = (0..4)
+                .filter(|&l| self.legs[l].fore && self.touchdown[l].is_some())
+                .map(|l| under[l])
+                .collect();
+            (!landed.is_empty()).then(|| landed.iter().sum::<f64>() / landed.len() as f64)
+        };
         for (leg, (at, v)) in paws.iter().enumerate() {
-            let down = aba.paw_forces[leg].y > TOUCH_BW * self.weight;
+            let below = !self.legs[leg].fore
+                && fore_top.is_some_and(|top| top - under[leg] > tune.scramble_step_m);
+            match self.phase[leg] {
+                Phase::Reach | Phase::Preactive if below => self.phase[leg] = Phase::Scramble,
+                Phase::Scramble if !below => self.phase[leg] = Phase::Reach,
+                _ => {}
+            }
+            // A scrambling paw's contact is with the face, not ground it stands on.
+            let down = aba.paw_forces[leg].y > TOUCH_BW * self.weight
+                && self.phase[leg] != Phase::Scramble;
             if down && self.touchdown[leg].is_none() {
                 self.touchdown[leg] = Some(self.t);
                 self.phase[leg] = Phase::Absorb;
             }
             if self.phase[leg] == Phase::Reach {
                 // Time to contact: height = fall·t + g·t²/2.
-                let d = (at.y - ground_under(&aba.obstacles, *at)).max(0.0);
+                let d = (at.y - under[leg]).max(0.0);
                 let fall = (-v.y).max(0.0);
                 let tc = (-fall + (fall * fall + 2.0 * g * d).sqrt()) / g;
                 if tc <= lead && fall > 0.5 {
@@ -572,11 +663,74 @@ impl Landing {
         } else {
             -self.mass * 2.0 * wl * com_v.dot(right)
         };
+        // A scrambling hind paw on the face: the force it plans to take from it (`Tuning::scramble_lift_g`),
+        // up, and pressed into the face (the wall's push on it points along the contact's horizontal force,
+        // away from the face) as hard as friction needs to carry that, on the QP's pyramid edge.
+        let edge = f64::from(FRICTION) / std::f64::consts::SQRT_2;
+        let push: [Option<DVec3>; 4] = std::array::from_fn(|leg| {
+            let contact = aba.paw_forces[leg];
+            (self.phase[leg] == Phase::Scramble && contact.length() > TOUCH_BW * self.weight).then(
+                || {
+                    let lift = 0.5 * self.girdles[1].mass * g * (1.0 + tune.scramble_lift_g);
+                    let away = contact.with_y(0.0).try_normalize().unwrap_or(-heading);
+                    DVec3::Y * lift + away * (lift / edge)
+                },
+            )
+        });
+        let pushed = push.iter().flatten().sum::<DVec3>();
         let fore_aft = if self.recover_from.is_some() {
             self.mass * (wl * wl * (support - com).dot(heading) - 2.0 * wl * com_v.dot(heading))
+        } else if stance_count > 0 {
+            // The fore-aft row: the cat's horizontal momentum is stopped over the time the girdles' planned
+            // vertical stop still takes (no less than `Tuning::brake_floor_s`), so the planned deceleration
+            // points back along the centre of mass's velocity, as a landing animal's leg force does (Lee et
+            // al. 2025). Within what friction on the stance paws allows; less what a scrambling paw pushes.
+            let stop = (0..2)
+                .filter(|&k| self.landed_girdle(k, &stance_paws))
+                .filter_map(|k| {
+                    let (_, vy) = girdle[k];
+                    let a = force[k] / self.girdles[k].mass - g;
+                    (vy < 0.0 && a > 0.0).then(|| -vy / a)
+                })
+                .fold(tune.brake_floor_s, f64::max);
+            let want = -self.mass * com_v.dot(heading) / stop - pushed.dot(heading);
+            want.clamp(-edge * f_y, edge * f_y)
         } else {
             0.0
         };
+        // The pitch row: the trunk's pitch from standing (the girdle line's, nose up positive) and its rate,
+        // fed back as a moment, added to the girdles' split. The fore-aft force acts at the paws, below the
+        // centre of mass, so its moment is fixed by the force; the stance paws' vertical forces carry the rest,
+        // as far as their fore-aft spread allows (as the roll row's lateral spread does).
+        let line =
+            self.girdles[0].mark.at(aba, &states).0 - self.girdles[1].mark.at(aba, &states).0;
+        let pitch = line.y.atan2(line.dot(heading)) - self.stand_pitch;
+        let pitch_rate = ang_avg.dot(right);
+        let wp = std::f64::consts::TAU * tune.pitch_hz;
+        // While absorbing only the rate is fed back: the drop releases the cat nose down, and the fore-first
+        // landing that follows is the reference's; recovery returns it to standing.
+        let spring = if self.recover_from.is_none() {
+            0.0
+        } else {
+            wp * wp * pitch
+        };
+        let m_hold = -self.pitch_inertia * (spring + 2.0 * wp * pitch_rate);
+        // The pitch moment per newton of fore-aft force at the paws.
+        let per_newton = (support - com).cross(heading).dot(right);
+        let (dz_min, dz_max) = stance_paws
+            .iter()
+            .enumerate()
+            .filter(|&(_, &b)| b)
+            .map(|(l, _)| (paws[l].0 - com).dot(heading))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), dz| {
+                (lo.min(dz), hi.max(dz))
+            });
+        if stance_count > 0 {
+            let reach = |dz: f64| f_y * (dz - (dz - (dz_min + dz_max) / 2.0) * 0.1);
+            let want = m_pitch + m_hold;
+            let brake_moment = per_newton * fore_aft;
+            m_pitch = want.clamp(reach(dz_min) + brake_moment, reach(dz_max) + brake_moment);
+        }
         let wr = std::f64::consts::TAU * tune.roll_hz;
         // Clamp the requested roll moment to what the vertical forces on the stance paws can
         // carry: asking for more forces the QP to push `com` sideways in the direction of the
@@ -636,7 +790,8 @@ impl Landing {
             moment: (right * m_pitch - heading * m_roll + DVec3::Y * m_yaw).as_vec3(),
             weight: self.weight as f32,
             girdles_m: self.girdles_m as f32,
-            // One lever for every moment axis, as before the per-axis levers.
+            // One lever for every moment axis: #133's stance pitch lever (half the girdle separation) moves the
+            // 0.9 m drop's fore share out of Wang's band.
             pitch_m: self.girdles_m as f32,
             roll_m: self.girdles_m as f32,
             friction: FRICTION,
@@ -694,9 +849,26 @@ impl Landing {
                 }
             }
         }
+        // Speed-scaled hind placement: in flight a hind hip turns so its paw lands v·T_s/2 further ahead than the
+        // reach puts it (Raibert's neutral point), under the centre of mass's path.
+        let ahead = 0.5 * com_v.dot(heading).max(0.0) * tune.stance_s;
         for leg in 0..4 {
             let p = paws[leg].0;
-            let f_paw = solution.forces[leg].as_dvec3();
+            let f_paw = push[leg].unwrap_or(solution.forces[leg].as_dvec3());
+            let place = (!self.legs[leg].fore)
+                .then(|| hip_turn(aba, &states, p, &self.legs[leg], heading, ahead))
+                .flatten();
+            // A scrambling paw off the face reaches for the ledge's edge point, in task space.
+            let scramble = (self.phase[leg] == Phase::Scramble && push[leg].is_none())
+                .then(|| {
+                    let top = fore_top?;
+                    let edge = edge_point(&aba.obstacles, top, p, [paws[0].0, paws[1].0])?;
+                    let r = self.legs[leg].paw.2;
+                    let target = edge + DVec3::Y * r + heading * r;
+                    Some(reach_to(aba, &states, p, &self.legs[leg], heading, target))
+                })
+                .flatten();
+            let mut laws: Vec<(usize, Group, f64, f64, f64)> = Vec::new();
             for &(i, group, role) in &self.legs[leg].hinges {
                 let s = mean_strength(group);
                 let hold = tune.hold * s;
@@ -718,6 +890,14 @@ impl Landing {
                         let (k_limb, target) = if role == Role::Abduction {
                             let l = &aba.tree.links[i];
                             (hold, (self.stand[i] + 2.0 * roll_spread).clamp(l.lo, l.hi))
+                        } else if role == Role::Hip
+                            && let Some(turn) = place
+                        {
+                            let l = &aba.tree.links[i];
+                            (
+                                share * hold,
+                                (role.angle(&tune.reach, self.stand[i]) + turn).clamp(l.lo, l.hi),
+                            )
                         } else {
                             (share * hold, role.angle(&tune.reach, self.stand[i]))
                         };
@@ -731,6 +911,29 @@ impl Landing {
                             role.angle(&tune.crouch, self.stand[i]) + tau / k,
                         )
                     }
+                    Phase::Scramble => {
+                        if push[leg].is_some() {
+                            // On the face: push, extending towards the reach as Absorb does to the crouch.
+                            let k = tune.absorb * s;
+                            (
+                                k,
+                                k * tune.absorb_damping_s,
+                                role.angle(&tune.reach, self.stand[i]) + tau / k,
+                            )
+                        } else {
+                            let l = &aba.tree.links[i];
+                            let step = scramble
+                                .as_ref()
+                                .and_then(|d| d.iter().find(|(j, _)| *j == i))
+                                .map_or(0.0, |(_, dq)| *dq);
+                            let target = if role == Role::Abduction {
+                                self.stand[i]
+                            } else {
+                                (aba.q[i] + step).clamp(l.lo, l.hi)
+                            };
+                            (hold, hold * tune.hold_damping_s, target)
+                        }
+                    }
                     Phase::Recover => {
                         let (t0, _) = self.recover_from.as_ref().expect("recovering");
                         let u = ((self.t - t0) / tune.recover_s).clamp(0.0, 1.0);
@@ -738,6 +941,9 @@ impl Landing {
                         (k, k * tune.hold_damping_s, self.stand[i] + tau / k)
                     }
                 };
+                laws.push((i, group, k, c, theta_eq));
+            }
+            for (i, group, k, c, theta_eq) in laws {
                 aba.drives[i] = Drive::Law {
                     k,
                     c,
@@ -748,4 +954,91 @@ impl Landing {
         }
         self.t += dt;
     }
+}
+
+/// The paw's motion per hinge rate (axis × (paw − hinge)) for each of a leg's sagittal hinges, by link.
+fn sagittal_columns(
+    aba: &Aba,
+    states: &States,
+    paw: DVec3,
+    leg: &Leg,
+) -> Vec<(usize, Role, DVec3)> {
+    leg.hinges
+        .iter()
+        .filter(|h| h.2 != Role::Abduction)
+        .map(|&(i, _, role)| {
+            let (at, rot, ..) = states[i];
+            (i, role, (rot * aba.tree.links[i].axis).cross(paw - at))
+        })
+        .collect()
+}
+
+/// The hip turn, rad, that moves the paw `ahead` m further along `heading` (none for a hip that barely moves it).
+fn hip_turn(
+    aba: &Aba,
+    states: &States,
+    paw: DVec3,
+    leg: &Leg,
+    heading: DVec3,
+    ahead: f64,
+) -> Option<f64> {
+    let (_, _, col) = sagittal_columns(aba, states, paw, leg)
+        .into_iter()
+        .find(|c| c.1 == Role::Hip)?;
+    let per = col.dot(heading);
+    (per.abs() > 0.02).then(|| ahead / per)
+}
+
+/// The edge point of the ledge the fore paws stand on (its top `top`) nearest `paw`: the paw's place clamped
+/// into the ledge's top, at the top's height.
+fn edge_point(obstacles: &[Obstacle], top: f64, paw: DVec3, fore: [DVec3; 2]) -> Option<DVec3> {
+    obstacles
+        .iter()
+        .map(Obstacle::bounds)
+        .find(|b| {
+            (f64::from(b.max.y) - top).abs() < 0.01
+                && fore.iter().any(|f| {
+                    (f64::from(b.min.x)..=f64::from(b.max.x)).contains(&f.x)
+                        && (f64::from(b.min.z)..=f64::from(b.max.z)).contains(&f.z)
+                })
+        })
+        .map(|b| {
+            DVec3::new(
+                paw.x.clamp(f64::from(b.min.x), f64::from(b.max.x)),
+                top,
+                paw.z.clamp(f64::from(b.min.z), f64::from(b.max.z)),
+            )
+        })
+}
+
+/// Damped least squares: each sagittal hinge's turn, rad, by link, that takes the paw towards `target` in the
+/// sagittal plane (along `heading` and up).
+fn reach_to(
+    aba: &Aba,
+    states: &States,
+    paw: DVec3,
+    leg: &Leg,
+    heading: DVec3,
+    target: DVec3,
+) -> Vec<(usize, f64)> {
+    /// The damping, m: keeps the step bounded near a singular (straight) leg [E: paw scale].
+    const DAMPING_M: f64 = 0.02;
+    let cols = sagittal_columns(aba, states, paw, leg);
+    let row = |c: DVec3| [c.dot(heading), c.y];
+    let e = [(target - paw).dot(heading), target.y - paw.y];
+    let (mut a, mut b, mut d) = (DAMPING_M * DAMPING_M, 0.0, DAMPING_M * DAMPING_M);
+    for c in &cols {
+        let r = row(c.2);
+        a += r[0] * r[0];
+        b += r[0] * r[1];
+        d += r[1] * r[1];
+    }
+    let det = a * d - b * b;
+    let w = [(d * e[0] - b * e[1]) / det, (a * e[1] - b * e[0]) / det];
+    cols.iter()
+        .map(|c| {
+            let r = row(c.2);
+            (c.0, r[0] * w[0] + r[1] * w[1])
+        })
+        .collect()
 }

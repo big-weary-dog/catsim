@@ -66,25 +66,21 @@ pub struct Log {
 }
 
 impl Log {
-    /// Logs the substep just taken: `q0`, `qd0` are the hinges' state at its start. A driven hinge's torque
+    /// Logs the substep just taken: `q0` is the hinges' angles at its start. A driven hinge's torque
     /// over its cap is its applied torque (`Aba::drive_torque`) beyond its muscles' cap that way at the
-    /// substep's starting angle and rate, as the solver's own check reads it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn push(
-        &mut self,
-        aba: &mut Aba,
-        cat: &Cat,
-        phase: Phase,
-        t: f64,
-        q0: &[f64],
-        qd0: &[f64],
-        h: f64,
-    ) {
+    /// substep's starting angle and the largest within the solve's residual of its end rate, the other
+    /// hinges at the substep's starting rates (`Aba::cap_rates`), as the solver bounds its motor rows.
+    pub fn push(&mut self, aba: &mut Aba, cat: &Cat, phase: Phase, t: f64, q0: &[f64], h: f64) {
         let over_cap = (0..aba.n())
             .map(|i| match aba.drives[i] {
                 Drive::Law { group: Some(_), .. } => {
                     let tau = aba.drive_torque[i];
-                    (tau.abs() - cat.cap(&*aba.caps, i, tau, q0[i], qd0[i])).max(0.0)
+                    let slack = aba.residual + 1e-9;
+                    let cap = [aba.qd[i] - slack, aba.qd[i] + slack]
+                        .map(|w| cat.cap(&*aba.caps, i, tau, q0[i], w, aba.cap_rates()))
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    (tau.abs() - cap).max(0.0)
                 }
                 _ => 0.0,
             })
@@ -322,6 +318,11 @@ pub struct Landing {
     pub upright: f64,
     /// The fore paws' most horizontal travel over the run's last `SETTLED_S`, m.
     pub slide: f64,
+    /// The fore paws' mean lead over the hind paws' at the end, and standing as the run began, m: with no
+    /// step to walk them apart, a stance much shorter than standing's is a hunch (reported, not scored: no
+    /// plan found lands spread and stays upright; REPORT.md).
+    pub spread: f64,
+    pub stance: f64,
 }
 
 /// The run's last this long counts as settled on the ledge, s.
@@ -335,6 +336,15 @@ pub const SLIDE_M: f64 = 0.01;
 pub const COM_OVER_M: f64 = 0.1;
 /// Upright: the trunk's up axis at least this close to vertical [E: 37°].
 pub const UPRIGHT: f64 = 0.8;
+/// Not hunched: the paws' fore–hind spread at least this share of standing's [E].
+pub const SPREAD_SHARE: f64 = 0.8;
+
+impl Landing {
+    /// Whether the end stance is a hunch: the paws' spread under `SPREAD_SHARE` of standing's.
+    pub fn hunched(&self) -> bool {
+        self.spread < SPREAD_SHARE * self.stance
+    }
+}
 
 impl Landing {
     /// The end of `log` against a ledge `height` m tall whose near face is at z = `face` (the cat faces −Z).
@@ -353,7 +363,11 @@ impl Landing {
                 slide = slide.max(p.distance(at[0]));
             }
         }
+        // The cat faces −Z: the fore paws lead at the lesser z.
+        let lead = |p: &[DVec3; 4]| 0.5 * (p[2].z + p[3].z - p[0].z - p[1].z);
         Self {
+            spread: lead(&end.paw_at),
+            stance: lead(&s[0].paw_at),
             sole: std::array::from_fn(|leg| end.paw_at[leg].y - radii[leg] - height),
             behind: std::array::from_fn(|leg| face - end.paw_at[leg].z),
             com_over: end.com.y - height,
@@ -410,7 +424,7 @@ pub fn extensor_torques(cat: &Cat, deg: [f64; 3], rate: [f64; 3]) -> [(f64, f64)
         let theta = cat.theta(i, deg[k]);
         // Opening is − hinge rate where + closes the joint.
         let sign = (cat.included(i, 1.0) - cat.included(i, 0.0)).signum();
-        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k]);
+        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k], &[]);
         (cap, hill_tau)
     })
 }
