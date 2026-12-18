@@ -332,9 +332,55 @@ fn caps_against_hill() {
 #[test]
 #[ignore = "a measurement"]
 fn hill_work_budget() {
+    let cat = Cat::new(&crate::physcat::aba::model::Tree::anatomy31());
+    let v = 3.43;
+    let needed = |t: f64| 0.5 * cat.mass * v * v + cat.mass * 9.81 * 0.5 * v * t;
+    eprintln!(
+        "BUDGET mass {:.2} kg; needed ½mv² {:.1} J",
+        cat.mass,
+        0.5 * cat.mass * v * v
+    );
+    for t in [0.10, 0.15, 0.25, 0.40] {
+        for start in [Start::Iso, Start::Quasi, Start::Preload, Start::Counter] {
+            let w = unit_work(&cat, t, start);
+            eprintln!(
+                "BUDGET T {t:.2} {:7}: two legs {:.1} J (hip {:.1} knee {:.1} ankle {:.1}; tendon stored at start {:.2} J) against {:.1} J: {:.0}%",
+                format!("{start:?}").to_lowercase(),
+                w.total,
+                w.joints[0],
+                w.joints[1],
+                w.joints[2],
+                w.stored,
+                needed(t),
+                100.0 * w.total / needed(t)
+            );
+        }
+    }
+}
+
+/// How a budget's hind units start the extension: `Iso` at isometric force all the way (no
+/// force–velocity loss: the ceiling); `Quasi` at their equilibrium at the extension's rate; `Preload` held
+/// in the crouch for 0.3 s first; `Counter` from standing down to the crouch in 0.2 s first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Start {
+    Iso,
+    Quasi,
+    Preload,
+    Counter,
+}
+
+/// Both hind legs' muscle–tendon work, J, along the reference's extension (crouch 90°, 45°, 80° to
+/// take-off 175°, 160°, 150°) over `t` s, every unit whose MTU shortens fully excited: in all, and at the
+/// hip, knee and ankle; and the tendons' energy at the start.
+struct Work {
+    total: f64,
+    joints: [f64; 3],
+    stored: f64,
+}
+
+fn unit_work(cat: &Cat, t: f64, start: Start) -> Work {
     use crate::physcat::hill::{self, geometry::Joint as HJ, mtu::MtuState};
     let model = hill::model();
-    let cat = Cat::new(&crate::physcat::aba::model::Tree::anatomy31());
     let stand: [f64; 3] = [Joint::Hip, Joint::Knee, Joint::Ankle].map(|j| {
         let i = cat.joint(j, "l");
         cat.included(i, cat.standing[i])
@@ -352,98 +398,125 @@ fn hill_work_budget() {
         std::array::from_fn::<f64, 3, _>(|k| a[k] + (b[k] - a[k]) * s)
     };
     let (crouch, take_off) = ([90.0, 45.0, 80.0], [175.0, 160.0, 150.0]);
-    let v = 3.43;
-    let needed = |t: f64| 0.5 * cat.mass * v * v + cat.mass * 9.81 * 0.5 * v * t;
-    eprintln!(
-        "BUDGET mass {:.2} kg; needed ½mv² {:.1} J",
-        cat.mass,
-        0.5 * cat.mass * v * v
-    );
-    for t in [0.10, 0.15, 0.25, 0.40] {
-        for start in ["iso", "quasi", "preload", "counter"] {
-            let n = 2000;
-            let mut joint_work = [0.0; 3];
-            let mut stored = 0.0;
-            let mut total = 0.0;
-            for m in model.muscles.iter().filter(|m| m.hind) {
-                let (l0, l1) = (m.length(&pose(crouch)), m.length(&pose(take_off)));
-                let u = if l1 < l0 { 1.0 } else { 0.0 };
-                let mut st = MtuState::settled(model, m, l0, u);
-                match start {
-                    "preload" => st.step(model, m, l0, l0, u, 0.3),
-                    "counter" => {
-                        let ls = m.length(&pose(stand));
-                        st = MtuState::settled(model, m, ls, u);
-                        let k = 400;
-                        for i in 0..k {
-                            let (a, b) = (i as f64 / k as f64, (i + 1) as f64 / k as f64);
-                            st.step(
-                                model,
-                                m,
-                                m.length(&pose(lerp(stand, crouch, a))),
-                                m.length(&pose(lerp(stand, crouch, b))),
-                                u,
-                                0.2 / k as f64,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-                let tendon = |st: &MtuState, l: f64| {
-                    // Elastic energy: ∫ F dℓ over the tendon's stretch, by the trapezoid rule.
-                    let lt = l - st.x;
-                    let k = 200;
-                    (0..k)
-                        .map(|i| {
-                            let a = m.tendon_slack + (lt - m.tendon_slack) * i as f64 / k as f64;
-                            let b =
-                                m.tendon_slack + (lt - m.tendon_slack) * (i + 1) as f64 / k as f64;
-                            0.5 * (m.tendon_force(&model.passive, a)
-                                + m.tendon_force(&model.passive, b))
-                                * (b - a)
-                        })
-                        .sum::<f64>()
-                        .max(0.0)
-                };
-                stored += tendon(&st, l0);
-                for i in 0..n {
-                    let (a, b) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
-                    let (qa, qb) = (
-                        pose(lerp(crouch, take_off, a)),
-                        pose(lerp(crouch, take_off, b)),
+    let n = 2000;
+    let mut joint_work = [0.0; 3];
+    let mut stored = 0.0;
+    let mut total = 0.0;
+    for m in model.muscles.iter().filter(|m| m.hind) {
+        let (l0, l1) = (m.length(&pose(crouch)), m.length(&pose(take_off)));
+        let u = if l1 < l0 { 1.0 } else { 0.0 };
+        let mut st = MtuState::settled(model, m, l0, u);
+        match start {
+            Start::Preload => st.step(model, m, l0, l0, u, 0.3),
+            Start::Counter => {
+                let ls = m.length(&pose(stand));
+                st = MtuState::settled(model, m, ls, u);
+                let k = 400;
+                for i in 0..k {
+                    let (a, b) = (i as f64 / k as f64, (i + 1) as f64 / k as f64);
+                    st.step(
+                        model,
+                        m,
+                        m.length(&pose(lerp(stand, crouch, a))),
+                        m.length(&pose(lerp(stand, crouch, b))),
+                        u,
+                        0.2 / k as f64,
                     );
-                    let (la, lb) = (m.length(&qa), m.length(&qb));
-                    let quasi = start == "quasi" || start == "iso";
-                    let f0 = if quasi {
-                        let rate = if start == "iso" { 0.0 } else { n as f64 / t };
-                        let qd = std::array::from_fn::<f64, 5, _>(|j| (qb[j] - qa[j]) * rate);
-                        m.equilibrium(&model.passive, la, m.speed(&qa, &qd), u)
-                            .force
-                    } else {
-                        st.force(model, m, la)
-                    };
-                    if !quasi {
-                        st.step(model, m, la, lb, u, t / n as f64);
-                    }
-                    let f1 = if quasi { f0 } else { st.force(model, m, lb) };
-                    let f = 0.5 * (f0 + f1);
-                    total += f * (la - lb);
-                    for (k, hj) in [HJ::Hip, HJ::Knee, HJ::Ankle].into_iter().enumerate() {
-                        joint_work[k] += f * m.arm(hj, &qa) * (qb[k] - qa[k]);
-                    }
                 }
             }
-            eprintln!(
-                "BUDGET T {t:.2} {start:7}: two legs {:.1} J (hip {:.1} knee {:.1} ankle {:.1}; tendon stored at start {:.2} J) against {:.1} J: {:.0}%",
-                2.0 * total,
-                2.0 * joint_work[0],
-                2.0 * joint_work[1],
-                2.0 * joint_work[2],
-                2.0 * stored,
-                needed(t),
-                100.0 * 2.0 * total / needed(t)
-            );
+            Start::Iso | Start::Quasi => {}
         }
+        let tendon = |st: &MtuState, l: f64| {
+            // Elastic energy: ∫ F dℓ over the tendon's stretch, by the trapezoid rule.
+            let lt = l - st.x;
+            let k = 200;
+            (0..k)
+                .map(|i| {
+                    let a = m.tendon_slack + (lt - m.tendon_slack) * i as f64 / k as f64;
+                    let b = m.tendon_slack + (lt - m.tendon_slack) * (i + 1) as f64 / k as f64;
+                    0.5 * (m.tendon_force(&model.passive, a) + m.tendon_force(&model.passive, b))
+                        * (b - a)
+                })
+                .sum::<f64>()
+                .max(0.0)
+        };
+        stored += tendon(&st, l0);
+        for i in 0..n {
+            let (a, b) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+            let (qa, qb) = (
+                pose(lerp(crouch, take_off, a)),
+                pose(lerp(crouch, take_off, b)),
+            );
+            let (la, lb) = (m.length(&qa), m.length(&qb));
+            let quasi = matches!(start, Start::Quasi | Start::Iso);
+            let f0 = if quasi {
+                let rate = if start == Start::Iso {
+                    0.0
+                } else {
+                    n as f64 / t
+                };
+                let qd = std::array::from_fn::<f64, 5, _>(|j| (qb[j] - qa[j]) * rate);
+                m.equilibrium(&model.passive, la, m.speed(&qa, &qd), u)
+                    .force
+            } else {
+                st.force(model, m, la)
+            };
+            if !quasi {
+                st.step(model, m, la, lb, u, t / n as f64);
+            }
+            let f1 = if quasi { f0 } else { st.force(model, m, lb) };
+            let f = 0.5 * (f0 + f1);
+            total += f * (la - lb);
+            for (k, hj) in [HJ::Hip, HJ::Knee, HJ::Ankle].into_iter().enumerate() {
+                joint_work[k] += f * m.arm(hj, &qa) * (qb[k] - qa[k]);
+            }
+        }
+    }
+    Work {
+        total: 2.0 * total,
+        joints: joint_work.map(|w| 2.0 * w),
+        stored: 2.0 * stored,
+    }
+}
+
+/// J0 (design `catsim-physcat-jump.md` §8): the take-off the Hill caps allow, read with both joints' rates
+/// (`CapModel::caps_moving`): a max-effort search of the QP push (`launch::Push`) from standing on flat
+/// ground. Prints the best take-off, its rise, and the push's efficiency: the energy
+/// the centre of mass gained from the crouch's lowest to take-off (½mv² + m·g·Δy) over the hind units'
+/// work ceiling (`unit_work`, isometric). `JUMP_GENS` generations each (default 100); `JUMP_TAG` labels
+/// the printed rows, so runs on other cap data (the sensitivity table) read side by side.
+#[test]
+#[ignore = "a measurement"]
+fn capability() {
+    let gens: usize = std::env::var("JUMP_GENS").map_or(100, |s| s.parse().expect("a number"));
+    let tag = std::env::var("JUMP_TAG").unwrap_or_else(|_| "baseline".into());
+    let cat = Cat::new(&crate::physcat::aba::model::Tree::anatomy31());
+    let ceiling = unit_work(&cat, 0.15, Start::Iso).total;
+    let at_015 = unit_work(&cat, 0.15, Start::Quasi).total;
+    {
+        let mode = "qp";
+        let (plan, j) = max_effort(None, gens);
+        summary(&format!("{tag} {mode}"), &plan, &j);
+        let Some(l) = &j.launch else {
+            eprintln!("CAPABILITY {tag} {mode}: no take-off");
+            return;
+        };
+        let gained = 0.5 * cat.mass * l.speed().powi(2)
+            + cat.mass * 9.81 * (l.takeoff_height - l.crouch_height);
+        eprintln!(
+            "CAPABILITY {tag} {mode}: speed {:.2} m/s (vy {:.2}, angle {:.0}°), rise {:.3} m, launch {:.3} s, \
+             peak hind GRF {:.2} BW; energy {:.1} J of a {:.1} J ceiling ({:.0}%; {:.1} J at 0.15 s)",
+            l.speed(),
+            l.velocity.y,
+            l.angle(),
+            l.rise,
+            l.duration,
+            l.peak_hind_grf,
+            gained,
+            ceiling,
+            100.0 * gained / ceiling,
+            at_015
+        );
     }
 }
 
@@ -602,5 +675,37 @@ fn hop_stroke() {
     eprintln!(
         "STROKE reference kinematics: 23 m/s^2 for 0.15 s from rest = {:.3} m",
         0.5 * 23.0 * 0.15 * 0.15
+    );
+}
+
+/// J1's first ledge (design `catsim-physcat-jump.md` §8): `Plan::ledge_25` jumps onto a 0.25 m ledge and
+/// stays on it, every drive within its muscles' cap. With it, the invariants this run can read: the rise
+/// matches the take-off's v_y²/2g within 3% (G1c), the hind ground force's peak over mean is a single push's
+/// 1.3–2.0 (G2a), and the fore paws leave before the hind (G3d).
+#[test]
+fn onto_ledge_25() {
+    let j = jump(Plan::ledge_25(), 0.25, None).expect("a run");
+    let l = j.launch.expect("a take-off");
+    let landing = j.landing.expect("a ledge");
+    assert_eq!(landing.violation(), 0.0, "not on the ledge: {landing:?}");
+    assert!(
+        l.worst_over_cap < 1e-6,
+        "{} is {} N·m over its cap",
+        j.ctl.cat.names[l.worst_link],
+        l.worst_over_cap
+    );
+    let ballistic = l.velocity.y.powi(2) / (2.0 * 9.81);
+    assert!(
+        (l.rise - ballistic).abs() <= 0.03 * ballistic,
+        "rise {} against v_y²/2g {ballistic}",
+        l.rise
+    );
+    let shape = l.peak_hind_grf / l.mean_hind_grf;
+    assert!((1.3..=2.0).contains(&shape), "peak / mean hind GRF {shape}");
+    assert!(
+        l.fore_off < l.duration,
+        "fore paws off at {} s, take-off at {} s",
+        l.fore_off,
+        l.duration
     );
 }
