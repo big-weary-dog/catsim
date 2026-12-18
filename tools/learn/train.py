@@ -112,6 +112,39 @@ def mlp(i, o, h=(512, 256, 128)):
     return nn.Sequential(*layers)
 
 
+def mirror_maps(info, dev):
+    """The left-right mirror (x → −x) of an observation and an action, as (index, sign) pairs: obs_m =
+    obs[:, i] * sign. Hinges swap side by name (`_l` ↔ `_r`): the body mirrors its ab/adduction axes per
+    side, so no hinge angle changes sign. In the trunk frame gravity's and velocity's x flip, the angular
+    velocity's y and z (a pseudovector); paws swap LF ↔ RF, LH ↔ RH; swapping sides is half a stride on the
+    clock (offsets LH 0, LF ¼, RH ½, RF ¾), so its sin and cos flip; the heading's sin flips."""
+    names = info["hinges"]
+    swap = lambda n: n[:-2] + {"_l": "_r", "_r": "_l"}[n[-2:]] if n[-2:] in ("_l", "_r") else n
+    hp = [names.index(swap(n)) for n in names]
+    nh = len(names)
+    idx = list(range(10))
+    sign = [-1, 1, 1, -1, 1, 1, 1, -1, -1, 1]
+    for base in (10, 10 + nh):
+        idx += [base + j for j in hp]
+        sign += [1] * nh
+    b = 10 + 2 * nh
+    idx += [b + j for j in (1, 0, 3, 2)]
+    sign += [1] * 4
+    idx += [b + 4, b + 5]
+    sign += [-1, -1]
+    b += 6
+    idx += [b + j for j in hp]
+    sign += [1] * nh
+    b += nh
+    idx += [b, b + 1, b + 2]
+    sign += [1, -1, 1]
+    assert len(idx) == info["obs"], (len(idx), info["obs"])
+    ai = hp + [nh + j for j in hp]
+    assert len(ai) == info["act"]
+    t = lambda x: torch.tensor(x, device=dev)
+    return (t(idx), t(sign).float()), (t(ai), torch.ones(len(ai), device=dev))
+
+
 def load_net(net, sd):
     """Loads a checkpoint's weights into `net`, which may observe more than it did: new inputs (at the end)
     start normalised as N(0, 1) and with zero weights into the first layers, so the policy acts as before."""
@@ -197,6 +230,7 @@ def main():
 
     envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(round(a.episode * 60))))
     names = envs.info["terms"]
+    mo, ma = mirror_maps(envs.info, dev)
     dt = envs.info["dt"]
     net = ActorCritic(envs.no, envs.na).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=3e-4)
@@ -224,7 +258,7 @@ def main():
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start = time.time()
     env_time = 0.0
-    gamma, lam = 0.99, 0.95
+    gamma, lam = stage.get("gamma", 0.99), 0.95
 
     for it in range(start_it, a.iters):
         if time.time() - t_start > a.hours * 3600:
@@ -299,6 +333,12 @@ def main():
                 vl = torch.max((v - fr[idx]) ** 2, (v_clip - fr[idx]) ** 2).mean()
                 ent = d.entropy().sum(-1).mean()
                 loss = pg + 1.0 * vl - 0.003 * ent
+                if stage.get("mirror", 0.0) > 0:
+                    # Symmetry loss (Yu, Turk and Liu 2018): the mean action of the mirrored state, mirrored
+                    # back, should be this state's.
+                    o_m = fo[idx][:, mo[0]] * mo[1]
+                    mu_m = net.dist(o_m).mean[:, ma[0]] * ma[1]
+                    loss = loss + stage["mirror"] * ((mu_m - d.mean) ** 2).sum(-1).mean()
                 opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)

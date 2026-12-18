@@ -142,6 +142,19 @@ def main():
         "control_steps": int(chk[3]),
         "lowest_non_paw_link_over_floor_m": round(float(chk[10]), 4),
     }
+    # The plan's pass criterion (designs/catsim-physcat-learned-walk.md); run with --noise 100.
+    stride = summary["table_stride_hz"]
+    summary["pass"] = {
+        "no_falls": summary["falls"] == 0,
+        "speed": summary["mean_speed"] >= 0.75 * v_ask,
+        "heading_20deg": summary["mean_final_heading_deg"] <= 20.0,
+        "every_leg_steps": min(summary["steps_per_s"].values()) >= 0.85 * stride,
+        "no_body_on_floor": summary["lowest_non_paw_link_over_floor_m"] >= 0.005
+        and summary["control_steps_with_non_paw_floor_contact"] < 0.01 * n * steps,
+        "torque_and_forces": summary["worst_tau_over_cap"] <= 1.02 and summary["outside_forces_applied"] == 0,
+        "start_noise_0_1": a.noise >= 100,
+    }
+    summary["passes"] = all(summary["pass"].values())
     print(json.dumps(summary, indent=1))
     if a.out:
         json.dump({"summary": summary, "cats": per}, open(a.out, "w"), indent=1)

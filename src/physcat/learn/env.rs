@@ -54,14 +54,15 @@ const TERMS: [&str; 15] = [
     "contact_ok",   // share of paws whose contact matches the walk's phase (a soft style prior)
     "speed_ask",    // the asked speed, m/s
     "slip",         // Σ over loaded paws of the paw's horizontal speed, m/s
-    "air",          // Σ over paws touching down this step of (its swing time − `SWING_S`), s
-    "heading",      // cos of the trunk's yaw from the start heading
+    "air", // Σ over paws touching down this step of (its swing time, at most the walk's, − `SWING_S`), s
+    "heading", // cos of the trunk's yaw from the start heading
     "stance_speed", // Σ over paws in the clock's stance window of the paw's horizontal speed, m/s
     "swing_load", // Σ over paws in the clock's swing window of their load, body weights (each ≤ 1)
 ];
 
-/// The swing a touchdown is rewarded beyond: a 0.4 m/s walk's swing is about 0.3 of a 0.93 s stride [E].
-const SWING_S: f64 = 0.2;
+/// The swing a touchdown is rewarded beyond. The reward stops at the walk's own swing ((1 − duty)/f: 0.22 s
+/// fore, 0.28 s hind at 0.4 m/s), so a longer swing (a trot's, a held paw) earns no more than the walk's.
+const SWING_S: f64 = 0.15;
 /// A paw is down when it carries more than this share of body weight.
 const DOWN: f32 = 0.05;
 
@@ -325,6 +326,7 @@ impl Env {
         let offsets = [0.25, 0.75, 0.0, 0.5]; // LEGS order: LF, RF, LH, RH
         let mut ok = 0.0;
         let mut stance_phase = [false; 4];
+        let mut swing_max = [0.0; 4];
         for (leg, off) in offsets.iter().enumerate() {
             let ph = (self.phase - off + 1.0).fract();
             let duty = if leg < 2 {
@@ -334,6 +336,7 @@ impl Env {
             };
             let stance = ph < duty;
             stance_phase[leg] = stance;
+            swing_max[leg] = (1.0 - duty) / freq;
             let down = loads[leg] > DOWN;
             ok += f64::from(u8::from(stance == down)) * 0.25;
         }
@@ -355,7 +358,7 @@ impl Env {
             if down {
                 slip += v_paw.x.hypot(v_paw.z);
                 if !self.was_down[leg] {
-                    air += self.air[leg] - SWING_S;
+                    air += self.air[leg].min(swing_max[leg]) - SWING_S;
                 }
                 self.air[leg] = 0.0;
             } else {
