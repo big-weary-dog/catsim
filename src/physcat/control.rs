@@ -62,6 +62,20 @@ pub const POSTURAL_DELAY_S: f32 = 0.050;
 /// and the trunk shared one, kept for the trunk while the walk's gains change the legs'. Standing, the lumbar
 /// takes the gains' own `stance_damping_s`.
 pub const LUMBAR_DAMPING_S: f32 = 0.0775;
+/// The walk's stance tracking stiffness toward the reference curve, per rad, as a share of isometric strength
+/// [E]: on top of the stance law's Jᵀ F, so the curve's sweep drives the body forward.
+pub const TRACK_STANCE_PER_RAD: f32 = 1.0;
+/// The walk's swing stiffness, per rad of strength [E: measured]: gait-start found a swing paw that never
+/// lifts at the gains' 0.027 and lifts and tracks at 0.3.
+pub const WALK_SWING_PER_RAD: f32 = 0.3;
+/// The walk's placement capture share: the design's 1.0, a step at the capture point.
+pub const WALK_CAPTURE: f32 = 1.0;
+/// The walk's swing apex, m: inside the reference's walk paw clearance band, 0.01–0.04 m.
+pub const WALK_CLEARANCE_M: f32 = 0.02;
+/// The walk's lateral loop, Hz and damping ratio [E]: the shift over the start's tripod in well under a
+/// second (the gains' 0.25 Hz took 3 s).
+pub const WALK_LATERAL_HZ: f32 = 1.0;
+pub const WALK_LATERAL_ZETA: f32 = 0.7;
 /// The window the start's lead is chosen over: the least mean n̂ (coupling amendment §4.2 step 1).
 const LEAD_WINDOW_S: f32 = 0.100;
 /// An exact tie in the lead's load breaks hind before fore, then left before right (§4.2 step 1, [E]).
@@ -194,6 +208,22 @@ impl Gains {
             && self.swing_damping_s <= MAX_DAMPING_S
             && slowest_decay(self.height_hz, self.height_zeta) >= TRUNK_DECAY_MIN
             && slowest_decay(self.pitch_hz, self.pitch_zeta) >= TRUNK_DECAY_MIN
+    }
+
+    /// These gains as the walk runs them: placement at the capture point, a cat's swing apex and swing
+    /// stiffness, and a lateral loop fast enough to shift the stand over a tripod (`WALK_*`). The stand keeps
+    /// its own: G1, the pushes and the get-up don't see these.
+    pub fn walking(self) -> Self {
+        Self {
+            capture: knob("capture", WALK_CAPTURE),
+            clearance_m: knob("clearance", WALK_CLEARANCE_M),
+            swing_stiffness: knob("swing", WALK_SWING_PER_RAD),
+            lateral_hz: knob("lat_hz", WALK_LATERAL_HZ),
+            lateral_zeta: knob("lat_z", WALK_LATERAL_ZETA),
+            drive_p: knob("drive_p", self.drive_p),
+            drive_i: knob("drive_i", self.drive_i),
+            ..self
+        }
     }
 
     /// These gains with the height and pitch loops' frequencies raised (each ζ kept) until their slowest
@@ -762,7 +792,7 @@ impl Controller {
     /// One step: commands for every segment's hinge (index by segment; `None` for the rear half).
     pub fn step(&mut self, sensed: &Sensed, intent: Intent) -> Vec<Option<Command>> {
         let body = &*BODY;
-        let g = self.gains;
+        let g = self.gains_for(intent);
         let dt = 1.0 / PHYSICS_HZ as f32;
         let s = &sensed.segments;
 
@@ -971,7 +1001,18 @@ impl Controller {
         // The plan (design §6.1): per-paw half-sines and their moment, undelayed; the planned height and
         // pitch read at the delayed phase. It runs once every leg has stepped since idle; until then the
         // height loop carries m·g itself (the gravity switch).
-        let running = self.gait.plan_running();
+        // The hybrid walk (Coros et al. 2011 after the balance-design report's option 3): asked to walk with
+        // the rhythm running, the legs track the measured joint curves on the gait clock and the QP gives
+        // only gravity compensation and the balance loops' forces, no planned stride wrench.
+        let tracking = intent.speed > 0.0 && !self.gait.idle();
+        let reference = match self.gait.graph() {
+            Graph::Walk => Some(super::walkref::get(super::walkref::Gait::Walk)),
+            Graph::Trot => Some(super::walkref::get(super::walkref::Gait::Trot)),
+            Graph::Gallop => None,
+        };
+        let tracking = tracking && reference.is_some() && knob("off", 0.0) == 0.0;
+        let stride_m = self.v_ref * self.gait.timing().period_s as f32;
+        let running = self.gait.plan_running() && !tracking;
         let v_g = self.gait.v_g() as f32;
         let timing = self.gait.timing();
         self.plan = if running {
@@ -991,7 +1032,11 @@ impl Controller {
             // Each paw's planned load where the paw stands. The plan's own model (the girdle arm, the paw
             // carried back at v_g over its stance) asks a moment the stance can't make once a paw is off it:
             // a fore 0.2 m short asked LF for the whole moment, and the QP gave up the lateral force for it.
-            let f = self.gait.planned_load(leg) as f32 * m * G;
+            let f = if tracking {
+                0.0
+            } else {
+                self.gait.planned_load(leg) as f32 * m * G
+            };
             ff_force += f;
             ff_moment += f * (contact_of(leg) - com).dot(heading);
         }
@@ -1279,10 +1324,25 @@ impl Controller {
                         })
                         .collect();
                     let posture = null_space(&columns, &pull);
+                    // Walking, a leg that touched down from a swing tracks its curve's stance: the reference's
+                    // sweep is the push. A leg planted since the stand holds its stand.
+                    let tracked: Vec<(usize, f32)> = match (tracking.then_some(reference).flatten(), legs[leg]) {
+                        (Some(r), Leg::Stance { t_st, s_st }) if t_st.is_finite() => {
+                            let d = r.duty[usize::from(LEGS[leg].1 == Limb::Hind)];
+                            let u = s_st.clamp(0.0, 1.0) as f32 * d;
+                            super::walkref::set_points(r, &self.standing_angles, leg, u, stride_m).to_vec()
+                        }
+                        _ => Vec::new(),
+                    };
                     for (j, &seg) in segs.iter().enumerate() {
                         let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
-                        cmd.theta_eq = hinge_angle(body, s, seg).0
-                            + (lever(seg, contact).dot(force) + weight(seg) + posture[j]) / cmd.k;
+                        let theta = hinge_angle(body, s, seg).0;
+                        let track = tracked.iter().find(|(t, _)| *t == seg).map_or(0.0, |(_, want)| {
+                            knob("stance", TRACK_STANCE_PER_RAD) * strength(seg) * (want - theta)
+                        });
+                        cmd.theta_eq = theta
+                            + (lever(seg, contact).dot(force) + weight(seg) + posture[j] + track)
+                                / cmd.k;
                         cmd.theta_dot_ref = rates[j];
                         if self.undamped {
                             cmd.c = 0.0;
@@ -1299,7 +1359,27 @@ impl Controller {
             let t_stance = timing.stance_s[leg] as f32;
             let (target, aim) = self.swing_target(s, leg, trunk, intent, r, s01, left, t_stance);
             self.planned[leg] = aim - Vec3::Y * (r - TOUCHDOWN_SINK_M);
-            let set = leg_ik(body, s, leg, target, asked && !super::trunk_tilted(s));
+            let mut set = leg_ik(body, s, leg, target, asked && !super::trunk_tilted(s));
+            // Walking: the swing follows its curve, the paw carried to the placement target by the difference
+            // between the target's IK and the curve's touchdown pose, eased in over the swing (Coros 2011's
+            // swing with its placement feedback). The ab/adduction hinge, which no curve has, keeps the IK's.
+            if let Some(r) = tracking.then_some(reference).flatten() {
+                let d = r.duty[usize::from(LEGS[leg].1 == Limb::Hind)];
+                let u = d + s01.clamp(0.0, 1.0) * (1.0 - d);
+                let now = super::walkref::set_points(r, &self.standing_angles, leg, u, stride_m);
+                let landing = super::walkref::set_points(r, &self.standing_angles, leg, 1.0, stride_m);
+                let placed = leg_ik(body, s, leg, aim, !super::trunk_tilted(s));
+                let ease = s01.clamp(0.0, 1.0);
+                let ease = ease * ease * (3.0 - 2.0 * ease);
+                for (k, &seg) in segs.iter().enumerate() {
+                    if let (Some((_, at)), Some((_, end))) = (
+                        now.iter().find(|(t, _)| *t == seg),
+                        landing.iter().find(|(t, _)| *t == seg),
+                    ) {
+                        set[k] = at + ease * (placed[k] - end);
+                    }
+                }
+            }
             let (proximal, distal) = match LEGS[leg].1 {
                 Limb::Fore => (segs[2], segs[3]),
                 Limb::Hind => (segs[1], segs[3]),
@@ -1346,6 +1426,16 @@ impl Controller {
         out
     }
 
+    /// The gains this step runs on: the stand's, or asked to walk, the walk's own placement, swing and
+    /// lateral loop (`Gains::walking`).
+    fn gains_for(&self, intent: Intent) -> Gains {
+        if intent.speed > 0.0 {
+            self.gains.walking()
+        } else {
+            self.gains
+        }
+    }
+
     /// The gallop's epaxial feedforward on the lumbar hinge now, N·m, + extending (design §5): `tau_ext`
     /// over [td_trail − 95 ms, td_trail + 105 ms], `tau_flex` the rest of the stride, each within the hinge's
     /// τmax that way; td_trail is the stride's first hind touchdown. 0 outside the gallop graph.
@@ -1385,7 +1475,7 @@ impl Controller {
         t_stance: f32,
     ) -> (Vec3, Vec3) {
         let body = &*BODY;
-        let g = self.gains;
+        let g = self.gains_for(intent);
         let girdle = body.girdle(leg);
         // The paw's standing place under its girdle, turned with the trunk's yaw.
         let rest_offset = self.standing_paws[leg] - body.segments[girdle].origin;
@@ -2087,4 +2177,17 @@ mod tests {
         s[i].rot = Quat::from_rotation_x(0.3);
         assert!((hinge_angle(&BODY, &s, i).0 - 0.3).abs() < 1e-5);
     }
+}
+
+// SCRATCH: experiment knobs, `HW=key=value,...`.
+pub(crate) fn knob(key: &str, default: f32) -> f32 {
+    static K: LazyLock<Vec<(String, f32)>> = LazyLock::new(|| {
+        std::env::var("HW")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.parse().expect("knob")))
+            .collect()
+    });
+    K.iter().find(|(k, _)| k == key).map_or(default, |(_, v)| *v)
 }

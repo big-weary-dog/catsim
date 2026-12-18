@@ -370,6 +370,8 @@ pub struct Scheduler {
     offset: f64,
     idle: bool,
     recovery: Option<Recovery>,
+    /// A walk lift waited on its stability hold last step (`stable`): asked to walk, the clock stalls.
+    holding: bool,
     legs: [LegState; 4],
     events: Vec<Logged>,
 }
@@ -403,6 +405,7 @@ impl Scheduler {
             mirror: false,
             offset: 0.0,
             idle: true,
+            holding: false,
             recovery: None,
             legs: [leg; 4],
             events: Vec::with_capacity(16),
@@ -560,7 +563,25 @@ impl Scheduler {
         }
 
         self.switch_graph();
-        self.phi += dt / self.timing().period_s;
+        // A walk asked for (not a push's recovery step) stalls its clock while a lift waits on its stability
+        // hold: Φ and every stance's and idle exit's timer stand still, so the held lift keeps its place in the
+        // pattern and the others don't run on without it (the balance report's option 1; McGhee & Frank 1968's
+        // free gait).
+        if std::mem::take(&mut self.holding)
+            && sensed.v_star > 0.0
+            && self.graph == Graph::Walk
+            && super::control::knob("stall", 1.0) > 0.0
+        {
+            for l in &mut self.legs {
+                match &mut l.state {
+                    State::Stance(st) => st.t_td += dt,
+                    State::Planted { lift: Some(p) } => p.earliest += dt,
+                    _ => {}
+                }
+            }
+        } else {
+            self.phi += dt / self.timing().period_s;
+        }
         let stopping = self.v_g < TABLE.start_mps();
         for leg in 0..4 {
             self.step_leg(leg, dt, sensed, stopping);
@@ -669,7 +690,13 @@ impl Scheduler {
         }
         let since = *from.get_or_insert(self.t);
         let wait_s = self.t - since;
-        let go = margin >= LIFT_MARGIN_M || wait_s >= LIFT_HOLD_MAX_S - half;
+        let cap = if sensed.v_star > 0.0 {
+            f64::from(super::control::knob("hold_max", LIFT_HOLD_MAX_S as f32))
+        } else {
+            LIFT_HOLD_MAX_S
+        };
+        let go = margin >= LIFT_MARGIN_M || wait_s >= cap - half;
+        self.holding |= !go;
         if go && wait_s > 0.0 {
             self.log(Event::Held {
                 leg,
@@ -692,6 +719,20 @@ impl Scheduler {
             return true;
         }
         let timing = self.timing();
+        // SCRATCH knob: asked to walk, one leg in the air at a time.
+        if sensed.v_star > 0.0
+            && super::control::knob("single", 0.0) > 0.0
+            && (0..4).any(|other| {
+                other != leg
+                    && !(sensed.contact[other]
+                        && matches!(
+                            self.legs[other].state,
+                            State::Stance(_) | State::Planted { .. }
+                        ))
+            })
+        {
+            return false;
+        }
         let lift = self.target(leg) + timing.duty(leg);
         neighbours(leg).into_iter().all(|other| {
             let planned = (lift - self.target(other)).rem_euclid(1.0) < timing.duty(other);

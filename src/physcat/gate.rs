@@ -1,5 +1,4 @@
-//! G1, stand and recover (design §8), the hinge motor's physics, and measurements (not gates). G-start is
-//! physcat-hybrid-walk's.
+//! G1, stand and recover, and G-start (design §8), the hinge motor's physics, and measurements (not gates).
 
 use std::sync::OnceLock;
 
@@ -790,6 +789,166 @@ fn g1_rerun_is_byte_identical() {
     assert!(first == second, "p-stand differs between runs");
 }
 
+/// G-start's trunk-touchdown line: the centre of mass over the ground at least this share of standing
+/// (coupling amendment §7, G-start).
+const TRUNK_DOWN_SHARE: f32 = 0.6;
+/// G-start's window for "never both paws of one girdle out of contact": the first this many strides.
+const START_STRIDES: usize = 3;
+
+/// What G-start measured (design §8): its failed clauses, and what it reports.
+struct Started {
+    failed: Vec<String>,
+    report: String,
+}
+
+/// G-start (design §8) on a `p-start` run, from the debounced physics contact in the trace: no fall to the
+/// end; the lead's first lift-off is the first lift-off, with its n̂ under standing − `RELEASE_BW` and the
+/// extrapolated centre of mass (Hof 2005: COM + v_rel/ω₀, v_rel against the contacts' mean velocity, ω₀ =
+/// √(g/l) at the standing COM height) inside the triangle of the other three contacts; no trunk touchdown;
+/// never both paws of one girdle out of contact in the first `START_STRIDES` strides of the lead; the release
+/// within `START_DEADLINE_S` of v*'s ask (deviation from §8, which set no deadline).
+fn g_start(run: &Run) -> Started {
+    use super::control::{RELEASE_BW, centre_of_mass, triangle_margin};
+    let mut failed = Vec::new();
+    if let Some(t) = run.fell_at {
+        failed.push(format!("fell at {t:.2} s"));
+    }
+    let trace = &run.trace;
+    let quiet: Vec<&Trace> = trace
+        .iter()
+        .filter(|t| (super::START_S - 1.0..super::START_S).contains(&t.t))
+        .collect();
+    let ground = quiet
+        .iter()
+        .map(|t| t.paws.iter().map(|p| p.y).sum::<f32>() / 4.0)
+        .sum::<f32>()
+        / quiet.len().max(1) as f32;
+    let standing = quiet.iter().map(|t| t.com.y - ground).sum::<f32>() / quiet.len().max(1) as f32;
+    let omega = (9.81 / standing.max(0.05)).sqrt();
+    // Measured lift-offs: a paw's debounced contact going off, after the cat settled.
+    let lifts: Vec<(f32, usize)> = trace
+        .windows(2)
+        .filter(|w| w[1].t > 1.0)
+        .flat_map(|w| {
+            (0..4)
+                .filter(move |l| w[0].contact[*l] && !w[1].contact[*l])
+                .map(move |l| (w[1].t, l))
+        })
+        .collect();
+    let mut order = Vec::new();
+    for (_, l) in &lifts {
+        if !order.contains(l) {
+            order.push(*l);
+        }
+    }
+    let released = trace.iter().find_map(|t| t.released);
+    let mut report = format!(
+        "p-start: fell {:?}, standing COM {:.3} m, start order {:?}, release {:?}",
+        run.fell_at,
+        standing,
+        order
+            .iter()
+            .map(|l| crate::telemetry::joints::LEGS[*l].0)
+            .collect::<Vec<_>>(),
+        released.map(|(s, n, t)| (s.lead, s.standing, n, t, t - s.since))
+    );
+    let Some((start, _, _)) = released else {
+        failed.push("no release".into());
+        return Started { failed, report };
+    };
+    // A release later than the deadline isn't a start (a run that only stands passes the rest vacuously).
+    let release_t = trace
+        .iter()
+        .find(|t| t.released.is_some())
+        .map_or(f32::INFINITY, |t| t.t);
+    if release_t > super::START_S + super::START_DEADLINE_S {
+        failed.push(format!(
+            "released at {release_t:.2} s, past the {:.1} s deadline from the ask",
+            super::START_DEADLINE_S
+        ));
+    }
+    let Some(&(t0, first)) = lifts.first() else {
+        failed.push("no lift-off".into());
+        return Started { failed, report };
+    };
+    if first != start.lead {
+        failed.push(format!(
+            "first lift-off is leg {first} at {t0:.3} s, not the lead {}",
+            start.lead
+        ));
+    }
+    let at = trace
+        .iter()
+        .find(|t| t.t >= t0)
+        .expect("a trace at the lift-off");
+    let n = at.filtered[start.lead];
+    if n >= start.standing - RELEASE_BW {
+        failed.push(format!(
+            "lead n̂ {n:.3} BW at lift-off, standing {:.3}",
+            start.standing
+        ));
+    }
+    // XcoM against the triangle of the other three measured contacts.
+    let (com, com_vel) = centre_of_mass(&BODY, &at.segments);
+    let others: Vec<usize> = (0..4).filter(|l| *l != start.lead).collect();
+    let support_vel = {
+        let on: Vec<usize> = others.iter().copied().filter(|l| at.contact[*l]).collect();
+        let vel = |l: usize| {
+            let i = *BODY.legs[l].last().expect("a leg");
+            at.segments[i].vel
+        };
+        on.iter().map(|l| vel(*l)).sum::<Vec3>() / on.len().max(1) as f32
+    };
+    let xcom = (com + (com_vel - support_vel) / omega).xz();
+    let tri: Vec<Vec2> = others.iter().map(|l| at.paws[*l].xz()).collect();
+    let b = triangle_margin(&tri, xcom);
+    report += &format!(
+        "; first lift-off {t0:.3} s, lead n̂ {n:.3} (standing {:.3}), XcoM margin b {:.1} mm, three down {:?}",
+        start.standing,
+        b * 1e3,
+        others.iter().map(|l| at.contact[*l]).collect::<Vec<_>>()
+    );
+    if b < 0.0 || !others.iter().all(|l| at.contact[*l]) {
+        failed.push(format!(
+            "XcoM outside the other three (b {:.1} mm)",
+            b * 1e3
+        ));
+    }
+    // Trunk touchdown, from the release on.
+    if let Some(low) = trace
+        .iter()
+        .filter(|t| t.t >= t0 && run.fell_at.is_none_or(|f| t.t < f))
+        .find(|t| t.com.y - ground < TRUNK_DOWN_SHARE * standing)
+    {
+        failed.push(format!(
+            "trunk down at {:.2} s ({:.3} m)",
+            low.t,
+            low.com.y - ground
+        ));
+    }
+    // Girdle pairs in the lead's first strides.
+    let lead_lifts: Vec<f32> = lifts
+        .iter()
+        .filter(|(_, l)| *l == start.lead)
+        .map(|(t, _)| *t)
+        .collect();
+    let until = lead_lifts
+        .get(START_STRIDES)
+        .copied()
+        .unwrap_or(f32::INFINITY);
+    for (girdle, pair) in [("fore", [0, 1]), ("hind", [2, 3])] {
+        if let Some(both) = trace
+            .iter()
+            .filter(|t| t.t >= t0 && t.t < until)
+            .find(|t| !t.contact[pair[0]] && !t.contact[pair[1]])
+        {
+            failed.push(format!("both {girdle} paws off at {:.3} s", both.t));
+        }
+    }
+    report += &format!(", strides judged to {until:.2} s");
+    Started { failed, report }
+}
+
 /// The least-squares slope of `ys` on `xs` and their correlation.
 fn slope_fit(xs: &[f32], ys: &[f32]) -> (f32, f32) {
     let n = xs.len().max(1) as f32;
@@ -811,6 +970,18 @@ fn triangle_margin_is_signed() {
     let back = [tri[0], tri[2], tri[1]];
     assert!((triangle_margin(&back, Vec2::splat(0.25)) - 0.25).abs() < 1e-6);
     assert!(triangle_margin(&tri, Vec2::new(-0.1, 0.5)) < 0.0);
+}
+
+/// G-start (design §8): `p-start`, the start's shift and release.
+#[test]
+fn g_start_steps_off() {
+    let run = {
+        let _slot = Slot::take();
+        run(&scene("p-start"), gains(), true)
+    };
+    let started = g_start(&run);
+    eprintln!("{}", started.report);
+    assert!(started.failed.is_empty(), "G-start: {:#?}", started.failed);
 }
 
 /// The strides after the start's release on `$PHYSCAT_SCENE` (default p-start) and `$PHYSCAT_GAINS`, measured,
@@ -858,6 +1029,16 @@ fn strides(name: &str, scene: &super::Scene, gains: Gains) {
         run.fell_at,
         released.map(|i| trace[i].t)
     );
+    // SCRATCH: the shift, every 0.1 s from the ask.
+    for t in trace.iter().filter(|t| t.t >= 2.5 && ((t.t * 10.0).round() - t.t * 10.0).abs() < 0.021) {
+        if released.is_some_and(|r| t.t > trace[r].t + 0.05) { break; }
+        let m = |lead: usize| {
+            let tri: Vec<Vec2> = (0..4).filter(|l| *l != lead).map(|l| t.paws[l].xz()).collect();
+            super::control::triangle_margin(&tri, t.xcom)
+        };
+        eprintln!("  {:5.2} n̂ {:?} tripod margins mm {:?} contact {:?} v {:+.3} F_x* {:+.2}",
+            t.t, t.filtered.map(|x| (x * 1000.0).round() / 1000.0), (0..4).map(|l| (m(l) * 1000.0).round()).collect::<Vec<_>>(), t.contact, speed(t, heading), t.drive);
+    }
     let Some(from) = released else { return };
     let mut planned_td: [Option<(f32, Vec3)>; 4] = [None; 4];
     // Per lift-off: the XcoM's margin inside the remaining tripod at the lift, its least over the swing, and
