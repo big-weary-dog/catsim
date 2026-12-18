@@ -1,0 +1,458 @@
+//! physcat-learn-env: many headless 18-body ABA cats stepped in parallel for a learned walk, served to a
+//! Python PPO trainer (`tools/learn`) over stdin/stdout as raw little-endian f32 arrays.
+//!
+//! The policy acts only through muscle-limited joint drives: each hinge gets a PD law (`Command`) whose
+//! equilibrium the policy sets each control step and whose stiffness it scales, and the engine caps the
+//! torque by the hinge group's Hill caps (`Caps::Hill`, the engine's default). Nothing pushes or forces the
+//! root, and the engine is used as it ships. Every step checks the delivered torques against the caps.
+//!
+//! Protocol (after a JSON header line on stdout giving the sizes and names):
+//! - `R`: reset every env; answers obs (N×O).
+//! - `S` + actions (N×A): steps every env one control step, resetting the ones that end; answers obs
+//!   (N×O, the new episode's for an env that ended), reward terms (N×K) and flags (N×2: terminated,
+//!   truncated).
+//! - `C`: answers the self-check since the last `C`: [worst torque over cap ratio, hinge-steps over cap,
+//!   hinge-steps checked, steps].
+//! - `P`: answers env 0's bodies (18 × [x y z qx qy qz qw]) for drawing.
+//! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
+
+use std::io::{BufWriter, Read, Write};
+
+use bevy::math::{DQuat, DVec3};
+use bevy::prelude::*;
+use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, ground, strength};
+
+/// Physics steps per control step: the policy acts at 60 Hz.
+const DECIMATION: usize = 4;
+/// Episode length, control steps (10 s).
+const EPISODE: usize = 600;
+/// How far the policy may move a hinge's equilibrium from its standing angle, rad.
+const RANGE_RAD: f64 = 0.8;
+/// The stance hold's stiffness per N·m of the group's mean strength (the scale bench's `HOLD_STIFFNESS`),
+/// and damping time.
+const HOLD_STIFFNESS: f64 = 7.9;
+const HOLD_DAMPING_S: f64 = 0.03;
+/// The walk's stride frequency at speed v, Hz: `gaits.walk.stride_frequency_hz` (1.85·v^0.59, Halbertsma
+/// 1983, 1.08 Hz at 0.4 m/s).
+fn stride_hz(v: f64) -> f64 {
+    1.85 * v.max(0.05).powf(0.59)
+}
+
+/// Reward terms the trainer weights.
+const TERMS: [&str; 10] = [
+    "vx",         // forward speed along the start heading, m/s
+    "vz",         // sideways speed, m/s
+    "height",     // trunk height over its standing height
+    "up",         // trunk up · world up
+    "power",      // Σ |τ·θ̇| over hinges, W
+    "act_rate",   // Σ (aₜ − aₜ₋₁)²
+    "yaw_rate",   // trunk yaw rate, rad/s
+    "saturated",  // share of hinges held at their cap
+    "contact_ok", // share of paws whose contact matches the walk's phase (a soft style prior)
+    "speed_ask",  // the asked speed, m/s
+];
+
+#[derive(Clone, Copy)]
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn sym(&mut self) -> f64 {
+        2.0 * self.next() - 1.0
+    }
+}
+
+/// What every env shares: the standing cat and its hinges.
+struct Setup {
+    proto: AbaCat,
+    stand: Vec<f64>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    k: Vec<f64>,
+    /// Hinged segments (all but the root), in action order.
+    hinges: Vec<usize>,
+    stand_height: f64,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let body = &*BODY;
+        let angles = body.standing_angles();
+        let bottoms: Vec<f32> = body
+            .standing_paws()
+            .iter()
+            .zip(&body.legs)
+            .map(|(c, segs)| c.y - body.segments[*segs.last().unwrap()].paw.unwrap().1)
+            .collect();
+        let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
+        let pose = body.pose(&angles);
+        let root = (pose[0].0 + Vec3::Y * (DROP_M - lowest), pose[0].1);
+        let proto = AbaCat::cat(Settings::default(), root, &angles, vec![ground()]);
+        let hinges: Vec<usize> = (0..body.segments.len())
+            .filter(|&i| body.segments[i].hinge.is_some())
+            .collect();
+        let n = body.segments.len();
+        let (mut lo, mut hi, mut k) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        for &i in &hinges {
+            let h = body.segments[i].hinge.unwrap();
+            lo[i] = f64::from(h.lo);
+            hi[i] = f64::from(h.hi);
+            let s = strength(h.group);
+            k[i] = HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max);
+        }
+        let mut me = Self {
+            proto,
+            stand: angles.iter().map(|a| f64::from(*a)).collect(),
+            lo,
+            hi,
+            k,
+            hinges,
+            stand_height: 0.0,
+        };
+        let mut cat = me.proto.clone();
+        me.stand_height = trunk(&mut cat).0.y;
+        me
+    }
+}
+
+/// The trunk's mean centre of mass and the front-half's rotation.
+fn trunk(cat: &mut AbaCat) -> (DVec3, DQuat) {
+    let s = cat.aba.states();
+    ((s[0].0 + s[1].0) * 0.5, s[1].1)
+}
+
+struct Env {
+    cat: AbaCat,
+    rng: Rng,
+    t: usize,
+    last: Vec<f64>,
+    phase: f64,
+    speed: f64,
+    /// Self-check: worst torque over cap, hinge-steps over cap, checked.
+    worst: f64,
+    over: u64,
+    checked: u64,
+}
+
+const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1;
+const ACT: usize = 17 * 2;
+
+impl Env {
+    fn reset(&mut self, setup: &Setup, speed: f64) {
+        self.cat = setup.proto.clone();
+        for &i in &setup.hinges {
+            self.cat.aba.q[i] = (setup.stand[i] + 0.03 * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
+        }
+        self.t = 0;
+        self.last = vec![0.0; ACT];
+        self.phase = self.rng.next();
+        self.speed = speed;
+    }
+
+    fn obs(&mut self, setup: &Setup, out: &mut [f32]) {
+        let s = self.cat.aba.states();
+        let (at, rot) = ((s[0].0 + s[1].0) * 0.5, s[1].1);
+        let inv = rot.inverse();
+        let g = inv * DVec3::NEG_Y;
+        let v = inv * ((s[0].2 + s[1].2) * 0.5);
+        let w = inv * s[1].3;
+        let mut o = Vec::with_capacity(OBS);
+        o.extend([g.x, g.y, g.z, v.x, v.y, v.z, w.x * 0.3, w.y * 0.3, w.z * 0.3]);
+        o.push((at.y - setup.stand_height) * 10.0);
+        for &i in &setup.hinges {
+            o.push(self.cat.aba.q[i] - setup.stand[i]);
+        }
+        for &i in &setup.hinges {
+            o.push(self.cat.aba.qd[i] * 0.1);
+        }
+        let (loads, _) = self.cat.paws();
+        o.extend(loads.iter().map(|l| f64::from(*l).min(2.0)));
+        let p = self.phase * std::f64::consts::TAU;
+        o.extend([p.sin(), p.cos()]);
+        o.extend(self.last.iter().take(17));
+        o.push(self.speed);
+        debug_assert_eq!(o.len(), OBS);
+        for (d, x) in out.iter_mut().zip(o) {
+            *d = x as f32;
+        }
+    }
+
+    /// One control step; returns the reward terms and (terminated, truncated).
+    fn step(&mut self, setup: &Setup, act: &[f32], terms: &mut [f32]) -> (bool, bool) {
+        let a: Vec<f64> = act.iter().map(|x| f64::from(*x).clamp(-1.0, 1.0)).collect();
+        let n = self.cat.aba.n();
+        let mut cmds: Vec<Option<Command>> = vec![None; n];
+        for (j, &i) in setup.hinges.iter().enumerate() {
+            let eq = (setup.stand[i] + RANGE_RAD * a[j]).clamp(setup.lo[i], setup.hi[i]);
+            // The second half scales the stiffness, 0.25–1.75 of the hold's.
+            let k = setup.k[i] * (1.0 + 0.75 * a[17 + j]);
+            cmds[i] = Some(Command {
+                k: k as f32,
+                c: (k * HOLD_DAMPING_S) as f32,
+                theta_eq: eq as f32,
+                theta_dot_ref: 0.0,
+            });
+        }
+        self.cat.drive(&cmds);
+        let mut power = 0.0;
+        let mut saturated = 0.0;
+        for _ in 0..DECIMATION {
+            self.cat.step();
+            self.check(setup);
+            for &i in &setup.hinges {
+                power += (self.cat.aba.drive_torque[i] * self.cat.aba.qd[i]).abs();
+                saturated += f64::from(u8::from(self.cat.aba.capped[i]));
+            }
+        }
+        power /= DECIMATION as f64;
+        saturated /= (DECIMATION * setup.hinges.len()) as f64;
+        let rate: f64 = a.iter().zip(&self.last).map(|(x, y)| (x - y).powi(2)).sum();
+        self.last = a;
+        self.t += 1;
+        let freq = stride_hz(self.speed);
+        self.phase = (self.phase + freq * DECIMATION as f64 / PHYSICS_HZ).fract();
+
+        let s = self.cat.aba.states();
+        let at = (s[0].0 + s[1].0) * 0.5;
+        let rot = s[1].1;
+        let up = (rot * DVec3::Y).y;
+        let vel = (s[0].2 + s[1].2) * 0.5;
+        // The cat faces −Z at the start.
+        let (vx, vz) = (-vel.z, vel.x);
+        let height = at.y / setup.stand_height;
+        // The walk's contact pattern (`gaits.walk`): lateral sequence LH, LF, RH, RF a quarter stride apart,
+        // duty 0.943 − 0.172·f fore and 0.888 − 0.173·f hind; each leg's stance window by phase.
+        let (loads, _) = self.cat.paws();
+        let offsets = [0.25, 0.75, 0.0, 0.5]; // LEGS order: LF, RF, LH, RH
+        let mut ok = 0.0;
+        for (leg, off) in offsets.iter().enumerate() {
+            let ph = (self.phase - off + 1.0).fract();
+            let duty = if leg < 2 { 0.943 - 0.172 * freq } else { 0.888 - 0.173 * freq };
+            let stance = ph < duty;
+            let down = loads[leg] > 0.05;
+            ok += f64::from(u8::from(stance == down)) * 0.25;
+        }
+        for (d, x) in terms.iter_mut().zip([
+            vx,
+            vz,
+            height,
+            up,
+            power,
+            rate,
+            s[1].3.y,
+            saturated,
+            ok,
+            self.speed,
+        ]) {
+            *d = x as f32;
+        }
+        let fallen = height < 0.6 || up < 0.6 || !at.is_finite();
+        (fallen, !fallen && self.t >= EPISODE)
+    }
+
+    /// The torques the engine delivered over the step's last substep against the Hill caps where the
+    /// engine reads them: at the substep's starting angle (the end angle less h·θ̇, its integration) and
+    /// its end rate, the other hinges at their starting rates.
+    fn check(&mut self, _setup: &Setup) {
+        let aba = &self.cat.aba;
+        let h = 1.0 / PHYSICS_HZ / f64::from(aba.settings.substeps);
+        for i in 1..aba.n() {
+            let Some(group) = self.cat.groups[i] else {
+                continue;
+            };
+            let start = aba.q[i] - h * aba.qd[i];
+            let [down, up] = aba
+                .caps
+                .caps_moving(i, group, start, aba.qd[i], 1.0, aba.cap_rates());
+            let tau = aba.drive_torque[i];
+            let cap = if tau >= 0.0 { up } else { down };
+            let ratio = tau.abs() / cap.max(1e-9);
+            self.checked += 1;
+            if tau.abs() > cap * 1.02 + 1e-3 {
+                self.over += 1;
+            }
+            if tau.abs() > 1e-3 {
+                self.worst = self.worst.max(ratio);
+            }
+        }
+    }
+}
+
+fn arg(args: &[String], name: &str, default: usize) -> usize {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map_or(default, |v| v.parse().expect("a number"))
+}
+
+fn write_f32(out: &mut impl Write, xs: &[f32]) {
+    let bytes: Vec<u8> = xs.iter().flat_map(|x| x.to_le_bytes()).collect();
+    out.write_all(&bytes).expect("stdout");
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let n = arg(&args, "--envs", 64);
+    let threads = arg(&args, "--threads", 8).max(1);
+    let seed = arg(&args, "--seed", 1) as u64;
+    let setup = Setup::new();
+    assert_eq!(setup.hinges.len(), 17, "the 18-body cat has 17 hinges");
+    let mut speed = 0.4;
+    let mut envs: Vec<Env> = (0..n)
+        .map(|e| Env {
+            cat: setup.proto.clone(),
+            rng: Rng(0x9E37_79B9_7F4A_7C15 ^ (seed * 1_000_003 + e as u64 + 1)),
+            t: 0,
+            last: vec![0.0; ACT],
+            phase: 0.0,
+            speed,
+            worst: 0.0,
+            over: 0,
+            checked: 0,
+        })
+        .collect();
+    let mut steps = 0u64;
+    let k = TERMS.len();
+    let mut obs = vec![0f32; n * OBS];
+    let mut terms = vec![0f32; n * k];
+    let mut flags = vec![0f32; n * 2];
+
+    if args.iter().any(|a| a == "--bench") {
+        let t0 = std::time::Instant::now();
+        let reps = arg(&args, "--reps", 200);
+        let zero = vec![0f32; n * ACT];
+        envs.iter_mut().for_each(|e| e.reset(&setup, speed));
+        for _ in 0..reps {
+            par_step(&setup, &mut envs, &zero, &mut obs, &mut terms, &mut flags, threads, speed);
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        let falls: f32 = flags.chunks(2).map(|f| f[0]).sum();
+        let (worst, over) = envs.iter().fold((0f64, 0u64), |a, e| (a.0.max(e.worst), a.1 + e.over));
+        println!(
+            "envs {n} threads {threads}: {:.0} control steps/s ({:.0} physics steps/s); zero action: mean height {:.3}, falls at end {falls}, worst τ/cap {worst:.3}, over cap {over}",
+            (n * reps) as f64 / dt,
+            (n * reps * DECIMATION) as f64 / dt,
+            terms.chunks(k).map(|t| t[2]).sum::<f32>() / n as f32,
+        );
+        return;
+    }
+
+    let stdout = std::io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    let names: Vec<String> = setup.hinges.iter().map(|&i| BODY.segments[i].name.to_string()).collect();
+    // For drawing: each segment's parent, its centre of mass and paw sphere from its origin (rest root
+    // space, turned by its rotation).
+    let parents: Vec<i64> = BODY.segments.iter().map(|s| s.parent.map_or(-1, |p| p as i64)).collect();
+    let coms: Vec<[f32; 3]> = BODY.segments.iter().map(|s| (s.com - s.origin).to_array()).collect();
+    let paws: Vec<Option<[f32; 4]>> = BODY
+        .segments
+        .iter()
+        .map(|s| s.paw.map(|(c, r)| { let d = c - s.origin; [d.x, d.y, d.z, r] }))
+        .collect();
+    writeln!(
+        out,
+        "{}",
+        serde_json::json!({"obs": OBS, "act": ACT, "terms": TERMS, "envs": n, "hinges": names,
+            "dt": DECIMATION as f64 / PHYSICS_HZ, "episode": EPISODE, "bodies": BODY.segments.len(),
+            "parents": parents, "coms": coms, "paws": paws,
+            "names": BODY.segments.iter().map(|s| s.name).collect::<Vec<_>>()})
+    )
+    .unwrap();
+    out.flush().unwrap();
+    let mut input = std::io::stdin().lock();
+    let mut cmd = [0u8; 1];
+    let mut buf = vec![0u8; n * ACT * 4];
+    let mut acts = vec![0f32; n * ACT];
+    while input.read_exact(&mut cmd).is_ok() {
+        match cmd[0] {
+            b'R' => {
+                for (e, o) in envs.iter_mut().zip(obs.chunks_mut(OBS)) {
+                    e.reset(&setup, speed);
+                    e.obs(&setup, o);
+                }
+                write_f32(&mut out, &obs);
+            }
+            b'S' => {
+                input.read_exact(&mut buf).expect("actions");
+                for (a, b) in acts.iter_mut().zip(buf.chunks(4)) {
+                    *a = f32::from_le_bytes(b.try_into().unwrap());
+                }
+                par_step(&setup, &mut envs, &acts, &mut obs, &mut terms, &mut flags, threads, speed);
+                steps += 1;
+                write_f32(&mut out, &obs);
+                write_f32(&mut out, &terms);
+                write_f32(&mut out, &flags);
+            }
+            b'C' => {
+                let worst = envs.iter().map(|e| e.worst).fold(0.0, f64::max);
+                let over: u64 = envs.iter().map(|e| e.over).sum();
+                let checked: u64 = envs.iter().map(|e| e.checked).sum();
+                for e in &mut envs {
+                    (e.worst, e.over, e.checked) = (0.0, 0, 0);
+                }
+                write_f32(&mut out, &[worst as f32, over as f32, checked as f32, steps as f32]);
+            }
+            b'P' => {
+                let s = envs[0].cat.aba.states();
+                let flat: Vec<f32> = s
+                    .iter()
+                    .flat_map(|(p, r, ..)| [p.x, p.y, p.z, r.x, r.y, r.z, r.w].map(|x| x as f32))
+                    .collect();
+                write_f32(&mut out, &flat);
+            }
+            b'F' => {
+                let mut b = [0u8; 4];
+                input.read_exact(&mut b).expect("speed");
+                speed = f64::from(f32::from_le_bytes(b));
+            }
+            other => panic!("unknown command {other}"),
+        }
+        out.flush().unwrap();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn par_step(
+    setup: &Setup,
+    envs: &mut [Env],
+    acts: &[f32],
+    obs: &mut [f32],
+    terms: &mut [f32],
+    flags: &mut [f32],
+    threads: usize,
+    speed: f64,
+) {
+    let k = TERMS.len();
+    let per = envs.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        for ((((e, a), o), t), f) in envs
+            .chunks_mut(per)
+            .zip(acts.chunks(per * ACT))
+            .zip(obs.chunks_mut(per * OBS))
+            .zip(terms.chunks_mut(per * k))
+            .zip(flags.chunks_mut(per * 2))
+        {
+            scope.spawn(move || {
+                for ((((env, a), o), t), f) in e
+                    .iter_mut()
+                    .zip(a.chunks(ACT))
+                    .zip(o.chunks_mut(OBS))
+                    .zip(t.chunks_mut(k))
+                    .zip(f.chunks_mut(2))
+                {
+                    let (term, trunc) = env.step(setup, a, t);
+                    f[0] = f32::from(u8::from(term));
+                    f[1] = f32::from(u8::from(trunc));
+                    if term || trunc {
+                        env.reset(setup, speed);
+                    }
+                    env.obs(setup, o);
+                }
+            });
+        }
+    });
+}

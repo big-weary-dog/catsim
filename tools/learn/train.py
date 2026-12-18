@@ -1,0 +1,329 @@
+"""PPO (Schulman 2017, legged-gym style: Rudin 2021) for physcat's learned walk, on CUDA.
+
+Steps many headless ABA cats through `physcat-learn-env` (src/physcat/learn/env.rs) over a pipe. The
+policy sets each hinge's PD equilibrium and stiffness; the engine caps every torque by the Hill caps.
+The reward is forward speed, upright, alive, energy, smoothness and a soft style prior (the walk's contact
+pattern from `gaits.walk`); nothing tracks joint angles.
+
+    tools/learn/.venv/bin/python tools/learn/train.py --out <dir> [--envs 512] [--iters 100000]
+"""
+
+import argparse
+import json
+import os
+import struct
+import subprocess
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def env_binary():
+    target = os.environ.get("CARGO_TARGET_DIR")
+    if not target:
+        # The shared build folder (.cargo/config.toml); the env binary lands in its release dir.
+        cfg = open(os.path.join(ROOT, ".cargo", "config.toml")).read()
+        for line in cfg.splitlines():
+            if line.strip().startswith("target-dir"):
+                target = line.split("=", 1)[1].strip().strip('"')
+        target = target or os.path.join(ROOT, "target")
+        if not os.path.isabs(target):
+            target = os.path.join(ROOT, target)
+    return os.path.join(target, "release", "physcat-learn-env")
+
+
+class Envs:
+    """The Rust env server: raw little-endian f32 arrays over its stdin and stdout."""
+
+    def __init__(self, n, threads, seed, binary=None):
+        self.p = subprocess.Popen(
+            [binary or env_binary(), "--envs", str(n), "--threads", str(threads), "--seed", str(seed)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        self.info = json.loads(self.p.stdout.readline())
+        self.n, self.no, self.na = n, self.info["obs"], self.info["act"]
+        self.nk = len(self.info["terms"])
+
+    def _read(self, count):
+        b = self.p.stdout.read(4 * count)
+        return np.frombuffer(b, dtype="<f4").copy()
+
+    def _send(self, cmd, payload=b""):
+        self.p.stdin.write(cmd + payload)
+        self.p.stdin.flush()
+
+    def reset(self):
+        self._send(b"R")
+        return self._read(self.n * self.no).reshape(self.n, self.no)
+
+    def step(self, actions):
+        self._send(b"S", np.ascontiguousarray(actions, dtype="<f4").tobytes())
+        obs = self._read(self.n * self.no).reshape(self.n, self.no)
+        terms = self._read(self.n * self.nk).reshape(self.n, self.nk)
+        flags = self._read(self.n * 2).reshape(self.n, 2)
+        return obs, terms, flags
+
+    def check(self):
+        self._send(b"C")
+        return self._read(4)
+
+    def pose(self):
+        self._send(b"P")
+        return self._read(self.info["bodies"] * 7).reshape(-1, 7)
+
+    def speed(self, v):
+        self._send(b"F", struct.pack("<f", v))
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait()
+
+
+class Normaliser(nn.Module):
+    def __init__(self, n):
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(n))
+        self.register_buffer("var", torch.ones(n))
+        self.register_buffer("count", torch.tensor(1e-4))
+
+    def update(self, x):
+        m, v, c = x.mean(0), x.var(0, unbiased=False), x.shape[0]
+        d = m - self.mean
+        tot = self.count + c
+        self.mean += d * c / tot
+        self.var = (self.var * self.count + v * c + d * d * self.count * c / tot) / tot
+        self.count = tot
+
+    def forward(self, x):
+        return ((x - self.mean) / torch.sqrt(self.var + 1e-8)).clamp(-5, 5)
+
+
+def mlp(i, o, h=(512, 256, 128)):
+    layers, d = [], i
+    for w in h:
+        layers += [nn.Linear(d, w), nn.ELU()]
+        d = w
+    layers.append(nn.Linear(d, o))
+    return nn.Sequential(*layers)
+
+
+class ActorCritic(nn.Module):
+    def __init__(self, no, na):
+        super().__init__()
+        self.norm = Normaliser(no)
+        self.actor = mlp(no, na)
+        self.critic = mlp(no, 1)
+        self.log_std = nn.Parameter(torch.full((na,), -1.6))
+        with torch.no_grad():
+            self.actor[-1].weight.mul_(0.01)
+            self.actor[-1].bias.zero_()
+
+    def dist(self, obs):
+        mu = self.actor(self.norm(obs))
+        return torch.distributions.Normal(mu, self.log_std.exp().expand_as(mu))
+
+    def value(self, obs):
+        return self.critic(self.norm(obs)).squeeze(-1)
+
+
+# Reward weights over the env's terms (dt-scaled below).
+def reward(terms, names, stage):
+    t = {n: terms[:, i] for i, n in enumerate(names)}
+    v_ask = t["speed_ask"]
+    track = torch.exp(-((t["vx"] - v_ask) / 0.15) ** 2)
+    upright = torch.clamp((t["up"] - 0.6) / 0.4, 0, 1)
+    height = torch.exp(-((t["height"] - 0.95) / 0.12) ** 2)
+    r = (
+        1.5 * track
+        + 0.5 * upright
+        + 0.5 * height
+        + 0.5  # alive
+        - 1.0 * t["vz"].abs()
+        - 0.2 * t["yaw_rate"].abs()
+        - 0.02 * t["power"]
+        - 0.02 * t["act_rate"]
+        + stage["style"] * t["contact_ok"]
+    )
+    return r
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--envs", type=int, default=512)
+    ap.add_argument("--threads", type=int, default=12)
+    ap.add_argument("--horizon", type=int, default=32)
+    ap.add_argument("--iters", type=int, default=100000)
+    ap.add_argument("--hours", type=float, default=23.0)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--resume", default="")
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    assert torch.cuda.is_available(), "CUDA is required (the owner's rule): no CPU fallback"
+    dev = torch.device("cuda")
+    torch.manual_seed(a.seed)
+
+    envs = Envs(a.envs, a.threads, a.seed)
+    names = envs.info["terms"]
+    dt = envs.info["dt"]
+    net = ActorCritic(envs.no, envs.na).to(dev)
+    opt = torch.optim.Adam(net.parameters(), lr=3e-4)
+    lr = 3e-4
+    # Curriculum: stand (asked speed 0) until episodes last, then walk at 0.4 m/s.
+    stage = {"name": "stand", "speed": 0.0, "style": 0.0}
+    start_it = 0
+    if a.resume:
+        ck = torch.load(a.resume, map_location=dev)
+        net.load_state_dict(ck["net"])
+        stage = ck["stage"]
+        start_it = ck.get("it", 0)
+    envs.speed(stage["speed"])
+    obs = torch.tensor(envs.reset(), device=dev)
+
+    n, T = a.envs, a.horizon
+    ep_len = np.zeros(n)
+    ep_ret = np.zeros(n)
+    ep_dist = np.zeros(n)
+    done_lens, done_rets, done_speeds, done_falls = [], [], [], []
+    best_walk = 0.0
+    log = open(os.path.join(a.out, "train.jsonl"), "a")
+    t_start = time.time()
+    env_time = 0.0
+    gamma, lam = 0.99, 0.95
+
+    for it in range(start_it, a.iters):
+        if time.time() - t_start > a.hours * 3600:
+            break
+        B_obs = torch.zeros(T, n, envs.no, device=dev)
+        B_act = torch.zeros(T, n, envs.na, device=dev)
+        B_logp = torch.zeros(T, n, device=dev)
+        B_val = torch.zeros(T, n, device=dev)
+        B_rew = torch.zeros(T, n, device=dev)
+        B_done = torch.zeros(T, n, device=dev)
+        with torch.no_grad():
+            for s in range(T):
+                net.norm.update(obs)
+                d = net.dist(obs)
+                act = d.sample()
+                B_obs[s], B_act[s], B_logp[s] = obs, act, d.log_prob(act).sum(-1)
+                B_val[s] = net.value(obs)
+                t0 = time.time()
+                o2, terms, flags = envs.step(act.clamp(-1, 1).cpu().numpy())
+                env_time += time.time() - t0
+                terms_t = torch.tensor(terms, device=dev)
+                flags_t = torch.tensor(flags, device=dev)
+                r = reward(terms_t, names, stage) * dt * 10.0
+                # Time-outs bootstrap from the value (Rudin 2021); falls end the return.
+                r = r + gamma * B_val[s] * flags_t[:, 1]
+                B_rew[s] = r
+                B_done[s] = (flags_t[:, 0] + flags_t[:, 1]).clamp(max=1)
+                obs = torch.tensor(o2, device=dev)
+                ep_len += 1
+                ep_ret += r.cpu().numpy()
+                ep_dist += terms[:, names.index("vx")] * dt
+                for e in np.nonzero(flags[:, 0] + flags[:, 1])[0]:
+                    done_lens.append(ep_len[e])
+                    done_rets.append(ep_ret[e])
+                    done_speeds.append(ep_dist[e] / (ep_len[e] * dt))
+                    done_falls.append(flags[e, 0])
+                    ep_len[e] = ep_ret[e] = ep_dist[e] = 0
+            last_val = net.value(obs)
+        adv = torch.zeros_like(B_rew)
+        gae = torch.zeros(n, device=dev)
+        for s in reversed(range(T)):
+            nv = last_val if s == T - 1 else B_val[s + 1]
+            nd = 1.0 - B_done[s]
+            delta = B_rew[s] + gamma * nv * nd - B_val[s]
+            gae = delta + gamma * lam * nd * gae
+            adv[s] = gae
+        ret = adv + B_val
+        fo, fa, fl, fv, fr, fad = (
+            B_obs.reshape(T * n, -1),
+            B_act.reshape(T * n, -1),
+            B_logp.reshape(-1),
+            B_val.reshape(-1),
+            ret.reshape(-1),
+            adv.reshape(-1),
+        )
+        fad = (fad - fad.mean()) / (fad.std() + 1e-8)
+        mb = T * n // 4
+        kl_mean = 0.0
+        for _ in range(5):
+            perm = torch.randperm(T * n, device=dev)
+            for k in range(4):
+                idx = perm[k * mb : (k + 1) * mb]
+                d = net.dist(fo[idx])
+                logp = d.log_prob(fa[idx]).sum(-1)
+                ratio = torch.exp(logp - fl[idx])
+                pg = -torch.min(ratio * fad[idx], ratio.clamp(0.8, 1.2) * fad[idx]).mean()
+                v = net.value(fo[idx])
+                v_clip = fv[idx] + (v - fv[idx]).clamp(-0.2, 0.2)
+                vl = torch.max((v - fr[idx]) ** 2, (v_clip - fr[idx]) ** 2).mean()
+                ent = d.entropy().sum(-1).mean()
+                loss = pg + 1.0 * vl - 0.003 * ent
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+                opt.step()
+                with torch.no_grad():
+                    kl = (logp - fl[idx]).neg().mean().item()
+                    kl_mean += kl / 20
+                    # Adaptive learning rate on the KL (Rudin 2021).
+                    if kl > 0.02:
+                        lr = max(1e-5, lr / 1.5)
+                    elif kl < 0.005:
+                        lr = min(1e-3, lr * 1.5)
+                    for g in opt.param_groups:
+                        g["lr"] = lr
+
+        if it % 10 == 0 and done_lens:
+            L = np.array(done_lens[-2000:])
+            S = np.array(done_speeds[-2000:])
+            F = np.array(done_falls[-2000:])
+            R = np.array(done_rets[-2000:])
+            # A walk: the whole 10 s without falling at a mean forward speed of at least 0.3 m/s.
+            walked = L * dt * (S >= 0.3)
+            best_walk = max(best_walk, float(walked.max()))
+            chk = envs.check()
+            rec = {
+                "it": it,
+                "time_h": (time.time() - t_start) / 3600,
+                "stage": stage["name"],
+                "ep_len_s": float(L.mean() * dt),
+                "ep_ret": float(R.mean()),
+                "fall_rate": float(F.mean()),
+                "mean_speed": float(S.mean()),
+                "walked_10s_share": float(((L * dt >= 9.99) & (S >= 0.3)).mean()),
+                "best_walk_s": best_walk,
+                "std": float(net.log_std.exp().mean()),
+                "lr": lr,
+                "kl": kl_mean,
+                "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
+                "env_share": env_time / (time.time() - t_start),
+                "worst_tau_over_cap": float(chk[0]),
+                "hinge_steps_over_cap": int(chk[1]),
+                "hinge_steps_checked": int(chk[2]),
+                "gpu_mem_mb": torch.cuda.memory_allocated() / 1e6,
+            }
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            print(json.dumps(rec), flush=True)
+            # Curriculum: once standing episodes run their 10 s, ask for the walk.
+            if stage["name"] == "stand" and L.mean() * dt > 8.0 and it > 50:
+                stage = {"name": "walk", "speed": 0.4, "style": 0.3}
+                envs.speed(stage["speed"])
+                done_lens.clear(), done_rets.clear(), done_speeds.clear(), done_falls.clear()
+            ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": envs.info}
+            torch.save(ck, os.path.join(a.out, "last.pt"))
+            if stage["name"] == "walk" and best_walk >= rec.get("best_saved", 0):
+                torch.save(ck, os.path.join(a.out, "best.pt"))
+    envs.close()
+
+
+if __name__ == "__main__":
+    main()
