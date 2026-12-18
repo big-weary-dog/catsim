@@ -367,6 +367,54 @@ struct FvBox {
     angle: f64,
 }
 
+/// The most points a body keeps against one obstacle: a manifold's corners carry its support, and more
+/// points only add rows (Bullet and Box2D keep 4 a pair).
+const MANIFOLD_POINTS: usize = 4;
+
+/// The share of its cap a muscle-capped drive's torque passed last substep for the substep to start with it
+/// boxed [E: 0.45 to 0.9 all cut a fallen cat's solve by a third, by fewer reruns and sweeps].
+const PREBOX: f64 = 0.75;
+
+/// Which of `touches` (one body's against one obstacle, more than `MANIFOLD_POINTS`) a manifold keeps, by
+/// index: the deepest, the one farthest from it, the one making the largest triangle with those two, and
+/// the one farthest outside that triangle, if any is; measured across the deepest's normal (Gregorius,
+/// *Robust Contact Creation for Physics Simulations*, GDC 2015; Bullet's `sortCachedPoints`).
+fn manifold(touches: &[Touch]) -> Vec<usize> {
+    let deepest = (0..touches.len())
+        .min_by(|&a, &b| touches[a].gap.total_cmp(&touches[b].gap))
+        .expect("touches");
+    let n = touches[deepest].normal;
+    let flat = |k: usize| {
+        let p = touches[k].point - touches[deepest].point;
+        p - n * p.dot(n)
+    };
+    let best = |score: &dyn Fn(usize) -> f64| {
+        (0..touches.len())
+            .map(|k| (k, score(k)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("touches")
+    };
+    let a = deepest;
+    let (b, _) = best(&|k| flat(k).length_squared());
+    let area = |u: usize, v: usize, w: usize| (flat(v) - flat(u)).cross(flat(w) - flat(u)).dot(n);
+    let (c, _) = best(&|k| area(a, b, k).abs());
+    let mut kept = vec![a, b, c];
+    // The triangle's edges turned so a point outside one has a negative area against it.
+    let turn = area(a, b, c).signum();
+    let (d, outside) = best(&|k| {
+        let edges = [(a, b), (b, c), (c, a)];
+        edges
+            .iter()
+            .map(|&(u, v)| -turn * area(u, v, k))
+            .fold(f64::MIN, f64::max)
+    });
+    if outside > 0.0 {
+        kept.push(d);
+    }
+    kept.dedup();
+    kept
+}
+
 /// A hinge's caps, down then up, by its rate (`CapModel::by_rate`).
 type ByRate<'a> = Box<dyn Fn(f64) -> [f64; 2] + 'a>;
 
@@ -1284,10 +1332,23 @@ impl Aba {
         // substep is run again from its start, until no other hinge passes its cap: first after the free
         // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
-        // can pass a cap the explicit law is under, or pull against a cap of 0.
+        // can pass a cap the explicit law is under, or pull against a cap of 0. A hinge that ended the last
+        // substep at its cap, or past `PREBOX` of it, starts this one boxed: inside its box a motor row is the
+        // implicit law itself (a soft row), so this changes only how often the substep is run again.
         let (root_start, qd_start) = (self.root_vel, self.qd.clone());
         self.cap_rates.clone_from(&qd_start);
-        let mut boxed = vec![false; n];
+        let mut boxed: Vec<bool> = (0..n)
+            .map(|i| match self.drives[i] {
+                Drive::Law { group: Some(g), .. } => {
+                    let tau = self.drive_torque[i];
+                    let [down, up] =
+                        self.caps
+                            .caps_moving(i, g, self.q[i], qd_start[i], 1.0, &qd_start);
+                    self.capped[i] || tau.abs() > PREBOX * if tau >= 0.0 { up } else { down }
+                }
+                _ => false,
+            })
+            .collect();
         let mut muscles = Vec::new();
         loop {
             // 1. Free motion.
@@ -2211,6 +2272,25 @@ impl Aba {
                 }
             }
         }
+        // Each body's points on each obstacle, cut to a manifold of at most `MANIFOLD_POINTS`, in order.
+        let mut keep = vec![true; out.len()];
+        let mut pairs: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+        for (k, c) in out.iter().enumerate() {
+            let pair = (c.body, c.key.2);
+            match pairs.iter_mut().find(|(b, o, _)| (*b, *o) == pair) {
+                Some((.., at)) => at.push(k),
+                None => pairs.push((pair.0, pair.1, vec![k])),
+            }
+        }
+        for (.., at) in pairs.iter().filter(|(.., at)| at.len() > MANIFOLD_POINTS) {
+            let touches: Vec<Touch> = at.iter().map(|&k| out[k].touch).collect();
+            let kept = manifold(&touches);
+            for (j, &k) in at.iter().enumerate() {
+                keep[k] = kept.contains(&j);
+            }
+        }
+        let mut keep = keep.into_iter();
+        out.retain(|_| keep.next().expect("a flag a contact"));
         out
     }
 
