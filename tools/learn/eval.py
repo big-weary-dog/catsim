@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--out", default="")
+    ap.add_argument("--env-args", default="", help="more env options, e.g. '--tau-ms 20 --friction 600 600'")
     ap.add_argument("--sweeps", type=int, default=30, help="the solve's sweeps (the engine ships 30)")
     ap.add_argument("--noise", type=int, default=30, help="start noise per hinge, mrad (uniform ±)")
     a = ap.parse_args()
@@ -37,7 +38,7 @@ def main():
     ck = torch.load(a.checkpoint, map_location=dev)
     dt = 4 / 240.0
     steps = int(round(a.seconds / dt))
-    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps)))
+    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps), *a.env_args.split()))
     assert abs(envs.info["dt"] - dt) < 1e-9
     info = envs.info
     names = info["terms"]
@@ -118,6 +119,7 @@ def main():
         "seconds_each": a.seconds,
         "start_noise_rad": a.noise / 1000,
         "solve_sweeps": a.sweeps,
+        "env_args": a.env_args,
         "falls": int(sum(p["fell"] for p in per)),
         "mean_seconds": round(float(np.mean([p["seconds"] for p in per])), 2),
         "mean_distance_m": round(float(np.mean([p["distance_m"] for p in per])), 2),

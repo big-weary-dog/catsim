@@ -221,6 +221,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--resume", default="")
     ap.add_argument("--episode", type=float, default=10.0, help="episode length, s")
+    ap.add_argument("--env-args", default="", help="more env options, e.g. '--tau-ms 20 --friction 600 1200'")
     ap.add_argument("--stage", default="", help="JSON stage to start from (overrides the checkpoint's)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -228,7 +229,7 @@ def main():
     dev = torch.device("cuda")
     torch.manual_seed(a.seed)
 
-    envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(round(a.episode * 60))))
+    envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(round(a.episode * 60)), *a.env_args.split()))
     names = envs.info["terms"]
     mo, ma = mirror_maps(envs.info, dev)
     dt = envs.info["dt"]

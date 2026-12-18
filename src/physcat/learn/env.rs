@@ -20,7 +20,7 @@
 
 use std::io::{BufWriter, Read, Write};
 
-use avian3d::prelude::SimpleCollider;
+use avian3d::prelude::{Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, ground, strength};
@@ -99,6 +99,15 @@ struct Setup {
     episode: usize,
     /// Each hinge starts this far (rad, uniform ±) from its stand angle; `--noise` in mrad, 30 by default.
     noise: f64,
+    /// Activation time constant, s (`--tau-ms`; 0, the default, is none): the drive commands follow the
+    /// policy's through a first-order lag each substep, as muscle activation follows excitation (10–40 ms),
+    /// so a torque cannot flip from one cap to the other within a substep.
+    tau: f64,
+    /// Floor friction drawn per episode, uniform in this range (`--friction lo hi`, in thousandths; the
+    /// default is the shipped 1.0 alone).
+    friction: (f64, f64),
+    /// Asked speed drawn per episode, uniform in this range (`--speeds lo hi`, mm/s), else `F`'s.
+    speeds: Option<(f64, f64)>,
     /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
@@ -150,6 +159,9 @@ impl Setup {
             stand_height: 0.0,
             episode: EPISODE,
             noise: 0.03,
+            tau: 0.0,
+            friction: (1.0, 1.0),
+            speeds: None,
             paws: std::array::from_fn(|l| {
                 let i = *body.legs[l].last().unwrap();
                 let s = &body.segments[i];
@@ -177,6 +189,8 @@ struct Env {
     rng: Rng,
     t: usize,
     last: Vec<f64>,
+    /// The commands' activation: the action as the lag (`Setup::tau`) has passed it so far.
+    active: Vec<f64>,
     phase: f64,
     speed: f64,
     /// Each paw's time off the ground, s, and whether it was down last step.
@@ -211,8 +225,15 @@ impl Env {
         }
         self.t = 0;
         self.last = vec![0.0; ACT];
+        self.active = vec![0.0; ACT];
         self.phase = self.rng.next();
-        self.speed = speed;
+        self.speed = match setup.speeds {
+            Some((lo, hi)) => lo + (hi - lo) * self.rng.next(),
+            None => speed,
+        };
+        let (lo, hi) = setup.friction;
+        self.cat.aba.obstacles[0].friction =
+            Friction::new((lo + (hi - lo) * self.rng.next()) as f32);
         self.air = [0.0; 4];
         self.was_down = [true; 4];
     }
@@ -263,20 +284,6 @@ impl Env {
     /// One control step; returns the reward terms and (terminated, truncated).
     fn step(&mut self, setup: &Setup, act: &[f32], terms: &mut [f32]) -> (bool, bool) {
         let a: Vec<f64> = act.iter().map(|x| f64::from(*x).clamp(-1.0, 1.0)).collect();
-        let n = self.cat.aba.n();
-        let mut cmds: Vec<Option<Command>> = vec![None; n];
-        for (j, &i) in setup.hinges.iter().enumerate() {
-            let eq = (setup.stand[i] + RANGE_RAD * a[j]).clamp(setup.lo[i], setup.hi[i]);
-            // The second half scales the stiffness, 0.25–1.75 of the hold's.
-            let k = setup.k[i] * (1.0 + 0.75 * a[17 + j]);
-            cmds[i] = Some(Command {
-                k: k as f32,
-                c: (k * HOLD_DAMPING_S) as f32,
-                theta_eq: eq as f32,
-                theta_dot_ref: 0.0,
-            });
-        }
-        self.cat.drive(&cmds);
         let mut power = 0.0;
         let mut saturated = 0.0;
         for _ in 0..DECIMATION {
@@ -290,6 +297,7 @@ impl Env {
                 .count() as u64;
             // The bench's `step` less its platform move (this floor is still).
             for _ in 0..setup.substeps {
+                self.activate(setup, &a);
                 self.cat.aba.step(setup.h);
                 self.check(setup);
                 for &i in &setup.hinges {
@@ -391,6 +399,32 @@ impl Env {
         (fallen, !fallen && self.t >= setup.episode)
     }
 
+    /// Drives every hinge from the action through the activation lag: per hinge a PD law whose equilibrium
+    /// is the stand angle ± `RANGE_RAD` and whose stiffness is 0.25–1.75 of the hold's.
+    fn activate(&mut self, setup: &Setup, a: &[f64]) {
+        let follow = if setup.tau > 0.0 {
+            1.0 - (-setup.h / setup.tau).exp()
+        } else {
+            1.0
+        };
+        for (x, &y) in self.active.iter_mut().zip(a) {
+            *x += (y - *x) * follow;
+        }
+        let a = &self.active;
+        let mut cmds: Vec<Option<Command>> = vec![None; self.cat.aba.n()];
+        for (j, &i) in setup.hinges.iter().enumerate() {
+            let eq = (setup.stand[i] + RANGE_RAD * a[j]).clamp(setup.lo[i], setup.hi[i]);
+            let k = setup.k[i] * (1.0 + 0.75 * a[17 + j]);
+            cmds[i] = Some(Command {
+                k: k as f32,
+                c: (k * HOLD_DAMPING_S) as f32,
+                theta_eq: eq as f32,
+                theta_dot_ref: 0.0,
+            });
+        }
+        self.cat.drive(&cmds);
+    }
+
     /// The shapes other than paws within 0.5 mm of the floor (top at y = 0), by their bounds; and the
     /// lowest of the shapes on links that carry no paw (hocks, elbows, trunk, head, tail), m. A paw
     /// link's own limb capsule ends just above its paw sphere (1.7–2.2 mm with the paw down), so it only
@@ -475,6 +509,15 @@ fn main() {
     let mut setup = Setup::new();
     setup.episode = arg(&args, "--episode", EPISODE);
     setup.noise = arg(&args, "--noise", 30) as f64 / 1000.0;
+    setup.tau = arg(&args, "--tau-ms", 0) as f64 / 1000.0;
+    let pair = |name: &str| {
+        args.iter().position(|a| a == name).map(|i| {
+            let v = |k: usize| args[i + k].parse::<f64>().expect("a number") / 1000.0;
+            (v(1), v(2))
+        })
+    };
+    setup.friction = pair("--friction").unwrap_or(setup.friction);
+    setup.speeds = pair("--speeds");
     // The solve's sweeps (`Settings::iterations`, the shipped 30 unless `--sweeps` asks more), to test whether
     // a policy depends on the solve stopping short of convergence.
     let sweeps = arg(&args, "--sweeps", setup.proto.aba.settings.iterations);
@@ -487,6 +530,7 @@ fn main() {
             rng: Rng(0x9E37_79B9_7F4A_7C15 ^ (seed * 1_000_003 + e as u64 + 1)),
             t: 0,
             last: vec![0.0; ACT],
+            active: vec![0.0; ACT],
             phase: 0.0,
             speed,
             air: [0.0; 4],
