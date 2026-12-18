@@ -78,7 +78,7 @@ def main():
     # The gait the clock asks for at this speed: stride Hz, touchdown phases and duties (LEGS order).
     table = envs.gait()[0]
     envs.check()
-    paw_segs = [i for i, p in enumerate(info["paws"]) if p]
+    paw_segs = info.get("paw_links") or [i for i, p in enumerate(info["paws"]) if p]
     offs = [np.array(info["paws"][i][:3]) for i in paw_segs]
     n = a.envs
     alive = np.ones(n, bool)

@@ -74,7 +74,8 @@ def main():
                 if alive[k] and g[k, 3] >= L and t_done[k] == np.inf:
                     t_done[k] = t * dt
             pose = envs.pose()
-            trunk = (pose[:, 0, :3] + pose[:, 1, :3]) / 2
+            rear, front = envs.info.get("trunk", [0, 1])
+            trunk = (pose[:, rear, :3] + pose[:, front, :3]) / 2
             for k in range(m):
                 if alive[k] and t_done[k] == np.inf:
                     track[k].append((float(trunk[k, 0]), float(trunk[k, 2])))

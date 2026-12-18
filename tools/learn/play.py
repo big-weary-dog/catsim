@@ -141,15 +141,17 @@ def main():
     dist, t, fell = 0.0, 0, False
     start = envs.pose()[0]
     every = max(1, round(1 / (20 * dt)))
-    cam = -start[0, 2]
-    paw_segs = [i for i, p in enumerate(info["paws"]) if p]
+    cam = -start[info.get("trunk", [0])[0], 2]
+    paw_segs = info.get("paw_links") or [i for i, p in enumerate(info["paws"]) if p]
+    rear, front = info.get("trunk", [0, 1])
+    nh = len(info["hinges"])
     paw_track, loads, trunk, tape = [], [], [], []
     while t * dt < a.seconds:
         pose = envs.pose()[0]
         paw_track.append([pose[i, :3] + rotate(pose[i, 3:], np.array(info["paws"][i][:3])) for i in paw_segs])
-        loads.append(obs[0, 44:48].cpu().numpy())
-        trunk.append(pose[:2].copy())
-        cam = 0.9 * cam + 0.1 * (-(pose[0, 2] + pose[1, 2]) / 2)
+        loads.append(obs[0, 10 + 2 * nh : 14 + 2 * nh].cpu().numpy())
+        trunk.append(pose[[rear, front]].copy())
+        cam = 0.9 * cam + 0.1 * (-(pose[rear, 2] + pose[front, 2]) / 2)
         if t % every == 0:
             frames.append(draw(pose, info, cam, f"{a.name}  t={t * dt:4.1f}s  x={dist:5.2f}m"))
             tape.append(pose.tolist())
@@ -160,7 +162,7 @@ def main():
         if flags[0, 0] or flags[0, 1]:
             fell = bool(flags[0, 0])
             break
-        dist = float(-(envs.pose()[0][0, 2] - start[0, 2]))
+        dist = float(-(envs.pose()[0][rear, 2] - start[rear, 2]))
         obs = torch.tensor(o, device=dev)
     chk = envs.check()
     envs.close()

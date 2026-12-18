@@ -67,7 +67,7 @@ pub fn run() -> AppExit {
 pub mod bench {
     pub use crate::physcat::aba::harness::AbaCat;
     pub use crate::physcat::aba::model::{Link, Shape, Tree};
-    pub use crate::physcat::aba::solver::Settings;
+    pub use crate::physcat::aba::solver::{Pad, Settings};
     pub use crate::physcat::body::{BODY, Body, Hinge, Segment};
     pub use crate::physcat::control::SegmentState;
     pub use crate::physcat::muscle::{Command, Group, strength};
