@@ -24,7 +24,8 @@ pub mod gait;
 #[cfg(test)]
 mod gate;
 pub mod getup;
-pub mod hybrid;
+#[cfg(test)]
+mod hybrid;
 pub mod hill;
 pub mod jump;
 pub mod landing;

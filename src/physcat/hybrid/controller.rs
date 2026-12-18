@@ -33,7 +33,7 @@ use crate::physcat::control::{
     POSTURAL_DELAY_S, PREACTIVATION_S, SegmentState, centre_of_mass, hinge_angle, paw_centre,
     pitch_inertia,
 };
-use crate::physcat::gait::{C_FLOOR, C_RAMP, Graph};
+use crate::physcat::gait::{C_FLOOR, C_RAMP};
 use crate::physcat::muscle::{self, Command, Group};
 use crate::physcat::qp;
 use crate::reference::CatReference;
@@ -864,9 +864,5 @@ impl Controller {
     /// The COM height over the paws the joint reference implies, m.
     pub fn height_ref(&self) -> f32 {
         self.height_ref
-    }
-
-    pub fn graph(&self) -> Graph {
-        self.clock.graph()
     }
 }

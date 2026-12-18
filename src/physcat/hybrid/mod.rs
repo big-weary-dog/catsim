@@ -67,7 +67,6 @@ pub fn scene(name: &str) -> Scene {
 #[derive(Debug, Clone)]
 pub struct Row {
     pub t: f32,
-    pub v_star: f32,
     pub segments: Vec<SegmentState>,
     /// Paw loads, BW.
     pub load: [f32; 4],
@@ -102,7 +101,6 @@ pub fn run(scene: &Scene, settings: Settings, engine: Engine) -> Run {
         (load, _) = plant.paws();
         rows.push(Row {
             t,
-            v_star: intent.speed,
             segments: s,
             load,
             decision,

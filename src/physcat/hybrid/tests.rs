@@ -24,6 +24,13 @@ fn dump(r: &Run, every: f32) -> String {
         let (c, v) = centre_of_mass(body, s);
         let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         let f = s[REAR].rot * Vec3::NEG_Z;
+        // The fore share: the QP's ask, the ground's, and the static one for the COM between the girdles' paws.
+        let fwd = Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+        let mid = |a: usize, b: usize| (contact_point(body, s, a) + contact_point(body, s, b)) / 2.0;
+        let (fore, hind) = (mid(0, 1), mid(2, 3));
+        let fore_static = (c - hind).dot(fwd) / (fore - hind).dot(fwd).max(1e-3);
+        let share = |x: [f32; 4]| (x[0] + x[1]) / (x.iter().sum::<f32>()).max(1e-3);
+        let qp_y: [f32; 4] = std::array::from_fn(|l| row.decision.qp.forces[l].y);
         let st: String = row
             .decision
             .stance
@@ -31,7 +38,7 @@ fn dump(r: &Run, every: f32) -> String {
             .map(|b| if *b { 'S' } else { '.' })
             .collect();
         out += &format!(
-            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}] c [{:.2} {:.2} {:.2} {:.2}] qpN [{:.2} {:.2} {:.2} {:.2}] askM [{:+.3} {:+.3}] pry [{:+.3} {:+.3} {:+.3}] missM [{:+.3} {:+.3}] {}\n",
+            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}] c [{:.2} {:.2} {:.2} {:.2}] qpN [{:.2} {:.2} {:.2} {:.2}] askM [{:+.3} {:+.3}] pry [{:+.3} {:+.3} {:+.3}] missM [{:+.3} {:+.3}] fore qp {:.2} ground {:.2} static {:.2} askF fwd {:+.3} qpF fwd {:+.3} pawX mm [{:+4.0} {:+4.0} {:+4.0} {:+4.0}] {}\n",
             row.t,
             c.y,
             v.dot(fwd),
@@ -61,6 +68,15 @@ fn dump(r: &Run, every: f32) -> String {
             row.decision.moments[2] / mg,
             row.decision.qp.miss[1].x / mg,
             row.decision.qp.miss[1].z / mg,
+            share(qp_y),
+            share(row.load),
+            fore_static,
+            row.decision.asked[0].dot(fwd) / mg,
+            row.decision.qp.forces.iter().sum::<Vec3>().dot(fwd) / mg,
+            (contact_point(body, s, 0) - c).dot(fwd) * 1000.0,
+            (contact_point(body, s, 1) - c).dot(fwd) * 1000.0,
+            (contact_point(body, s, 2) - c).dot(fwd) * 1000.0,
+            (contact_point(body, s, 3) - c).dot(fwd) * 1000.0,
             if row.decision.held { "HOLD" } else if row.decision.qp.capped { "CAP" } else { "" },
         );
     }
@@ -132,6 +148,7 @@ fn settings(list: &str) -> Settings {
             "damping" => set.damping_s = v,
             "height" => set.height_hz = v,
             "pitch" => set.pitch_hz = v,
+            "pitch_zeta" => set.pitch_zeta = v,
             "roll" => set.roll_hz = v,
             "lateral" => set.lateral_hz = v,
             "lateral_zeta" => set.lateral_zeta = v,
