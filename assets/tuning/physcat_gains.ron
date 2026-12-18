@@ -16,7 +16,7 @@
     lateral_i: 0.47192428,
     capture: 1.5,
     heading: 0.15154655,
-    clearance_m: 0.4470396,
+    clearance_m: 0.02,
     posture: 1.1698424,
     tau_ext: 0.0,
     tau_flex: 0.0,

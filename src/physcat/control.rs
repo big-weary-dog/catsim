@@ -111,6 +111,10 @@ pub const TRUNK_DECAY_MIN: f32 = 2.0;
 /// at k times the capture offset leaves (1 − k) of the speed error to the next, so |1 − k| ≤ ½ halves it at
 /// least each step, without the step reversing it.
 pub const CAPTURE_RANGE: (f32, f32) = (0.5, 1.5);
+/// The swing apex's range, m: the reference's walk paw clearance band (`walk_paw_clearance`, peak toe
+/// height in the walk's swing, 0.01–0.04 m [E]). P0 left it at 0.447 m, out of the leg's reach: the
+/// set-point climbed to half a metre, the IK saturated and a fore paw never left the ground.
+pub const CLEARANCE_RANGE_M: (f32, f32) = (0.01, 0.04);
 /// Where a swing aims the paw's lowest point, below the ground, m [E]: so a late paw still meets it.
 const TOUCHDOWN_SINK_M: f32 = 0.005;
 /// The least time the sway is given to reach its target, s [E]: a lift close at hand doesn't ask for an
@@ -197,9 +201,10 @@ impl Default for Gains {
 impl Gains {
     /// The gains a cat could have: co-activation stiffness within `MAX_STIFFNESS_PER_RAD`, dampers no
     /// slower than `MAX_DAMPING_S`, height and pitch loops no slower than `TRUNK_DECAY_MIN`, and placement
-    /// within `CAPTURE_RANGE`.
+    /// within `CAPTURE_RANGE`, its swing apex within `CLEARANCE_RANGE_M`.
     pub fn feasible(&self) -> bool {
         (CAPTURE_RANGE.0..=CAPTURE_RANGE.1).contains(&self.capture)
+            && (CLEARANCE_RANGE_M.0..=CLEARANCE_RANGE_M.1).contains(&self.clearance_m)
             && self.stance_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.swing_stiffness <= MAX_STIFFNESS_PER_RAD
             && self.stance_damping_s <= MAX_DAMPING_S
@@ -1819,6 +1824,18 @@ mod tests {
         assert!(slowest_decay(raised.pitch_hz, raised.pitch_zeta) >= 2.5 - 1e-4);
         assert_eq!(raised.pitch_zeta, g.pitch_zeta);
         assert!(raised.feasible());
+    }
+
+    #[test]
+    fn the_swing_apex_is_a_cats_and_the_shipped_gains_are_feasible() {
+        let high = Gains {
+            clearance_m: 0.447,
+            ..Gains::default()
+        };
+        assert!(!high.feasible());
+        assert!(Gains::default().feasible());
+        let shipped = crate::physcat::gains();
+        assert!(shipped.feasible(), "the shipped gains: {shipped:?}");
     }
 
     /// The plan against the design's own figures (§6.1's table, `mg5/plan3.py`: m 4 kg, shares 0.551/0.449,
