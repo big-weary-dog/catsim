@@ -16,8 +16,8 @@
 //!    folds under and the stance hold returns.
 //!
 //! The push never asks a hinge for more than its cap, so the controller never asks more than a muscle can
-//! give. On the Hill caps it is a hop, not a ledge jump: the ankle's force–velocity loss bounds take-off near
-//! 0.8 m/s (REPORT.md). `measure` reads a run against
+//! give. On the Hill caps, read at every hinge's rate, it takes off at up to about 2 m/s and lands on a
+//! 0.25 m ledge (`Plan::ledge_25`; REPORT.md). `measure` reads a run against
 //! the reference; `view` draws its side view.
 #![cfg_attr(
     not(test),
@@ -306,7 +306,20 @@ impl Default for Plan {
     }
 }
 
+/// `Plan::ledge_25`'s searched part (`Plan::as_vec`): CMA-ES's best onto a 0.25 m ledge whose face is 0.10 m
+/// ahead of the standing fore paws (`tests::explore`, seed 23, 150 generations from the max-effort plan,
+/// on the Hill caps).
+const LEDGE_25: [f64; 20] = [
+    0.3450, 0.0772, 79.8638, 116.1843, 25.0000, 153.1679, 0.1500, 25.0000, 143.8153, 66.3489,
+    25.0000, 170.0000, 0.1688, 0.4000, 0.3689, 0.2583, 0.1913, 86.0124, 25.0000, 90.0362,
+];
+
 impl Plan {
+    /// The jump onto a 0.25 m ledge 0.10 m ahead (`LEDGE_25`).
+    pub fn ledge_25() -> Self {
+        Self::default().with_vec(&LEDGE_25)
+    }
+
     /// The searched part of a plan as a vector (the search's order), and back. The hind limb's take-off
     /// angles are the reference's and stay out of it.
     pub fn as_vec(self) -> Vec<f64> {

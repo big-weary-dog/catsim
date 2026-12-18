@@ -677,3 +677,35 @@ fn hop_stroke() {
         0.5 * 23.0 * 0.15 * 0.15
     );
 }
+
+/// J1's first ledge (design `catsim-physcat-jump.md` §8): `Plan::ledge_25` jumps onto a 0.25 m ledge and
+/// stays on it, every drive within its muscles' cap. With it, the invariants this run can read: the rise
+/// matches the take-off's v_y²/2g within 3% (G1c), the hind ground force's peak over mean is a single push's
+/// 1.3–2.0 (G2a), and the fore paws leave before the hind (G3d).
+#[test]
+fn onto_ledge_25() {
+    let j = jump(Plan::ledge_25(), 0.25, None).expect("a run");
+    let l = j.launch.expect("a take-off");
+    let landing = j.landing.expect("a ledge");
+    assert_eq!(landing.violation(), 0.0, "not on the ledge: {landing:?}");
+    assert!(
+        l.worst_over_cap < 1e-6,
+        "{} is {} N·m over its cap",
+        j.ctl.cat.names[l.worst_link],
+        l.worst_over_cap
+    );
+    let ballistic = l.velocity.y.powi(2) / (2.0 * 9.81);
+    assert!(
+        (l.rise - ballistic).abs() <= 0.03 * ballistic,
+        "rise {} against v_y²/2g {ballistic}",
+        l.rise
+    );
+    let shape = l.peak_hind_grf / l.mean_hind_grf;
+    assert!((1.3..=2.0).contains(&shape), "peak / mean hind GRF {shape}");
+    assert!(
+        l.fore_off < l.duration,
+        "fore paws off at {} s, take-off at {} s",
+        l.fore_off,
+        l.duration
+    );
+}
