@@ -44,6 +44,15 @@ const G: f32 = 9.81;
 pub const CONTACT_BW: f32 = 0.02;
 /// The share of stance over which a paw's weight in the support centroid fades before lift-off [E].
 const LIFT_FADE: f32 = 0.3;
+/// Regularises the stance IK near a straight leg, m²/rad² [E].
+const IK_REG: f32 = 1e-6;
+/// The most the stance IK moves a paw against the trunk per step, m [E].
+const IK_STEP_M: f32 = 0.03;
+/// How far under the ground a landing stance paw reaches, m [E].
+const REACH_SINK_M: f32 = 0.005;
+/// The most the planned pose differs from now: COM height (m) and pitch or roll (rad) [E].
+const PLAN_DH_M: f32 = 0.01;
+const PLAN_RAD: f32 = 0.05;
 /// The least share of the recordings' proximal sweep kept at short strides [E].
 const SWEEP_MIN: f32 = 0.3;
 /// How long the start shifts the COM onto the first tripod, s [E], and the leg that lifts first (the
@@ -55,8 +64,14 @@ const FIRST_LIFT: usize = 2;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     /// Co-activation stiffness as a share of the hinge's isometric strength per rad (≤ 10, control.rs).
+    /// The stance legs' PD toward their IK targets, the extensors' preactivation and the lumbar hold.
     pub stance_stiffness: f32,
     pub swing_stiffness: f32,
+    /// Shares of the stance IK's paw hold and of its planned-pose correction (probe switches).
+    pub ik_hold: f32,
+    pub ik_plan: f32,
+    /// Share of the COM's sideways offset from the support the planned pose moves it, per step.
+    pub ik_shift: f32,
     /// c/k, s (≤ 0.1, control.rs).
     pub damping_s: f32,
     /// Virtual-force loops: natural frequency (Hz) and damping ratio.
@@ -84,18 +99,21 @@ impl Default for Settings {
             ((lo + hi) / 2.0) as f32
         };
         Self {
-            stance_stiffness: 3.0,
-            swing_stiffness: 1.0,
+            stance_stiffness: 1.5,
+            swing_stiffness: 3.0,
+            ik_hold: 1.0,
+            ik_plan: 1.0,
+            ik_shift: 1.0,
             damping_s: 0.01,
-            height_hz: 2.0,
+            height_hz: 1.0,
             height_zeta: 1.0,
-            pitch_hz: 2.0,
+            pitch_hz: 0.5,
             pitch_zeta: 1.0,
-            roll_hz: 1.5,
+            roll_hz: 0.5,
             roll_zeta: 1.0,
-            lateral_hz: 0.5,
+            lateral_hz: 1.0,
             lateral_zeta: 1.0,
-            yaw_hz: 1.0,
+            yaw_hz: 0.3,
             drive_p: 1.0,
             placement: 1.0,
             step_width_m: [width("fore"), width("hind")],
@@ -150,6 +168,8 @@ pub struct Controller {
     walking_s: f32,
     /// Time spent shifting onto the first tripod before the start, s.
     shifting_s: f32,
+    /// Where each stance paw touched down, world.
+    touchdown: [Option<Vec3>; 4],
 }
 
 /// The torque a leg hinge needs to hold up the segments below it.
@@ -318,6 +338,7 @@ impl Controller {
             width_turn,
             walking_s: 0.0,
             shifting_s: 0.0,
+            touchdown: [None; 4],
         }
     }
 
@@ -358,12 +379,13 @@ impl Controller {
         let (m_r, m_f) = (body.segments[REAR].mass, body.segments[FRONT].mass);
         let ang = (s[REAR].ang * m_r + s[FRONT].ang * m_f) / (m_r + m_f);
         let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
+        let (now_pitch, now_roll) = (trunk_pitch(body, s), up.dot(right).atan2(up.y));
         self.trunks.push_back(Trunk {
             com,
             com_vel,
-            pitch: trunk_pitch(body, s),
+            pitch: now_pitch,
             pitch_rate: ang.dot(right),
-            roll: up.dot(right).atan2(up.y),
+            roll: now_roll,
             roll_rate: ang.dot(forward),
             yaw,
             yaw_rate: ang.y,
@@ -540,6 +562,18 @@ impl Controller {
         let step_to = heading * ipm(v_err.dot(heading)) + right * ipm(v_err.dot(right));
         let step_to = step_to * set.placement;
 
+        // The trunk's planned pose against now (stance IK): COM height, pitch on the reference, roll level,
+        // and the COM moved sideways over the support (Coros §5.3's COM over the support, here kinematic).
+        // `plan_back` turns a world point by the inverse of the turn from now to the plan, about the COM.
+        let plan_dh = set.ik_plan * (self.height_ref - (com.y - paw_ground)).clamp(-PLAN_DH_M, PLAN_DH_M);
+        let plan_pitch = set.ik_plan * (self.pitch_ref + pitch_wave - now_pitch).clamp(-PLAN_RAD, PLAN_RAD);
+        let plan_roll = set.ik_plan * (-now_roll).clamp(-PLAN_RAD, PLAN_RAD);
+        let plan_side = set.ik_shift * (support - com).dot(right).clamp(-PLAN_DH_M, PLAN_DH_M);
+        let plan_move = Vec3::Y * plan_dh + right * plan_side;
+        let plan_back = (Quat::from_axis_angle(right, plan_pitch)
+            * Quat::from_axis_angle(forward, plan_roll))
+        .inverse();
+
         let mut out: Vec<Option<Command>> = vec![None; body.segments.len()];
         let command = |seg: usize, stiff: f32, theta_eq: f32, theta_dot_ref: f32| {
             let k = stiff * strength(body, seg);
@@ -553,11 +587,36 @@ impl Controller {
         for leg in 0..4 {
             let segs = &body.legs[leg];
             let at = contact_point(body, s, leg);
+            if !decision.stance[leg] || !contact[leg] {
+                self.touchdown[leg] = None;
+            }
             if decision.stance[leg] {
+                // Stance (Coros §5.3): the PD holds the angles that keep the paw where it touched down with
+                // the trunk at its planned pose, the reference posture filling the leg's null space; the
+                // QP's paw force through Jᵀ and the limb's own weight on top.
                 let force = decision.qp.forces[leg];
-                for &seg in segs {
-                    let mut cmd = command(seg, set.stance_stiffness, target[seg], rate[seg]);
-                    let tau = -column(body, s, seg, at).dot(force) + weight(body, s, seg);
+                // A stance paw still in the air reaches, fully, for just under the ground beneath it.
+                let e = if contact[leg] {
+                    let td = *self.touchdown[leg].get_or_insert(at);
+                    let goal = com + plan_back.mul_vec3(td - com - plan_move);
+                    (goal - at).clamp_length_max(IK_STEP_M) * set.ik_hold
+                } else {
+                    Vec3::Y * (paw_ground - REACH_SINK_M - at.y).clamp(-IK_STEP_M, 0.0)
+                };
+                let cols: Vec<Vec3> = segs.iter().map(|&seg| column(body, s, seg, at)).collect();
+                let jjt = cols.iter().fold(Mat3::IDENTITY * IK_REG, |a, c| {
+                    a + Mat3::from_cols(*c * c.x, *c * c.y, *c * c.z)
+                });
+                let inv = jjt.inverse();
+                let theta: Vec<f32> = segs.iter().map(|&seg| hinge_angle(body, s, seg).0).collect();
+                let post: Vec<f32> = segs.iter().zip(&theta).map(|(&seg, t)| target[seg] - t).collect();
+                let j_post = cols.iter().zip(&post).map(|(c, d)| *c * *d).sum::<Vec3>();
+                let pull = inv * (e - j_post);
+                let slide = inv * (-heading * v_star * if walking { blend } else { 0.0 });
+                for (k, &seg) in segs.iter().enumerate() {
+                    let goal = theta[k] + post[k] + cols[k].dot(pull);
+                    let mut cmd = command(seg, set.stance_stiffness, goal, cols[k].dot(slide));
+                    let tau = -cols[k].dot(force) + weight(body, s, seg);
                     cmd.theta_eq += tau / cmd.k;
                     out[seg] = Some(cmd);
                 }

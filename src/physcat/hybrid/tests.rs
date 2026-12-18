@@ -8,7 +8,8 @@ use crate::physcat::control::centre_of_mass;
 use crate::physcat::plant::Engine;
 
 /// Every `every` s of `r`: COM height, speed, trunk pitch and roll, paw loads and the clock's stance.
-fn dump(r: &Run, every: f32) {
+fn dump(r: &Run, every: f32) -> String {
+    let mut out = String::new();
     let body = &*BODY;
     let fwd = heading(&r.scene);
     let right = fwd.cross(Vec3::Y);
@@ -28,8 +29,8 @@ fn dump(r: &Run, every: f32) {
             .iter()
             .map(|b| if *b { 'S' } else { '.' })
             .collect();
-        println!(
-            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}]",
+        out += &format!(
+            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}]\n",
             row.t,
             c.y,
             v.dot(fwd),
@@ -46,6 +47,7 @@ fn dump(r: &Run, every: f32) {
             contact_point(body, s, 3).y * 1000.0,
         );
     }
+    out
 }
 
 /// Prints a scene's checks: `PHYSCAT_SCENE=h-walk cargo test hybrid_probe -- --ignored --nocapture`;
@@ -60,33 +62,60 @@ fn hybrid_probe() {
         sc.speed = vec![(0.0, v)];
     }
     let t0 = std::time::Instant::now();
+    // `PHYSCAT_SET=key=val,...;key=val,...`: each `;`-separated variant runs on its own thread.
+    let list = std::env::var("PHYSCAT_SET").unwrap_or_default();
+    let every: Option<f32> = std::env::var("PHYSCAT_DUMP")
+        .ok()
+        .map(|e| e.parse().expect("PHYSCAT_DUMP"));
+    let variants: Vec<&str> = list.split(';').collect();
+    let outs: Vec<String> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = variants
+            .iter()
+            .map(|variant| {
+                let sc = sc.clone();
+                scope.spawn(move || {
+                    let set = settings(variant);
+                    let r = run(&sc, set, Engine::current());
+                    let mut out = format!("== {variant}\nheight ref {:.3}\n", r.height_ref);
+                    if let Some(every) = every {
+                        out += &dump(&r, every);
+                    }
+                    out + &report(&r).to_string()
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().expect("a variant")).collect()
+    });
+    for out in outs {
+        println!("{out}");
+    }
+    println!("wall {:.1} s", t0.elapsed().as_secs_f32());
+}
+
+/// Settings from `key=val,...` over the defaults.
+fn settings(list: &str) -> Settings {
     let mut set = Settings::default();
-    if let Ok(list) = std::env::var("PHYSCAT_SET") {
-        for kv in list.split(',') {
-            let (k, v) = kv.split_once('=').expect("key=value");
-            let v: f32 = v.parse().expect("a number");
-            match k {
-                "stance" => set.stance_stiffness = v,
-                "swing" => set.swing_stiffness = v,
-                "damping" => set.damping_s = v,
-                "height" => set.height_hz = v,
-                "pitch" => set.pitch_hz = v,
-                "roll" => set.roll_hz = v,
-                "lateral" => set.lateral_hz = v,
-                "yaw" => set.yaw_hz = v,
-                "drive" => set.drive_p = v,
-                "placement" => set.placement = v,
-                "width_f" => set.step_width_m[0] = v,
-                "width_h" => set.step_width_m[1] = v,
-                other => panic!("no setting {other}"),
-            }
+    for kv in list.split(',').filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').expect("key=value");
+        let v: f32 = v.parse().expect("a number");
+        match k {
+            "stance" => set.stance_stiffness = v,
+            "ik_hold" => set.ik_hold = v,
+            "ik_plan" => set.ik_plan = v,
+            "ik_shift" => set.ik_shift = v,
+            "swing" => set.swing_stiffness = v,
+            "damping" => set.damping_s = v,
+            "height" => set.height_hz = v,
+            "pitch" => set.pitch_hz = v,
+            "roll" => set.roll_hz = v,
+            "lateral" => set.lateral_hz = v,
+            "yaw" => set.yaw_hz = v,
+            "drive" => set.drive_p = v,
+            "placement" => set.placement = v,
+            "width_f" => set.step_width_m[0] = v,
+            "width_h" => set.step_width_m[1] = v,
+            other => panic!("no setting {other}"),
         }
     }
-    let r = run(&sc, set, Engine::current());
-    println!("height ref {:.3}", r.height_ref);
-    if let Ok(every) = std::env::var("PHYSCAT_DUMP") {
-        dump(&r, every.parse().expect("PHYSCAT_DUMP"));
-    }
-    println!("{}", report(&r));
-    println!("wall {:.1} s", t0.elapsed().as_secs_f32());
+    set
 }
