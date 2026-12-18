@@ -165,9 +165,18 @@ impl Cat {
     }
 
     /// The most `link`'s muscles can pull it the way `tau` asks, at `theta` and `rate`, by the cap model
-    /// `caps` (the solver's, `Aba::caps`), the agonists fully active.
-    pub fn cap(&self, caps: &dyn CapModel, link: usize, tau: f64, theta: f64, rate: f64) -> f64 {
-        let [down, up] = caps.caps(link, self.groups[link], theta, rate, 1.0);
+    /// `caps` (the solver's, `Aba::caps`), the agonists fully active, with the plant's other hinges turning
+    /// at `rates` (`CapModel::caps_moving`, as the solver reads its caps: `Aba::cap_rates`).
+    pub fn cap(
+        &self,
+        caps: &dyn CapModel,
+        link: usize,
+        tau: f64,
+        theta: f64,
+        rate: f64,
+        rates: &[f64],
+    ) -> f64 {
+        let [down, up] = caps.caps_moving(link, self.groups[link], theta, rate, 1.0, rates);
         if tau >= 0.0 { up } else { down }
     }
 }
@@ -541,8 +550,8 @@ impl Controller {
                 {
                     let (th, w) = (aba.q[i], aba.qd[i]);
                     let law = k * (theta_eq - th) - c * w;
-                    let tau = law.signum()
-                        * (scale * self.cat.cap(&*aba.caps, i, law, th, w)).min(law.abs());
+                    let cap = self.cat.cap(&*aba.caps, i, law, th, w, &aba.qd);
+                    let tau = law.signum() * (scale * cap).min(law.abs());
                     *d = Drive::Law {
                         k: 1.0,
                         c: 0.0,

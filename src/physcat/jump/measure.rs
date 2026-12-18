@@ -84,7 +84,8 @@ impl Log {
             .map(|i| match aba.drives[i] {
                 Drive::Law { group: Some(_), .. } => {
                     let tau = aba.drive_torque[i];
-                    (tau.abs() - cat.cap(&*aba.caps, i, tau, q0[i], qd0[i])).max(0.0)
+                    let cap = cat.cap(&*aba.caps, i, tau, q0[i], qd0[i], aba.cap_rates());
+                    (tau.abs() - cap).max(0.0)
                 }
                 _ => 0.0,
             })
@@ -410,7 +411,7 @@ pub fn extensor_torques(cat: &Cat, deg: [f64; 3], rate: [f64; 3]) -> [(f64, f64)
         let theta = cat.theta(i, deg[k]);
         // Opening is − hinge rate where + closes the joint.
         let sign = (cat.included(i, 1.0) - cat.included(i, 0.0)).signum();
-        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k]);
+        let cap = cat.cap(&MuscleCaps, i, sign, theta, sign * rate[k], &[]);
         (cap, hill_tau)
     })
 }
