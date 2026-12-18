@@ -19,7 +19,8 @@
 //!   wrench over the paws down, each weighted by its support cᵢ (`gait.support`). Each stance leg's
 //!   hinges get the §6.3 stance law.
 //! - **Swing**: the paw moves from where it lifted to the placement target (prototype §4: the girdle, plus
-//!   half the leg's planned stance's travel, the capture term and the heading term) on a sine arc over
+//!   half the leg's planned stance's travel, the capture term and the heading term; across, its standing
+//!   offset narrowing with the duty, carried to ξ at touchdown) on a sine arc over
 //!   the planned swing, followed by IK set-points at the swing stiffness. Before the planned touchdown the
 //!   extensors preactivate (`PREACTIVATION_S`). **Search** aims at the target on the ground with the
 //!   extensors on until contact (coupling amendment §2.5's E1 row).
@@ -1389,9 +1390,12 @@ impl Controller {
             + v * (t_stance / 2.0)
             + (v - wanted) * t_lip * g.capture
             + 0.5 * t_lip * v.cross(Vec3::Y * turn);
-        // Across the heading, constant-offset foot placement (Hof 2008, J Biomech 41:1086; the main
-        // mediolateral stabiliser of walking, Bruijn & van Dieën 2018, J R Soc Interface 15:20170816): the
-        // paw at the extrapolated centre of mass ξ plus b to its own side.
+        // Across the heading, per girdle (walk review step 4): the paw under its own girdle at the standing
+        // track, narrowing to the walk's measured step width as the duty falls (`lateral_offset`), carried
+        // with the centre of mass to the extrapolated centre of mass ξ at the planned touchdown: the
+        // capture correction. Narrowed, it is constant-offset placement (Hof 2008, J Biomech 41:1086; the
+        // main mediolateral stabiliser of walking, Bruijn & van Dieën 2018, J R Soc Interface 15:20170816),
+        // the girdle's offset from the centre of mass added; at a crawl's duty, the cat's standing base.
         let side = heading.cross(Vec3::Y);
         let now = target.dot(side);
         let sign = match LEGS[leg].2 {
@@ -1402,7 +1406,11 @@ impl Controller {
         // defines b against ξ at foot contact).
         let Balance { xi, cop, .. } = self.balance;
         let xi_td = predicted_xcom(xi, cop, 1.0 / t_lip, left + POSTURAL_DELAY_S);
-        let across = xi_td + sign * step_half_width(LEGS[leg].1);
+        let girdle_off = (s[girdle].pos - centre_of_mass(body, s).0).dot(side);
+        let standing = (yaw * Vec3::new(rest_offset.x, 0.0, rest_offset.z)).dot(side);
+        let duty = self.gait.timing().duty(leg) as f32;
+        let across =
+            xi_td + girdle_off + lateral_offset(standing, sign, step_half_width(LEGS[leg].1), duty);
         let target = (target + side * (across - now)).with_y(r - TOUCHDOWN_SINK_M);
         let s01 = s01.clamp(0.0, 1.0);
         let ease = s01 * s01 * (3.0 - 2.0 * s01);
@@ -1488,6 +1496,23 @@ fn back_calculation(delivered: f32, commanded: f32, k_p: f32) -> f32 {
 /// pressure `cop`: it runs away from the pressure point at e^{ωt} (Hof, Gazendam & Sinke 2005, eq. 11).
 fn predicted_xcom(xi: f32, cop: f32, omega: f32, t: f32) -> f32 {
     cop + (xi - cop) * (omega * t.max(0.0)).exp()
+}
+
+/// Placement keeps the standing track at and above this duty [E] (the walk review's step 4: narrow toward
+/// the measured step width only once the duty drops below about 0.75).
+const DUTY_WIDE: f32 = 0.75;
+/// And the walk's measured step width at and below this one [E]: the 0.6 m/s walk row's fore duty is
+/// 0.708 (its hind's 0.651), so both girdles step at the measured width there, where step 4 checks it.
+const DUTY_NARROW: f32 = 0.71;
+
+/// A swing paw's offset across the heading from its girdle, m: `standing`, its standing paw's (the body's
+/// standing posture, whose track G1 pins to the reference's standing track on force plates,
+/// `body.paw_track_width_stance_m`, Deliagina et al. 2006 [M]), at a duty at or above `DUTY_WIDE`;
+/// `sign`·`b`, Hof's constant offset at the walk's measured half step width to its own side
+/// (`step_half_width`), at or below `DUTY_NARROW`; linear between.
+fn lateral_offset(standing: f32, sign: f32, b: f32, duty: f32) -> f32 {
+    let w = ((DUTY_WIDE - duty) / (DUTY_WIDE - DUTY_NARROW)).clamp(0.0, 1.0);
+    standing + (sign * b - standing) * w
 }
 
 /// b of the constant-offset placement, m: half the cat's walk step width (`gaits.walk.step_width_m`,
@@ -1701,6 +1726,33 @@ mod tests {
         let commanded = k_p * error;
         assert!((error + back_calculation(0.0, commanded, k_p)).abs() < 1e-7);
         assert_eq!(back_calculation(0.0, 3.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn placement_narrows_from_the_standing_track_with_the_duty() {
+        // A hind paw: standing 0.075 m to the right, the walk's half step width 0.0133 m.
+        let (standing, b) = (0.075, 0.0133);
+        assert_eq!(lateral_offset(standing, 1.0, b, 0.82), standing);
+        assert_eq!(lateral_offset(standing, 1.0, b, DUTY_WIDE), standing);
+        assert!((lateral_offset(standing, 1.0, b, DUTY_NARROW) - b).abs() < 1e-6);
+        assert!((lateral_offset(standing, 1.0, b, 0.6) - b).abs() < 1e-6);
+        let mid = lateral_offset(standing, 1.0, b, 0.5 * (DUTY_WIDE + DUTY_NARROW));
+        assert!((mid - 0.5 * (standing + b)).abs() < 1e-6, "{mid}");
+        // The walk rows' duties: the crawl's stand wide, 0.6 m/s's step narrow, both girdles.
+        let crawl = gait::TABLE.timing(gait::Graph::Walk, 0.2);
+        let walk = gait::TABLE.timing(gait::Graph::Walk, 0.6);
+        for leg in 0..4 {
+            assert!(
+                crawl.duty(leg) as f32 >= DUTY_WIDE,
+                "crawl duty {}",
+                crawl.duty(leg)
+            );
+            assert!(
+                walk.duty(leg) as f32 <= DUTY_NARROW,
+                "walk duty {}",
+                walk.duty(leg)
+            );
+        }
     }
 
     #[test]
