@@ -50,9 +50,9 @@ const SHOVE_MPS: f32 = 0.5;
 ///
 /// The side tip is the smallest that topples the standing cat in all 81 round-off runs, plus 15% [E]. Measured
 /// 18 Dec under the stance law with undelayed body damping: 0.50 never topples it (it ends standing at +5°
-/// roll); 0.51 topples it late (get-up engages at 3.65 s); from 0.52 it topples promptly and re-stands in all
-/// 81 (fallen to hand-off p95 3.25 s); 0.53–0.54 lands in a pose the get-up misses in up to 44 of 81. At 0.60
-/// all 81 re-stand, p95 2.93 s. The back tip at 0.62 keeps about 17% over the same threshold (0.50 never
+/// roll); 0.51 topples it in 25 of 81, late; from 0.52 it topples promptly and re-stands in all 81 (fallen to
+/// hand-off p95 2.77 s). 0.53–0.54 lands in a pose the get-up is slow from (p95 3.55 s, one miss in 81). At 0.60
+/// all 81 re-stand, p95 2.94 s. The back tip at 0.62 keeps about 17% over the same threshold (0.50 never
 /// topples it, 0.53 does).
 const TIP_SIDE_NMS: f32 = 0.60;
 const TIP_BACK_NMS: f32 = 0.62;
