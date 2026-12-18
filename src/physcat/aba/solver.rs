@@ -375,6 +375,27 @@ const MANIFOLD_POINTS: usize = 4;
 /// start with it boxed [E: 0.45 to 0.9 all cut a fallen cat's solve by a third, by fewer reruns and sweeps].
 const PREBOX: f64 = 0.75;
 
+/// Which of `points` (a body, an obstacle and a touch each) to keep: each body's against each obstacle cut
+/// to a `manifold` when there are more than `MANIFOLD_POINTS`.
+fn manifolds(points: &[(usize, usize, Touch)]) -> Vec<bool> {
+    let mut keep = vec![true; points.len()];
+    let mut pairs: Vec<((usize, usize), Vec<usize>)> = Vec::new();
+    for (k, &(body, obstacle, _)) in points.iter().enumerate() {
+        match pairs.iter_mut().find(|(pair, _)| *pair == (body, obstacle)) {
+            Some((_, at)) => at.push(k),
+            None => pairs.push(((body, obstacle), vec![k])),
+        }
+    }
+    for (_, at) in pairs.iter().filter(|(_, at)| at.len() > MANIFOLD_POINTS) {
+        let touches: Vec<Touch> = at.iter().map(|&k| points[k].2).collect();
+        let kept = manifold(&touches);
+        for (j, &k) in at.iter().enumerate() {
+            keep[k] = kept.contains(&j);
+        }
+    }
+    keep
+}
+
 /// Which of `touches` (one body's against one obstacle, more than `MANIFOLD_POINTS`) a manifold keeps, by
 /// index: the deepest, the one farthest from it, the one making the largest triangle with those two, and
 /// the one farthest outside that triangle, if any is; measured across the deepest's normal (Gregorius,
@@ -432,8 +453,19 @@ impl FvBox {
 
     /// The impulse `free` (the row's unclamped one) clamped to the bound at the rate the clamped impulse
     /// gives: the rate is `rate` at impulse `lambda` and moves `rigid` per unit impulse. The bound is the
-    /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method.
-    fn clamp(&self, curve: &ByRate, free: f64, lambda: f64, rate: f64, rigid: f64) -> f64 {
+    /// root of g(l) = l ∓ h·cap(rate(l)), which rises with l, by the Illinois method, to `tol` (an impulse:
+    /// the solve's callers take a hundredth of the error it stops at, which reads a motor's impulse as a rate
+    /// through its row's diagonal).
+    #[allow(clippy::too_many_arguments)]
+    fn clamp(
+        &self,
+        curve: &ByRate,
+        free: f64,
+        lambda: f64,
+        rate: f64,
+        rigid: f64,
+        tol: f64,
+    ) -> f64 {
         let pulls_up = free >= 0.0;
         let g = |l: f64| {
             let at = rate + rigid * (l - lambda);
@@ -453,7 +485,6 @@ impl FvBox {
         if ga == 0.0 {
             return 0.0;
         }
-        let tol = 1e-12 * self.h;
         let mut side = 0;
         for _ in 0..60 {
             let c = (a * gb - b * ga) / (gb - ga);
@@ -1861,7 +1892,14 @@ impl Aba {
                             let v = vel_at(r, lambda, x);
                             let free = lambda[r] + (target[r] - v) / wrr;
                             let rate = v - gamma * lambda[r];
-                            let l = caps.clamp(curve(r), free, lambda[r], rate, wrr - gamma);
+                            let l = caps.clamp(
+                                curve(r),
+                                free,
+                                lambda[r],
+                                rate,
+                                wrr - gamma,
+                                1e-2 * cfg.converged / wrr,
+                            );
                             set(r, l, lambda, x);
                             r += 1;
                         }
@@ -2049,7 +2087,14 @@ impl Aba {
                 if let Kind::Motor { caps, gamma, .. } = kinds[r] {
                     let rate = vel_at(r, &lambda, &x) - gamma * lambda[r];
                     let rigid = diag[r] - gamma;
-                    let l = caps.clamp(curve(r), lambda[r], lambda[r], rate, rigid);
+                    let l = caps.clamp(
+                        curve(r),
+                        lambda[r],
+                        lambda[r],
+                        rate,
+                        rigid,
+                        1e-2 * cfg.converged / diag[r],
+                    );
                     set(r, l, &mut lambda, &mut x);
                 }
             }
@@ -2277,24 +2322,8 @@ impl Aba {
                 }
             }
         }
-        // Each body's points on each obstacle, cut to a manifold of at most `MANIFOLD_POINTS`, in order.
-        let mut keep = vec![true; out.len()];
-        let mut pairs: Vec<(usize, usize, Vec<usize>)> = Vec::new();
-        for (k, c) in out.iter().enumerate() {
-            let pair = (c.body, c.key.2);
-            match pairs.iter_mut().find(|(b, o, _)| (*b, *o) == pair) {
-                Some((.., at)) => at.push(k),
-                None => pairs.push((pair.0, pair.1, vec![k])),
-            }
-        }
-        for (.., at) in pairs.iter().filter(|(.., at)| at.len() > MANIFOLD_POINTS) {
-            let touches: Vec<Touch> = at.iter().map(|&k| out[k].touch).collect();
-            let kept = manifold(&touches);
-            for (j, &k) in at.iter().enumerate() {
-                keep[k] = kept.contains(&j);
-            }
-        }
-        let mut keep = keep.into_iter();
+        let points: Vec<_> = out.iter().map(|c| (c.body, c.key.2, c.touch)).collect();
+        let mut keep = manifolds(&points).into_iter();
         out.retain(|_| keep.next().expect("a flag a contact"));
         out
     }
@@ -2639,8 +2668,9 @@ mod tests {
         assert!((v.y + 9.81 * 0.5).abs() < 1e-9, "{v}");
     }
 
-    /// The broad phase finds the contacts testing every shape against every obstacle finds, in the same
-    /// order: the cat tumbling down through 64 boxes, some turned, every substep of 1 s.
+    /// The broad phase finds the contacts testing every shape against every obstacle finds (both cut to
+    /// manifolds), in the same order: the cat tumbling down through 64 boxes, some turned, every substep of
+    /// 1 s.
     #[test]
     fn the_broad_phase_misses_no_contact() {
         use crate::physcat::aba::world::touches;
@@ -2713,6 +2743,9 @@ mod tests {
                     }
                 }
             }
+            let points: Vec<_> = want.iter().map(|&((i, _, oi, _), t)| (i, oi, t)).collect();
+            let mut keep = manifolds(&points).into_iter();
+            want.retain(|_| keep.next().expect("a flag a point"));
             assert_eq!(got, want);
             found += got.len();
             aba.step(h);
