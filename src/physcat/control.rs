@@ -1138,8 +1138,14 @@ impl Controller {
             let parent = body.segments[seg].parent.expect("leg parent");
             -(s[parent].rot * h.axis).cross(contact - s[seg].pos)
         };
-        // The torque a leg hinge needs to hold up the segments below it (the lever's sign).
+        // The torque a leg hinge needs to hold up the segments below it (the lever's sign). Only while a paw
+        // holds the body up: in free fall (the stand's drop-in, a launch) the leg's own weight needs no hinge
+        // torque, and holding it anyway turned the hind ab/ad hinges outward, 0.4° in the 50 ms drop.
+        let supported = self.contact.iter().any(|c| *c);
         let weight = |seg: usize| {
+            if !supported {
+                return 0.0;
+            }
             let a = s[body.segments[seg].parent.expect("leg parent")].rot
                 * body.segments[seg].hinge.expect("leg hinge").axis;
             let mut moment = Vec3::ZERO;
@@ -1272,11 +1278,7 @@ impl Controller {
                     // θ̇_ref = J⁺J·θ̇ (stance-law review, damping only in internal directions): the damper acts
                     // on (I − J⁺J)·θ̇, the leg's motion that doesn't move the body over the paw, and holds the
                     // leg's shape; the wrench's `BODY_DAMPING_NSM` owns the body's motion. J·θ̇ is the
-                    // girdle's velocity over the planted paw, negated. Only a planted paw: a stance paw off the
-                    // ground (the stand's drop-in, a tipped side) has no body over it to move, and its leg is
-                    // damped whole; undamped, the JᵀF torque splayed the hind paws 2.7 mm each in the 50 ms
-                    // drop.
-                    let planted = self.contact[leg];
+                    // girdle's velocity over the planted paw, negated.
                     let v_girdle: Vec3 = -columns
                         .iter()
                         .zip(segs)
@@ -1296,7 +1298,7 @@ impl Controller {
                         let mut cmd = command(seg, g.stance_stiffness, g.stance_damping_s, 0.0);
                         cmd.theta_eq = hinge_angle(body, s, seg).0
                             + (lever(seg, contact).dot(force) + weight(seg) + posture[j]) / cmd.k;
-                        cmd.theta_dot_ref = if planted { rates[j] } else { 0.0 };
+                        cmd.theta_dot_ref = rates[j];
                         if self.undamped {
                             cmd.c = 0.0;
                             cmd.theta_dot_ref = 0.0;
