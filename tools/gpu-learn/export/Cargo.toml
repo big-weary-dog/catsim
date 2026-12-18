@@ -1,0 +1,26 @@
+# Reads the shipped 18-body ABA cat through `catsim::bench` and writes what the GPU env is built from (the
+# model, its Hill cap tables) and the ABA engine's reference traces for the equivalence check. Its own
+# workspace (and lock, copied from the root's) so it shares the root's dependency builds.
+[package]
+name = "catsim-gpu-export"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+catsim = { path = "../../.." }
+avian3d = "0.8.0"
+bevy = "0.20.1"
+serde_json = "1"
+
+[patch.crates-io]
+avian3d = { path = "../../../vendor/avian3d" }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
