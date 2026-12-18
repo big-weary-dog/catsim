@@ -79,10 +79,12 @@ pub struct Settings {
     pub ik_plan: f32,
     /// Share of the COM's sideways offset from the support the planned pose moves it, per step.
     pub ik_shift: f32,
-    /// The QP's moment-row length, m (`qp::Problem::girdles_m`): its moment weight is 1/(m·g·this); 0 takes
-    /// the girdle separation. A probe switch: all three moment rows scale together, so it is no fix for roll
-    /// alone (gait-start's per-axis roll weight is).
-    pub moment_arm_m: f32,
+    /// The least normal force on a stance paw the QP keeps fully loaded (cᵢ = 1), in body weights
+    /// (`qp::Problem::fz_min`), so the effort optimum doesn't unload a paw meant to stay down.
+    pub fz_min_bw: f32,
+    /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
+    /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
+    pub rate_s: f32,
     /// c/k, s (≤ 0.1, control.rs).
     pub damping_s: f32,
     /// Virtual-force loops: natural frequency (Hz) and damping ratio.
@@ -115,7 +117,8 @@ impl Default for Settings {
             ik_hold: 0.3,
             ik_plan: 1.0,
             ik_shift: 0.0,
-            moment_arm_m: 0.0,
+            fz_min_bw: 0.05,
+            rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
             height_zeta: 1.0,
@@ -412,13 +415,20 @@ impl Controller {
         let ang = (s[REAR].ang * m_r + s[FRONT].ang * m_f) / (m_r + m_f);
         let up = (s[REAR].rot * Vec3::Y + s[FRONT].rot * Vec3::Y) * 0.5;
         let (now_pitch, now_roll) = (trunk_pitch(body, s), up.dot(right).atan2(up.y));
+        // Pitch and roll rates from the angles' change over `Settings::rate_s`.
+        let back = ((self.settings.rate_s * PHYSICS_HZ as f32).round() as usize).min(self.trunks.len());
+        let rate = |now: f32, of: fn(&Trunk) -> f32| match back {
+            0 => 0.0,
+            k => (now - of(&self.trunks[self.trunks.len() - k])) / (k as f32 * dt),
+        };
+        let (pitch_rate, roll_rate) = (rate(now_pitch, |t| t.pitch), rate(now_roll, |t| t.roll));
         self.trunks.push_back(Trunk {
             com,
             com_vel,
             pitch: now_pitch,
-            pitch_rate: ang.dot(right),
+            pitch_rate,
             roll: now_roll,
-            roll_rate: ang.dot(forward),
+            roll_rate,
             yaw,
             yaw_rate: ang.y,
         });
@@ -533,9 +543,6 @@ impl Controller {
             );
         // + lifts the right side: the dorsal side held up.
         let m_roll = self.roll_inertia * pd(set.roll_hz, set.roll_zeta, reflex.roll, reflex.roll_rate);
-        if std::env::var("PHYSCAT_DBG").is_ok() {
-            eprintln!("DBG I_roll {:.4} I_pitch {:.4} roll {:+.4} rate {:+.4}", self.roll_inertia, self.pitch_inertia, reflex.roll, reflex.roll_rate);
-        }
         let yaw_err = (heading_yaw - trunk.yaw + PI).rem_euclid(TAU) - PI;
         let m_yaw = self.pitch_inertia * pd(set.yaw_hz, 1.0, yaw_err, -trunk.yaw_rate);
 
@@ -593,20 +600,31 @@ impl Controller {
             right * lateral + Vec3::Y * f_height + heading * push,
             right * m_pitch - heading * m_roll + Vec3::Y * m_yaw,
         ];
+        let half_track = (stance
+            .iter()
+            .map(|&l| (contact_point(body, s, l) - com).dot(right).abs())
+            .sum::<f32>()
+            / stance.len().max(1) as f32)
+            .max(0.02);
+        let fz_min: [f32; 4] = std::array::from_fn(|l| match &paws[l] {
+            Some(p) if p.support >= 1.0 => set.fz_min_bw * m * G,
+            _ => 0.0,
+        });
         decision.qp = self.qp.solve(&qp::Problem {
             com,
             force: decision.asked[0],
             moment: decision.asked[1],
             weight: m * G,
-            girdles_m: if set.moment_arm_m > 0.0 {
-                set.moment_arm_m
-            } else {
-                girdles_m
-            },
+            girdles_m,
+            // Each axis's own lever (the common-cause review, fix 2): pitch the half girdle separation,
+            // roll the half-track.
+            pitch_m: girdles_m / 2.0,
+            roll_m: half_track,
             friction: crate::physcat::FRICTION,
             right,
             heading,
             paws,
+            fz_min,
         });
 
         // Swing placement (Coros §5.2): the IPM offset of the COM velocity's error, eased in over the swing.
