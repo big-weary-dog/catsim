@@ -573,6 +573,115 @@ struct Bounds {
     aabb: ColliderAabb,
 }
 
+/// A point reflected across the cat's sagittal plane (x → −x, rest root space and the world alike), and a
+/// turn's axis (an axial vector: y and z flip).
+fn reflect(v: DVec3) -> DVec3 {
+    DVec3::new(-v.x, v.y, v.z)
+}
+
+fn reflect_axis(v: DVec3) -> DVec3 {
+    DVec3::new(v.x, -v.y, -v.z)
+}
+
+fn reflect_rot(q: DQuat) -> DQuat {
+    DQuat::from_xyzw(q.x, -q.y, -q.z, q.w)
+}
+
+/// The tree's left–right symmetry: each link's mirror partner across the sagittal plane (itself on the
+/// midline) and the sign its coordinate takes there. Built only when the tree is its own mirror image to the
+/// bit (names paired `_l`/`_r`, and origins, masses, inertias, axes, limits and shapes reflected exactly), so
+/// that a pose and its mirror can be solved as each other's reflection: their rows taken in mirrored order
+/// (`Aba::mirror_order`) and their shapes met by the same narrowphase call (`Aba::contacts`).
+#[derive(Debug, Clone)]
+struct Mirror {
+    link: Vec<usize>,
+    sign: Vec<f64>,
+}
+
+impl Mirror {
+    fn of(tree: &Tree) -> Option<Self> {
+        let swap = |name: &str| -> String {
+            let (body, rest) = name.split_once('.').map_or((name, ""), |(b, r)| (b, r));
+            let body = if let Some(stem) = body.strip_suffix("_l") {
+                format!("{stem}_r")
+            } else if let Some(stem) = body.strip_suffix("_r") {
+                format!("{stem}_l")
+            } else {
+                body.to_string()
+            };
+            if rest.is_empty() {
+                body
+            } else {
+                format!("{body}.{rest}")
+            }
+        };
+        let n = tree.links.len();
+        let (mut link, mut sign) = (vec![0; n], vec![1.0; n]);
+        for (i, a) in tree.links.iter().enumerate() {
+            let j = tree.index(&swap(&a.name))?;
+            let b = &tree.links[j];
+            let axis = if a.slide {
+                reflect(a.axis)
+            } else {
+                reflect_axis(a.axis)
+            };
+            let s = if axis == b.axis {
+                1.0
+            } else if axis == -b.axis {
+                -1.0
+            } else {
+                return None;
+            };
+            let m = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, 1.0));
+            let limits = if s > 0.0 {
+                (a.lo, a.hi) == (b.lo, b.hi)
+            } else {
+                (a.lo, a.hi) == (-b.hi, -b.lo)
+            };
+            let same = reflect(a.origin) == b.origin
+                && reflect(a.com) == b.com
+                && a.mass == b.mass
+                && m * a.inertia * m == b.inertia
+                && limits
+                && a.parent.map(|p| tree.index(&swap(&tree.links[p].name))) == b.parent.map(Some)
+                && a.shapes.len() == b.shapes.len()
+                && a.shapes.iter().zip(&b.shapes).all(|(x, y)| {
+                    let (bx, by) = (
+                        x.collider.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0),
+                        y.collider.aabb(Vec3::ZERO, Quat::IDENTITY, 0.0),
+                    );
+                    let capsules = match (
+                        x.collider.shape_scaled().as_capsule(),
+                        y.collider.shape_scaled().as_capsule(),
+                    ) {
+                        (Some(p), Some(q)) => {
+                            let f = |a: [f32; 3], b: [f32; 3]| a == [-b[0], b[1], b[2]];
+                            let v = |a: &avian3d::parry::math::Vector| [a.x, a.y, a.z];
+                            p.radius == q.radius
+                                && f(v(&p.segment.a), v(&q.segment.a))
+                                && f(v(&p.segment.b), v(&q.segment.b))
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    reflect(x.offset) == y.offset
+                        && bx.min.x == -by.max.x
+                        && bx.max.x == -by.min.x
+                        && (bx.min.y, bx.max.y, bx.min.z, bx.max.z)
+                            == (by.min.y, by.max.y, by.min.z, by.max.z)
+                        && capsules
+                        && x.friction == y.friction
+                        && x.restitution == y.restitution
+                });
+            if !same {
+                return None;
+            }
+            (link[i], sign[i]) = (j, s);
+        }
+        Some(Self { link, sign })
+    }
+}
+
 /// The solver and the cat's state: the root's pose and spatial velocity, and each hinge's angle and rate.
 #[derive(Clone)]
 pub struct Aba {
@@ -646,6 +755,10 @@ pub struct Aba {
     found: Vec<Touch>,
     /// Each obstacle's bounds, kept while it stays put (the broad phase).
     bounds: Vec<Bounds>,
+    /// The tree's left–right symmetry, if it has one, and this substep's links in the order its rows are
+    /// built (`mirror_order`).
+    mirror: Option<Arc<Mirror>>,
+    order: Vec<usize>,
 }
 
 /// A muscle-driven hinge's drive as a soft joint row: the target rate, the compliance, and the impulse
@@ -701,6 +814,8 @@ impl Aba {
     ) -> Self {
         let n = tree.links.len();
         Self {
+            mirror: Mirror::of(&tree).map(Arc::new),
+            order: (0..n).collect(),
             caps: settings.caps.model(&tree),
             cap_rates: Vec::new(),
             tree,
@@ -753,6 +868,47 @@ impl Aba {
 
     pub fn n(&self) -> usize {
         self.tree.links.len()
+    }
+
+    /// The links in the order this substep builds its rows in: by index, or each link's mirror partner in
+    /// its place. Gauss–Seidel's answer, stopped at a tolerance, depends on the order it meets the rows in, so a
+    /// pose and its mirror image must meet theirs in mirrored order. Which side leads is read off the state
+    /// itself, as the sign of its largest left–right difference (over each pair's angles and the midline's
+    /// rolls and yaws; failing those, the same for rates; failing those, the root's pose and twist out of the
+    /// sagittal plane). Each of those differences is negated exactly by the mirror, so a pose leads with one
+    /// side and its mirror with the other. The largest decides, not the first, so a pair that is nearly
+    /// symmetric cannot flip the order on round-off.
+    fn mirror_order(&mut self) {
+        let n = self.n();
+        self.order.clear();
+        let Some(mirror) = self.mirror.as_ref() else {
+            self.order.extend(0..n);
+            return;
+        };
+        let odd = |x: &[f64]| {
+            (0..n)
+                .map(|i| {
+                    let j = mirror.link[i];
+                    match j.cmp(&i) {
+                        std::cmp::Ordering::Equal if mirror.sign[i] < 0.0 => x[i],
+                        std::cmp::Ordering::Greater => x[i] - mirror.sign[i] * x[j],
+                        _ => 0.0,
+                    }
+                })
+                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                .filter(|d| *d != 0.0)
+        };
+        let (at, rot, vel) = (self.root_at, self.root_rot, self.root_vel);
+        let lead = odd(&self.q).or_else(|| odd(&self.qd)).or_else(|| {
+            [at.x, rot.y, rot.z, vel.v.x, vel.w.y, vel.w.z]
+                .into_iter()
+                .find(|&d| d != 0.0)
+        });
+        if lead.is_some_and(|d| d < 0.0) {
+            self.order.extend_from_slice(&mirror.link);
+        } else {
+            self.order.extend(0..n);
+        }
     }
 
     /// Each body's origin and rotation (Featherstone 2008 §4.4's forward kinematics), into the scratch, with
@@ -1109,6 +1265,81 @@ impl Aba {
         }
     }
 
+    /// The order the pulls' rows are built in (springs, then from `first` the muscle rows): as given, or,
+    /// when this substep's rows lead with the other side (`mirror_order`), each pull's mirror partner in its
+    /// place. A spring's partner is the spring whose ends are its own reflected; a muscle row's, the row over
+    /// its hinges' partners, counted in order among the rows over the same hinges. Pulls with no partner keep
+    /// their places.
+    fn pull_order(&self, pulls: &[Pull], first: usize) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..pulls.len()).collect();
+        let Some(mirror) = self.mirror.as_ref() else {
+            return order;
+        };
+        if self.order.iter().enumerate().all(|(k, &i)| k == i) {
+            return order;
+        }
+        let spring_partner = |a: &Spring| {
+            self.springs.iter().position(|b| {
+                let ends = match (&a.ends, &b.ends) {
+                    (
+                        Ends::Bodies { a, at_a, b, at_b },
+                        Ends::Bodies {
+                            a: a2,
+                            at_a: at_a2,
+                            b: b2,
+                            at_b: at_b2,
+                        },
+                    ) => {
+                        mirror.link[*a] == *a2
+                            && mirror.link[*b] == *b2
+                            && reflect(*at_a) == *at_a2
+                            && reflect(*at_b) == *at_b2
+                    }
+                    (Ends::Joints(x), Ends::Joints(y)) => {
+                        x.len() == y.len()
+                            && x.iter().zip(y).all(|(&(i, arm), &(j, arm2))| {
+                                mirror.link[i] == j && mirror.sign[i] * arm == arm2
+                            })
+                    }
+                    _ => false,
+                };
+                ends && (a.k, a.c, a.rest) == (b.k, b.c, b.rest)
+            })
+        };
+        let springs: Option<Vec<usize>> = self.springs.iter().map(spring_partner).collect();
+        if let Some(springs) = springs.filter(|p| p.len() == first) {
+            order[..first].copy_from_slice(&springs);
+        }
+        let joints = |pull: &Pull, map: bool| -> Vec<usize> {
+            let mut js: Vec<usize> = match &pull.row {
+                Row::Parts(parts) => parts
+                    .iter()
+                    .map(|p| if map { mirror.link[p.link()] } else { p.link() })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            js.sort_unstable();
+            js
+        };
+        let own: Vec<Vec<usize>> = pulls[first..].iter().map(|p| joints(p, false)).collect();
+        let mut partner = Vec::with_capacity(own.len());
+        for (k, pull) in pulls[first..].iter().enumerate() {
+            let rank = own[..k].iter().filter(|o| **o == own[k]).count();
+            let want = joints(pull, true);
+            match own
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| **o == want)
+                .nth(rank)
+            {
+                Some((p, _)) => partner.push(first + p),
+                None => return order,
+            }
+        }
+        order[first..].copy_from_slice(&partner);
+        order
+    }
+
     /// Each spring's pull over a substep `h`: its row, its shortening rate, with the implicit tension
     /// k·x + (c + h·k)·ṡ⁺ for stretch x at the substep's start, as a pull of force k·x at a predicted speed of
     /// 0 and slope c + h·k. A muscle's ends pull along the line between them, a tendon's turn its joints by
@@ -1297,6 +1528,7 @@ impl Aba {
         // can pass a cap the explicit law is under, or pull against a cap of 0.
         let (root_start, qd_start) = (self.root_vel, self.qd.clone());
         self.cap_rates.clone_from(&qd_start);
+        self.mirror_order();
         let mut boxed = vec![false; n];
         let mut muscles = Vec::new();
         loop {
@@ -1452,7 +1684,6 @@ impl Aba {
     /// The constraint solve on `contacts`, the limits near their stops and the muscle-driven hinges'
     /// `motors`, from the velocities now; applies the impulses.
     fn constrain(&mut self, h: f64, contacts: &[Contact], motors: &[Motor], muscles: &[MuscleRow]) {
-        let n = self.n();
         let cfg = self.settings;
         // The springs' and muscle rows' pulls, the muscle rows last.
         let mut pulls = self.spring_pulls(h);
@@ -1513,9 +1744,9 @@ impl Aba {
             target[len - 3] = push_out.max(bounce);
         }
         if cfg.limits {
-            for i in 1..n {
+            for &i in &self.order {
                 let l = &self.tree.links[i];
-                if l.hi <= l.lo {
+                if i == 0 || l.hi <= l.lo {
                     continue;
                 }
                 let (th, w) = (self.q[i], self.qd[i]);
@@ -1545,7 +1776,10 @@ impl Aba {
                 }
             }
         }
-        for motor in motors {
+        let place = |joint: usize| self.order.iter().position(|&i| i == joint);
+        let mut motors = motors.to_vec();
+        motors.sort_by_key(|motor| place(motor.joint));
+        for motor in &motors {
             rows.push(Row::Joint {
                 joint: motor.joint,
                 sign: 1.0,
@@ -1560,7 +1794,8 @@ impl Aba {
         // Pulls, implicit as the drives: with impulse λ = h·(F̂ + slope·(v⁺ − v̂)) ≥ 0 on the lengthening
         // speed v, the row on the shortening rate u = −v is u⁺ + γ·λ = F̂/slope − v̂, γ = 1/(h·slope),
         // λ ≥ 0. With no slope the pull is explicit: its impulse held at h·F̂.
-        for (index, pull) in pulls.iter().enumerate() {
+        for index in self.pull_order(&pulls, first) {
+            let pull = &pulls[index];
             rows.push(pull.row.clone());
             if pull.slope <= 0.0 {
                 target.push(h * pull.force.max(0.0));
@@ -2164,16 +2399,24 @@ impl Aba {
     /// Every shape of every body against every obstacle, within the margin and as far again as the shape can
     /// move in the substep (its centre's speed and its spin times its reach, at the free motion's velocities),
     /// so a fast tail tip cannot sink before its contact exists. Contacts are found after the free motion,
-    /// from the substep's starting pose.
+    /// from the substep's starting pose, body by body in this substep's row order (`mirror_order`).
     ///
     /// Broad phase: each shape's box is built once, the obstacles' bounds are kept while they stay put,
     /// and only the obstacles meeting the box around all the shapes are tested shape by shape; the
     /// pairs, and so the contacts and their order, are those of testing every pair.
+    ///
+    /// parry works in f32 and its manifolds depend on its inputs' handedness, so a shape and its mirror image
+    /// would meet the world a few 1e-8 m apart, and with their points in another order. In a tree that is
+    /// its own mirror image (`Mirror`), a right-side shape (or a midline shape left of the plane x = 0) meets
+    /// a box or a ball, whose shapes their own reflections leave alone, as its left partner's shape does in
+    /// the reflected world, and its touches are reflected back: a pose and its mirror ask parry the same
+    /// question.
     fn contacts(&mut self, h: f64) -> Vec<Contact> {
         self.refresh_bounds();
         let mut shapes = Vec::new();
         let mut all: Option<ColliderAabb> = None;
-        for (i, l) in self.tree.links.iter().enumerate() {
+        for &i in &self.order {
+            let l = &self.tree.links[i];
             for (si, shape) in l.shapes.iter().enumerate() {
                 let at = self.at[i] + self.rot[i] * shape.offset;
                 let reach = shape
@@ -2196,24 +2439,68 @@ impl Aba {
         let near: Vec<usize> = (0..self.obstacles.len())
             .filter(|&oi| overlap(&all, &self.bounds[oi].aabb))
             .collect();
+        // Each near obstacle reflected, if its shape is its own reflection.
+        let reflected: Vec<Option<Obstacle>> = near
+            .iter()
+            .map(|&oi| {
+                let o = &self.obstacles[oi];
+                let shape = o.collider.shape_scaled();
+                (self.mirror.is_some() && (shape.as_cuboid().is_some() || shape.as_ball().is_some()))
+                    .then(|| Obstacle {
+                        at: reflect(o.at),
+                        rot: reflect_rot(o.rot),
+                        vel: reflect(o.vel),
+                        ..o.clone()
+                    })
+            })
+            .collect();
         let mut out = Vec::new();
         for (i, si, at, margin, b) in shapes {
             let shape = &self.tree.links[i].shapes[si];
-            for &oi in &near {
+            // The side that asks parry: a left-side or midline shape right of the plane as it is, the others
+            // as their partner's shape in the reflected world.
+            let flip = self.mirror.as_ref().and_then(|m| {
+                let j = m.link[i];
+                (j < i || (j == i && at.x.is_sign_negative())).then_some(j)
+            });
+            let flipped = flip.map(|j| {
+                let collider = &self.tree.links[j].shapes[si].collider;
+                let (at, rot) = (reflect(at), reflect_rot(self.rot[i]));
+                (collider, at, rot, shape_bounds(collider, at, rot, margin))
+            });
+            for (&oi, mirrored) in near.iter().zip(&reflected) {
                 if !overlap(&b, &self.bounds[oi].aabb) {
                     continue;
                 }
                 let o = &self.obstacles[oi];
-                touches_near(
-                    &shape.collider,
-                    at,
-                    self.rot[i],
-                    &b,
-                    o,
-                    margin,
-                    &mut self.manifolds,
-                    &mut self.found,
-                );
+                match (&flipped, mirrored) {
+                    (Some((collider, at, rot, b)), Some(mirrored)) => {
+                        touches_near(
+                            collider,
+                            *at,
+                            *rot,
+                            b,
+                            mirrored,
+                            margin,
+                            &mut self.manifolds,
+                            &mut self.found,
+                        );
+                        for t in &mut self.found {
+                            t.point = reflect(t.point);
+                            t.normal = reflect(t.normal);
+                        }
+                    }
+                    _ => touches_near(
+                        &shape.collider,
+                        at,
+                        self.rot[i],
+                        &b,
+                        o,
+                        margin,
+                        &mut self.manifolds,
+                        &mut self.found,
+                    ),
+                }
                 // parry clips a whole face, so a capsule can bring points far past the margin.
                 for (pi, t) in self
                     .found
@@ -3302,5 +3589,141 @@ mod tests {
             worst[0]
         );
         assert!(worst[1] < 1e-6, "re-linearised, off by {}", worst[1]);
+    }
+}
+
+#[cfg(test)]
+mod mirror {
+    use super::*;
+    use crate::physcat::aba::harness;
+
+    /// Reflection across the sagittal plane (x → −x) of a point and of a turn's axial vector.
+    fn m(v: DVec3) -> DVec3 {
+        DVec3::new(-v.x, v.y, v.z)
+    }
+    fn mw(v: DVec3) -> DVec3 {
+        DVec3::new(v.x, -v.y, -v.z)
+    }
+
+    /// Each link's mirror partner, and the sign its angle takes across.
+    fn partners(tree: &Tree) -> Vec<(usize, f64)> {
+        let mirror = Mirror::of(tree).expect("a symmetric tree");
+        mirror.link.into_iter().zip(mirror.sign).collect()
+    }
+
+    fn mirrored(src: &Aba) -> Aba {
+        let p = partners(&src.tree);
+        let mut dst = src.clone();
+        dst.root_at = m(src.root_at);
+        dst.root_rot =
+            DQuat::from_xyzw(src.root_rot.x, -src.root_rot.y, -src.root_rot.z, src.root_rot.w);
+        dst.root_vel = Motion {
+            w: mw(src.root_vel.w),
+            v: m(src.root_vel.v),
+        };
+        for (i, &(j, s)) in p.iter().enumerate() {
+            dst.q[j] = s * src.q[i];
+            dst.qd[j] = s * src.qd[i];
+            dst.drives[j] = match src.drives[i] {
+                Drive::Free => Drive::Free,
+                Drive::Law { k, c, theta_eq, group } => Drive::Law {
+                    k,
+                    c,
+                    theta_eq: s * theta_eq,
+                    group,
+                },
+            };
+        }
+        for o in &mut dst.obstacles {
+            o.at = m(o.at);
+            o.rot = DQuat::from_xyzw(o.rot.x, -o.rot.y, -o.rot.z, o.rot.w);
+            o.vel = m(o.vel);
+        }
+        dst
+    }
+
+    /// A cold copy: no warm starts or held momentum.
+    fn cold(src: &Aba) -> Aba {
+        let mut a = Aba::new(
+            src.tree.clone(),
+            src.settings,
+            src.root_at,
+            src.root_rot,
+            &src.q,
+        );
+        a.qd.clone_from(&src.qd);
+        a.root_vel = src.root_vel;
+        a.drives.clone_from(&src.drives);
+        a.obstacles = src.obstacles.clone();
+        a.springs = src.springs.clone();
+        a.caps = src.caps.clone();
+        a
+    }
+
+    /// The largest gap between `a`'s links and `b`'s partners reflected, m and m/s.
+    fn gap(a: &mut Aba, b: &mut Aba) -> (f64, f64) {
+        let p = partners(&a.tree);
+        let (sa, sb) = (a.states(), b.states());
+        let (mut x, mut v) = (0.0f64, 0.0f64);
+        for (i, &(j, _)) in p.iter().enumerate() {
+            x = x.max(m(sa[i].0).distance(sb[j].0));
+            v = v.max(m(sa[i].2).distance(sb[j].2)).max(mw(sa[i].3).distance(sb[j].3));
+        }
+        (x, v)
+    }
+
+    /// A fallen 31-body cat, settled on its side, every drive then free.
+    fn fallen(settings: Settings, turn_deg: f64) -> Aba {
+        let ground = vec![crate::physcat::plant::ground()];
+        let mut aba = harness::stance(Tree::anatomy31(), settings, ground, Vec3::ZERO);
+        let q = DQuat::from_rotation_z(turn_deg.to_radians());
+        aba.root_rot = (q * aba.root_rot).normalize();
+        aba.root_at.y = 0.12;
+        for i in 1..aba.n() {
+            if !aba.tree.is_sling(i) {
+                aba.drives[i] = Drive::Law {
+                    k: 0.4,
+                    c: 0.12,
+                    theta_eq: aba.q[i],
+                    group: None,
+                };
+            }
+        }
+        for _ in 0..60 {
+            aba.step(1.0 / 240.0);
+        }
+        for d in &mut aba.drives {
+            *d = Drive::Free;
+        }
+        aba
+    }
+
+    /// A fallen cat and its mirror image, both from a cold start with every drive free, stay each other's
+    /// reflection: to the bit's neighbourhood (1e-14 m) after a step, and within 1e-10 m over 0.1 s. Past
+    /// that the gap grows as round-off does on one cat alone: the same cat with one hinge's rate nudged by an
+    /// ulp drifts as far (1e-6 to 1e-2 m by 0.5 s on its side or back), since its contacts and the solve's
+    /// stop test are on–off decisions that turn round-off into a step's worth of difference.
+    #[test]
+    fn a_pose_and_its_mirror_step_as_reflections() {
+        let dt = 1.0 / 240.0;
+        assert!(Mirror::of(&Tree::anatomy31()).is_some());
+        assert!(Mirror::of(&Tree::cat()).is_some());
+        for pad in [None, Some(Pad::cat())] {
+            for turn in [90.0, 168.0, -30.0] {
+                let base = fallen(Settings { pad, ..Settings::default() }, turn);
+                let mut a = cold(&mirrored(&mirrored(&base)));
+                let mut b = cold(&mirrored(&base));
+                for step in 1..=24 {
+                    a.step(dt);
+                    b.step(dt);
+                    let (x, v) = gap(&mut a, &mut b);
+                    let bound = if step == 1 { 1e-14 } else { 1e-10 };
+                    assert!(
+                        x < bound && v < 1e3 * bound,
+                        "pad {pad:?}, turned {turn}°, step {step}: {x:e} m, {v:e} m/s"
+                    );
+                }
+            }
+        }
     }
 }
