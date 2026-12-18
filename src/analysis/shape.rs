@@ -58,6 +58,134 @@ pub struct Skin {
     rest: HashMap<&'static str, Transform>,
 }
 
+/// Which triangles of a triangle list (`corners`, three per triangle) a camera can see: each closed piece
+/// (triangles joined by shared corners) loses those whose centroid lies inside another piece, by the
+/// parity of a ray's crossings along +X.
+fn outer_triangles(corners: &[Vec3]) -> Vec<bool> {
+    let n = corners.len() / 3;
+    // Pieces: union the triangles that share a corner position.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut first_at: HashMap<[u32; 3], usize> = HashMap::new();
+    for (c, p) in corners.iter().enumerate() {
+        let t = c / 3;
+        let at = *first_at.entry(p.to_array().map(f32::to_bits)).or_insert(t);
+        let (a, b) = (find(&mut parent, at), find(&mut parent, t));
+        parent[a] = b;
+    }
+    let mut pieces: HashMap<usize, Vec<usize>> = HashMap::new();
+    for t in 0..n {
+        let root = find(&mut parent, t);
+        pieces.entry(root).or_default().push(t);
+    }
+    let pieces: Vec<Piece> = pieces
+        .into_values()
+        .map(|ts| Piece::new(corners, ts))
+        .collect();
+    let mut seen = vec![true; n];
+    for (i, piece) in pieces.iter().enumerate() {
+        for &t in &piece.tris {
+            let c = (corners[3 * t] + corners[3 * t + 1] + corners[3 * t + 2]) / 3.0;
+            if pieces
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != i && other.contains(corners, c))
+            {
+                seen[t] = false;
+            }
+        }
+    }
+    seen
+}
+
+/// Cells across a piece's Y-Z bounds in `Piece`'s grid.
+const PIECE_GRID: usize = 48;
+
+/// A closed piece of a triangle list, with its triangles binned by their Y-Z bounds for rays along +X.
+struct Piece {
+    tris: Vec<usize>,
+    min: Vec3,
+    max: Vec3,
+    cells: Vec<Vec<usize>>,
+}
+
+impl Piece {
+    fn new(corners: &[Vec3], tris: Vec<usize>) -> Self {
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for &t in &tris {
+            for p in &corners[3 * t..3 * t + 3] {
+                min = min.min(*p);
+                max = max.max(*p);
+            }
+        }
+        let mut piece = Self {
+            tris,
+            min,
+            max,
+            cells: vec![Vec::new(); PIECE_GRID * PIECE_GRID],
+        };
+        for k in 0..piece.tris.len() {
+            let t = piece.tris[k];
+            let tri = &corners[3 * t..3 * t + 3];
+            let lo = tri.iter().fold(Vec3::INFINITY, |a, p| a.min(*p));
+            let hi = tri.iter().fold(Vec3::NEG_INFINITY, |a, p| a.max(*p));
+            let (y0, z0) = piece.cell(lo);
+            let (y1, z1) = piece.cell(hi);
+            for y in y0..=y1 {
+                for z in z0..=z1 {
+                    piece.cells[y * PIECE_GRID + z].push(t);
+                }
+            }
+        }
+        piece
+    }
+
+    fn cell(&self, p: Vec3) -> (usize, usize) {
+        let f = |v: f32, lo: f32, hi: f32| {
+            let u = (v - lo) / (hi - lo).max(1e-9) * PIECE_GRID as f32;
+            (u.max(0.0) as usize).min(PIECE_GRID - 1)
+        };
+        (
+            f(p.y, self.min.y, self.max.y),
+            f(p.z, self.min.z, self.max.z),
+        )
+    }
+
+    /// Whether `p` lies inside this closed piece: an odd number of its triangles cross the ray from
+    /// `p` along +X. The ray is nudged off the grid of exact values so it misses edges and corners.
+    fn contains(&self, corners: &[Vec3], p: Vec3) -> bool {
+        if p.cmplt(self.min).any() || p.cmpgt(self.max).any() {
+            return false;
+        }
+        let (y, z) = (p.y + 1.3e-7, p.z + 0.7e-7);
+        let (cy, cz) = self.cell(p);
+        let mut inside = false;
+        for &t in &self.cells[cy * PIECE_GRID + cz] {
+            let [a, b, c] = [corners[3 * t], corners[3 * t + 1], corners[3 * t + 2]];
+            // Barycentric weights of (y, z) in the triangle's Y-Z projection.
+            let d = (b.y - a.y) * (c.z - a.z) - (c.y - a.y) * (b.z - a.z);
+            if d.abs() < 1e-14 {
+                continue;
+            }
+            let u = ((y - a.y) * (c.z - a.z) - (c.y - a.y) * (z - a.z)) / d;
+            let v = ((b.y - a.y) * (z - a.z) - (y - a.y) * (b.z - a.z)) / d;
+            if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            if a.x + u * (b.x - a.x) + v * (c.x - a.x) > p.x {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+}
+
 impl Skin {
     /// The shipped skin at the rest pose.
     pub fn rest() -> Self {
@@ -87,8 +215,17 @@ impl Skin {
             ));
         };
         if mesh.tubes.is_empty() {
-            for t in 0..mesh.positions.len() / 3 {
-                push_tri(t);
+            // A built body (the glb) is closed pieces sunk into one another: measure what a camera
+            // sees, not the buried parts.
+            let corners: Vec<Vec3> = mesh
+                .positions
+                .iter()
+                .map(|p| Vec3::from_array(*p))
+                .collect();
+            for (t, seen) in outer_triangles(&corners).into_iter().enumerate() {
+                if seen {
+                    push_tri(t);
+                }
             }
         } else {
             for tube in &mesh.tubes {
@@ -108,6 +245,11 @@ impl Skin {
 
     fn joint(&self, name: &str) -> Vec3 {
         self.rest[name].translation
+    }
+
+    /// How many triangles are measured.
+    pub fn triangle_count(&self) -> usize {
+        self.tris.len()
     }
 
     /// Every triangle, for drawing the outlines.
@@ -2075,8 +2217,65 @@ mod tests {
         assert!((hull_area(vec![Vec2::ZERO, Vec2::X, Vec2::Y]) - 0.5).abs() < 1e-6);
     }
 
+    /// The loft's tubes are measured whole: the outer-surface filter is for built bodies only, so the
+    /// loft's measures stay as they were.
     #[test]
-    #[ignore = "cat.glb automatic weights fail 0.70..1.40 across all 14 scenes (lo 0.009..0.039, hi 19.5..43.9 at pelvis/groin and shoulder seams); PR 6 fixes weights"]
+    fn loft_skin_keeps_every_triangle() {
+        let mesh = mesh::build();
+        let tubes: usize = mesh
+            .tubes
+            .iter()
+            .filter(|t| !t.is_detail)
+            .map(|t| t.tri_count)
+            .sum();
+        assert_eq!(Skin::new(&mesh).triangle_count(), tubes);
+    }
+
+    /// An axis-aligned box's 12 triangles, three corners each.
+    fn cube(min: Vec3, max: Vec3) -> Vec<Vec3> {
+        let c = |i: usize| {
+            Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            )
+        };
+        let quads = [
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+        ];
+        quads
+            .iter()
+            .flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]])
+            .map(c)
+            .collect()
+    }
+
+    /// Two boxes, the small one half sunk into the big one's +X face: exactly the small box's triangles
+    /// whose centroid is inside the big one are dropped, its buried -X face among them.
+    #[test]
+    fn outer_triangles_drop_only_what_another_piece_hides() {
+        let mut corners = cube(Vec3::splat(-1.0), Vec3::splat(1.0));
+        corners.extend(cube(Vec3::new(0.5, -0.3, -0.3), Vec3::new(1.5, 0.3, 0.3)));
+        let seen = outer_triangles(&corners);
+        // The big box's faces all have centroids outside the small box.
+        assert!(seen[..12].iter().all(|&s| s));
+        let buried: Vec<usize> = (12..24)
+            .filter(|&t| {
+                (corners[3 * t].x + corners[3 * t + 1].x + corners[3 * t + 2].x) / 3.0 < 1.0
+            })
+            .collect();
+        let hidden: Vec<usize> = (12..24).filter(|&t| !seen[t]).collect();
+        assert_eq!(hidden, buried);
+        assert!(hidden.starts_with(&[12, 13]));
+    }
+
+    #[test]
+    #[ignore = "cat.glb fails 0.70..1.40 in all 14 scenes: worst 2.0..2.3, hock to paw and shoulder top, where linear blend skinning stretches the flexed joint; measured in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
     fn glb_skin_stretch_ratio() {
         holds_on(
             posed_glb(),
@@ -2097,7 +2296,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "cat.glb automatic weights invert faces (normal_cos -1.000) across all 14 scenes at hip/shoulder/neck seams; PR 6 fixes weights"]
+    #[ignore = "cat.glb inverts faces (normal_cos down to -0.93) in 11 of 14 scenes at the elbow and wrist under linear blend skinning; measured in docs/analysis/glb-skin.md; helper bones or corrective shapes fix it"]
     fn glb_skin_normal_cosine() {
         holds_on(
             posed_glb(),
