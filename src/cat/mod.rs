@@ -1,6 +1,7 @@
 //! The cat: one root entity with the skeleton and its skinned mesh, that later tasks hang physics on.
 
 pub mod gallery;
+pub mod glb;
 pub mod mesh;
 pub mod skeleton;
 

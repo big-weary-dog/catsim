@@ -27,7 +27,7 @@ pub mod params;
 #[cfg(test)]
 pub(crate) mod plots;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::LazyLock;
 

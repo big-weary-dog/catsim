@@ -16,6 +16,71 @@ const STIFFNESS_SPAN: f64 = 5e-3;
 /// Lowest cos(pennation) the integrator divides by.
 const COS_MIN: f64 = 0.1;
 
+/// The equilibrium's roots are found to this share of their bracket's scale, or of the residual's (F0 for
+/// the balance, Vmax for the fibre speed) [E: 1e-13, four orders inside the equivalence test's 1e-9 so it holds for forces down to 1e-3 F0].
+const ROOT_REL: f64 = 1e-13;
+
+/// Halvings of the fibre-speed bracket before false position takes over [E: enough to separate the
+/// crossing bisection chose from the spurious pair at the shortening limit, held by the equivalence test].
+const SPEED_HALVINGS: usize = 8;
+
+/// The root of `f` between `a` (where `f` is `fa` > 0) and `b` (`fb` ≤ 0), to within `tol`, or where |f| ≤ `ftol`: false position
+/// with the Illinois weighting, and a bisection step whenever two steps in a row leave the bracket more than
+/// half as wide, so it is never slower than bisection by more than a factor of three. Returns the end of
+/// the last bracket that holds the root's side the way bisection's midpoint would (`(a + b) / 2`).
+fn bracketed_root(
+    f: impl Fn(f64) -> f64,
+    a: f64,
+    fa: f64,
+    b: f64,
+    fb: f64,
+    tol: f64,
+    ftol: f64,
+) -> f64 {
+    let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
+    let (mut side, mut slow) = (0, 0);
+    for _ in 0..200 {
+        let width = (b - a).abs();
+        if width <= tol {
+            break;
+        }
+        let c = if slow >= 2 {
+            slow = 0;
+            0.5 * (a + b)
+        } else {
+            let c = (a * fb - b * fa) / (fb - fa);
+            if c.is_finite() && (c - a) * (c - b) < 0.0 {
+                c
+            } else {
+                0.5 * (a + b)
+            }
+        };
+        let fc = f(c);
+        if fc.abs() <= ftol {
+            return c;
+        }
+        if fc > 0.0 {
+            (a, fa) = (c, fc);
+            if side == 1 {
+                fb *= 0.5;
+            }
+            side = 1;
+        } else {
+            (b, fb) = (c, fc);
+            if side == -1 {
+                fa *= 0.5;
+            }
+            side = -1;
+        }
+        if (b - a).abs() > 0.5 * width {
+            slow += 1;
+        } else {
+            slow = 0;
+        }
+    }
+    0.5 * (a + b)
+}
+
 /// A unit's state at an instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Eval {
@@ -52,28 +117,62 @@ impl Muscle {
 
     /// The along-tendon fibre length where tendon and fibre forces balance: the first crossing from the short
     /// end, where the tendon stops out-pulling the fibre. That is the stable balance, since a longer fibre
-    /// there pulls back. It is found on a grid, then by bisection. Past the slack end there is none: the tendon
-    /// is slack.
+    /// there pulls back. It is found on a grid, then by false position (`bracketed_root`). Past the slack end
+    /// there is none: the tendon is slack.
     fn balance(&self, p: &Passive, l_mtu: f64, a: f64, v: f64) -> f64 {
+        self.balance_near(p, l_mtu, a, v, None).0
+    }
+
+    /// `balance`, and the grid cell its crossing lies in. Given `near`, a cell a nearby balance (the same
+    /// unit at a close speed) crossed in, that cell is tried first: if the crossing is still there and the
+    /// grid point before it still out-pulls, the scan from the short end is skipped [E: the fibre speed
+    /// moves the curve smoothly, so a new first crossing below the old one would need a new fold within one
+    /// equilibrium's bracket; the equivalence test against the full scan holds it to 1e-9].
+    fn balance_near(
+        &self,
+        p: &Passive,
+        l_mtu: f64,
+        a: f64,
+        v: f64,
+        near: Option<usize>,
+    ) -> (f64, Option<usize>) {
         const GRID: usize = 64;
         let lo0 = 1e-4 * self.l0;
         let slack = (p.ltr - 20.0 * p.kt) * self.tendon_at_f0;
         let top = (l_mtu - slack).max(2.0 * lo0);
         let g = |x: f64| self.tendon_force(p, l_mtu - x) - self.fibre_force(p, x, a, v);
         let at = |k: usize| lo0 + (top - lo0) * k as f64 / GRID as f64;
-        let Some(k) = (1..=GRID).find(|&k| g(at(k)) <= 0.0) else {
-            return top;
+        let seeded = near.and_then(|k| {
+            let (ga, gb) = (g(at(k - 1)), g(at(k)));
+            (ga > 0.0 && gb <= 0.0).then_some((k, ga, gb))
+        });
+        let found = seeded.or_else(|| {
+            let mut before = g(at(0));
+            (1..=GRID).find_map(|k| {
+                let now = g(at(k));
+                let hit = (now <= 0.0).then_some((k, before, now));
+                before = now;
+                hit
+            })
+        });
+        let Some((k, ga, gb)) = found else {
+            return (top, None);
         };
-        let (mut lo, mut hi) = (at(k - 1), at(k));
-        for _ in 0..50 {
-            let mid = 0.5 * (lo + hi);
-            if g(mid) > 0.0 {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
+        // The grid's first point may itself not out-pull (a fibre that is already longer than the balance):
+        // the root is then at that point's end of the cell, as bisection would reach.
+        if ga <= 0.0 {
+            return (at(k - 1), Some(k));
         }
-        0.5 * (lo + hi)
+        let x = bracketed_root(
+            g,
+            at(k - 1),
+            ga,
+            at(k),
+            gb,
+            ROOT_REL * top,
+            ROOT_REL * self.f0,
+        );
+        (x, Some(k))
     }
 
     /// The quasi-static state at MTU length `l_mtu`, lengthening speed `v_mtu` (m/s) and activation `a`. The
@@ -81,14 +180,18 @@ impl Muscle {
     /// (J Biomech Eng 135:021005), where the fibre speed is solved from the force balance at the state it
     /// produces. Here: at fibre speed v the fibre length balances the tendon (`balance`), and v must be the share
     /// of `v_mtu` the fibre takes there, by fibre and tendon stiffness in series, along the fibre. Solved by
-    /// bisection between 0 and the MTU's own speed (the fibre can take no more), bounded by −Vmax when
-    /// shortening. If the fibre cannot shorten fast enough even with all of it, it shortens at Vmax and carries
-    /// only its passive force. So the force falls continuously to that at the shortening limit.
+    /// false position (`bracketed_root`) between 0 and the MTU's own speed (the fibre can take no more),
+    /// bounded by −Vmax when shortening. If the fibre cannot shorten fast enough even with all of it, it
+    /// shortens at Vmax and carries only its passive force. So the force falls continuously to that at the
+    /// shortening limit.
     pub fn equilibrium(&self, p: &Passive, l_mtu: f64, v_mtu: f64, a: f64) -> Eval {
         let a = a.clamp(A_MIN, 1.0);
+        // The last balance's grid cell, which the next (at a nearby speed) tries first.
+        let cell = std::cell::Cell::new(None);
         // The fibre speed (L0/s) this one implies, and the fibre length it balances at.
         let implied = |v: f64| {
-            let x = self.balance(p, l_mtu, a, v);
+            let (x, k) = self.balance_near(p, l_mtu, a, v, cell.get());
+            cell.set(k);
             // A secant, not a tangent: the passive thick-filament curve (FPE2) has a kink at its threshold
             // length, and a tangent stiffness that jumps there would make the fixed point jump between roots.
             let h = STIFFNESS_SPAN * self.l0;
@@ -103,13 +206,114 @@ impl Muscle {
             (v_x * x / x.hypot(self.height) / self.l0, x)
         };
         let all = v_mtu / self.l0;
-        let (mut lo, mut hi) = if all < 0.0 {
+        let (lo, hi) = if all < 0.0 {
             (all.max(-self.vmax), 0.0)
         } else {
             (0.0, all)
         };
         // r(v) = v − implied(v): ≤ 0 at the shortening end unless the fibre cannot keep up, ≥ 0 at the other.
         let r = |v: f64| v - implied(v).0;
+        let v = if all == 0.0 {
+            0.0
+        } else {
+            let r_lo = r(lo);
+            if all < 0.0 && r_lo > 0.0 {
+                lo
+            } else {
+                let r_hi = r(hi);
+                if r_lo <= 0.0 && r_hi > 0.0 {
+                    // r can cross more than once near the shortening limit, where the tendon goes slack:
+                    // halve first, as bisection did, to close on the crossing it chose, then false position.
+                    let (mut lo, mut r_lo, mut hi, mut r_hi) = (lo, r_lo, hi, r_hi);
+                    for _ in 0..SPEED_HALVINGS {
+                        let mid = 0.5 * (lo + hi);
+                        let r_mid = r(mid);
+                        if r_mid > 0.0 {
+                            (hi, r_hi) = (mid, r_mid);
+                        } else {
+                            (lo, r_lo) = (mid, r_mid);
+                        }
+                    }
+                    bracketed_root(
+                        r,
+                        hi,
+                        r_hi,
+                        lo,
+                        r_lo,
+                        ROOT_REL * (hi - lo),
+                        ROOT_REL * self.vmax,
+                    )
+                } else {
+                    // No sign change across the bracket: bisection's limit, as before.
+                    let (mut lo, mut hi) = (lo, hi);
+                    for _ in 0..40 {
+                        let mid = 0.5 * (lo + hi);
+                        if r(mid) > 0.0 {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    0.5 * (lo + hi)
+                }
+            }
+        };
+        let (x, _) = self.balance_near(p, l_mtu, a, v, cell.get());
+        Eval {
+            force: self.tendon_force(p, l_mtu - x),
+            fibre: x.hypot(self.height),
+            fibre_speed: v * self.l0,
+            tendon: l_mtu - x,
+        }
+    }
+
+    /// `equilibrium` as it was solved before false position: bisection on fibre speed (40 halvings) over
+    /// a balance found by a full grid scan and 50 halvings. The reference the equivalence tests hold the
+    /// faster solve to.
+    #[cfg(test)]
+    pub(crate) fn equilibrium_bisected(&self, p: &Passive, l_mtu: f64, v_mtu: f64, a: f64) -> Eval {
+        let balance = |a: f64, v: f64| {
+            const GRID: usize = 64;
+            let lo0 = 1e-4 * self.l0;
+            let slack = (p.ltr - 20.0 * p.kt) * self.tendon_at_f0;
+            let top = (l_mtu - slack).max(2.0 * lo0);
+            let g = |x: f64| self.tendon_force(p, l_mtu - x) - self.fibre_force(p, x, a, v);
+            let at = |k: usize| lo0 + (top - lo0) * k as f64 / GRID as f64;
+            let Some(k) = (1..=GRID).find(|&k| g(at(k)) <= 0.0) else {
+                return top;
+            };
+            let (mut lo, mut hi) = (at(k - 1), at(k));
+            for _ in 0..50 {
+                let mid = 0.5 * (lo + hi);
+                if g(mid) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let a = a.clamp(A_MIN, 1.0);
+        let implied = |v: f64| {
+            let x = balance(a, v);
+            let h = STIFFNESS_SPAN * self.l0;
+            let k_m =
+                (self.fibre_force(p, x + h, a, v) - self.fibre_force(p, x - h, a, v)) / (2.0 * h);
+            let k_t = self.tendon_stiffness(p, l_mtu - x);
+            let v_x = if k_t + k_m.max(0.0) > 0.0 {
+                v_mtu * k_t / (k_t + k_m.max(0.0))
+            } else {
+                v_mtu
+            };
+            v_x * x / x.hypot(self.height) / self.l0
+        };
+        let all = v_mtu / self.l0;
+        let (mut lo, mut hi) = if all < 0.0 {
+            (all.max(-self.vmax), 0.0)
+        } else {
+            (0.0, all)
+        };
+        let r = |v: f64| v - implied(v);
         let v = if all == 0.0 {
             0.0
         } else if all < 0.0 && r(lo) > 0.0 {
@@ -125,7 +329,7 @@ impl Muscle {
             }
             0.5 * (lo + hi)
         };
-        let x = self.balance(p, l_mtu, a, v);
+        let x = balance(a, v);
         Eval {
             force: self.tendon_force(p, l_mtu - x),
             fibre: x.hypot(self.height),
