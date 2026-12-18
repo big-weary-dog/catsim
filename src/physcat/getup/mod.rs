@@ -68,6 +68,37 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only start-posture probe for this thread: shares of each hinge's range `[lumbar flex, trunk roll,
+    /// tail pitch]` added to the lumbar pitch hinges, the lumbar and thoracic roll hinges, and the tail pitch
+    /// hinges at the first `engage`, then cleared (`scenes::getup_ingame_postures`).
+    pub(crate) static ENGAGE_POSTURE: std::cell::Cell<Option<[f64; 3]>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Applies and clears this thread's `ENGAGE_POSTURE` (tests only; a no-op otherwise).
+#[cfg_attr(not(test), allow(unused_variables))]
+fn engage_posture(aba: &mut Aba) {
+    #[cfg(test)]
+    if let Some([flex, roll, tail]) = ENGAGE_POSTURE.take() {
+        for i in 1..aba.n() {
+            let l = &aba.tree.links[i];
+            let trunk = l.name.starts_with("lumbar") || l.name.starts_with("thorax");
+            let share = if trunk && l.name.ends_with(".pitch") && l.name.starts_with("lumbar") {
+                flex
+            } else if trunk && !l.name.contains('.') {
+                roll
+            } else if l.name.starts_with("tail") && l.name.ends_with(".pitch") {
+                tail
+            } else {
+                continue;
+            };
+            aba.q[i] = (aba.q[i] + share_angle(share, l.lo, l.hi)).clamp(l.lo, l.hi);
+        }
+    }
+}
+
 /// Applies this thread's `ROUNDOFF_NUDGE` (tests only; a no-op otherwise).
 #[cfg_attr(not(test), allow(unused_variables))]
 fn roundoff_nudge(aba: &mut Aba) {
@@ -92,6 +123,10 @@ pub const MAX_GETUP_S: f64 = 1.5;
 const ROLL_FAIL_S: f64 = 1.5;
 /// Prop reflex (`Getup::drive_gather`): look-ahead on a girdle's roll rate, s [E].
 const PROP_LOOKAHEAD_S: f64 = 0.10;
+/// Prop reflex: outward roll rate a girdle must exceed for its downhill legs to prop, rad/s [E]. Below it a
+/// held tilt is left to the gather's levelling push: propping a static tilt makes the loaded downhill leg a
+/// strut that holds it.
+const PROP_RATE_RADS: f64 = 1.0;
 /// Prop reflex: predicted girdle roll past which the downhill legs prop, rad [E] (10°).
 const PROP_ON_RAD: f64 = 0.1745;
 /// Prop reflex: downhill paw push per radian of predicted roll, share of body weight [E].
@@ -801,6 +836,7 @@ impl Getup {
 
     /// Explicitly engages the get-up controller from `aba`'s current state (for `landing` or game hand-off).
     pub fn engage(&mut self, aba: &mut Aba) {
+        engage_posture(aba);
         let states = aba.states();
         let down = self.sense_down(aba, &states);
         self.stood_for = 0.0;
@@ -1464,16 +1500,18 @@ impl Getup {
             0.0
         };
 
-        // Prop reflex: a girdle still rolling toward one side (roll plus `PROP_LOOKAHEAD_S` of its roll rate
-        // past `PROP_ON_RAD`) abducts the legs on the side going down in the gather crouch and plants their paws, while
+        // Prop reflex: a girdle still rolling outward toward one side (faster than `PROP_RATE_RADS`, with its roll
+        // plus `PROP_LOOKAHEAD_S` of that rate past `PROP_ON_RAD`; a static tilt does not fire it) abducts the legs on the side going down in the gather crouch and plants their paws, while
         // the legs on the side going up keep flexed. In standing cats a lateral push excites the extensors of
         // the limb on the side the trunk moves toward and inhibits those of the other (Karayannidou et al.
         // 2009, *J Neurophysiol* 101:8-19).
         let prop = |link_idx: usize| -> Option<(bool, f64)> {
             let r = body_roll(states[link_idx].1);
             let z = (states[link_idx].1 * DVec3::Z).normalize_or(DVec3::Z);
-            let r_pred = r + PROP_LOOKAHEAD_S * states[link_idx].3.dot(z);
-            (!head_down && r_pred.abs() > PROP_ON_RAD).then_some((r_pred > 0.0, r_pred.abs()))
+            let w = states[link_idx].3.dot(z);
+            let r_pred = r + PROP_LOOKAHEAD_S * w;
+            let rolling_out = w * r_pred > 0.0 && w.abs() > PROP_RATE_RADS;
+            (!head_down && rolling_out && r_pred.abs() > PROP_ON_RAD).then_some((r_pred > 0.0, r_pred.abs()))
         };
         let prop_fore = prop(self.thorax);
         let prop_hind = prop(self.pelvis);
