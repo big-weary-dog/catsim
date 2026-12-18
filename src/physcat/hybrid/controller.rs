@@ -160,6 +160,8 @@ pub struct Decision {
     pub measured: [[f32; 3]; 4],
     pub band: [[(f32, f32); 3]; 4],
     pub qp: qp::Solution,
+    /// The asked pitch, roll and yaw moments, N·m.
+    pub moments: [f32; 3],
     /// Each stance paw's support weight cᵢ in the QP (0 off it).
     pub support: [f32; 4],
     /// The wrench asked of the stance, world: force (N) and moment about the COM (N·m).
@@ -531,9 +533,13 @@ impl Controller {
             );
         // + lifts the right side: the dorsal side held up.
         let m_roll = self.roll_inertia * pd(set.roll_hz, set.roll_zeta, reflex.roll, reflex.roll_rate);
+        if std::env::var("PHYSCAT_DBG").is_ok() {
+            eprintln!("DBG I_roll {:.4} I_pitch {:.4} roll {:+.4} rate {:+.4}", self.roll_inertia, self.pitch_inertia, reflex.roll, reflex.roll_rate);
+        }
         let yaw_err = (heading_yaw - trunk.yaw + PI).rem_euclid(TAU) - PI;
         let m_yaw = self.pitch_inertia * pd(set.yaw_hz, 1.0, yaw_err, -trunk.yaw_rate);
 
+        decision.moments = [m_pitch, m_roll, m_yaw];
         // The extrapolated COM (XcoM), on the reflex path.
         let xcom = reflex.com + reflex.com_vel * (self.height_ref / G).sqrt();
         let mut paws: [Option<qp::Paw>; 4] = Default::default();

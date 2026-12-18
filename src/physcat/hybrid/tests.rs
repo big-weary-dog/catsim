@@ -31,7 +31,7 @@ fn dump(r: &Run, every: f32) -> String {
             .map(|b| if *b { 'S' } else { '.' })
             .collect();
         out += &format!(
-            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}] c [{:.2} {:.2} {:.2} {:.2}] qpN [{:.2} {:.2} {:.2} {:.2}]\n",
+            "t {:5.2} h {:.3} v {:+.2} lat {:+.3} pitch {:+5.1} roll {:+5.1} load [{:.2} {:.2} {:.2} {:.2}] {st} paw mm [{:3.0} {:3.0} {:3.0} {:3.0}] c [{:.2} {:.2} {:.2} {:.2}] qpN [{:.2} {:.2} {:.2} {:.2}] askM [{:+.3} {:+.3}] pry [{:+.3} {:+.3} {:+.3}] missM [{:+.3} {:+.3}] {}\n",
             row.t,
             c.y,
             v.dot(fwd),
@@ -54,6 +54,14 @@ fn dump(r: &Run, every: f32) -> String {
             row.decision.qp.forces[1].y / mg,
             row.decision.qp.forces[2].y / mg,
             row.decision.qp.forces[3].y / mg,
+            row.decision.asked[1].x / mg,
+            row.decision.asked[1].z / mg,
+            row.decision.moments[0] / mg,
+            row.decision.moments[1] / mg,
+            row.decision.moments[2] / mg,
+            row.decision.qp.miss[1].x / mg,
+            row.decision.qp.miss[1].z / mg,
+            if row.decision.qp.capped { "CAP" } else { "" },
         );
     }
     out
