@@ -152,7 +152,7 @@ def reward(terms, names, stage):
         - stage.get("rate", 0.05) * t["act_rate"]
         - stage.get("slip", 1.0) * t["slip"]
         + stage.get("air", 3.0) * t["air"]
-        + 0.5 * (t["heading"] - 1.0)
+        + stage.get("heading", 0.5) * (t["heading"] - 1.0)
         - stage.get("periodic", 0.0) * (t["stance_speed"] + t["swing_load"])
         + stage["style"] * t["contact_ok"]
     )
@@ -169,6 +169,7 @@ def main():
     ap.add_argument("--hours", type=float, default=23.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--resume", default="")
+    ap.add_argument("--episode", type=float, default=10.0, help="episode length, s")
     ap.add_argument("--stage", default="", help="JSON stage to start from (overrides the checkpoint's)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -176,7 +177,7 @@ def main():
     dev = torch.device("cuda")
     torch.manual_seed(a.seed)
 
-    envs = Envs(a.envs, a.threads, a.seed)
+    envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(round(a.episode * 60))))
     names = envs.info["terms"]
     dt = envs.info["dt"]
     net = ActorCritic(envs.no, envs.na).to(dev)
