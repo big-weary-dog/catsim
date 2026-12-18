@@ -4,8 +4,8 @@ Goal: a GPU physics env for the same 18-body cat the learned walk trains on (the
 least 10× faster, so training can scale and a second simulator can make policies more robust. The ABA engine
 stays the judge: a policy counts only if it walks there.
 
-Status (18 Dec 15:40): exporter, MJCF, equivalence check and throughput are done. Training on the GPU env has
-not started; the coordinator asked for these results first.
+Status (18 Dec 18:00): exporter, MJCF, equivalence check, throughput, a drop-in env for learned-walk's
+trainer, the walking replay and a first GPU fine-tune judged on the ABA are done (below).
 
 ## Stack
 
@@ -32,6 +32,15 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
   Hill caps (bilinear in the exported table at the hinge's angle and rate) and written to `qfrc_applied` at
   the hinges only. No root forces; no CPU fallback (any GPU error stops the run).
 - `equiv.py`: the equivalence check. `bench.py`: throughput.
+- `gpu_env.py`: a drop-in for learned-walk's `train.Envs` (the Rust env server): the same observation (87),
+  action (34: per hinge an equilibrium and a stiffness scale) and the 18 reward terms of their
+  `src/physcat/learn/env.rs`, batched in torch on the GPU. Not ported: goals, courses, the speed hold.
+  Extra: domain randomisation (`--dr`, `--dr-mass`, `--dr-stiff`, `--dr-latency`), per world. Contact
+  softness from `GPU_CAT_SOLREF`. A control step's 8 substeps run as one captured CUDA graph (torch's
+  capture with MuJoCo Warp's launches joined to it); `GPU_CAT_GRAPH=0` runs them eagerly (same results to
+  the third decimal).
+- `run_learn.py <train|eval|play> args`: runs learned-walk's own script unchanged, its `Envs` swapped for
+  the GPU one (`LEARN_DIR` points at their tools/learn).
 
 ## How the ABA drive is matched
 
@@ -57,8 +66,7 @@ Honest reading:
   0.25 s), and then they diverge: belly, tail and limb capsules sliding on the floor are chaotic, and the
   contact models differ (ABA: rigid PGS contacts with Coulomb friction, erp 0.2; MuJoCo: soft contacts,
   pyramidal cone). MuJoCo's paws also chatter on and off the floor in impacts where the ABA's settle.
-- Not yet measured: the walking regime (paws lifting and striking at speed). The transfer eval below is that
-  test.
+- The walking regime: see the replay below.
 
 Known modelling gaps:
 - Hill caps: the table holds the leg's other joints still (`CapModel::caps`); the engine also slows a
@@ -66,6 +74,57 @@ Known modelling gaps:
   angle and end rate; the GPU env reads them at the substep's start.
 - Armature at fixed stance gains (above).
 - No pad model (the ABA default is rigid paws too).
+
+## Walking regime: learned-walk's r17 replayed closed-loop (18 Dec)
+
+r17 (`best-it2650.pt`, trained on the ABA only, asked 0.4 m/s) run by learned-walk's `eval.py`, 20 cats ×
+30 s, start noise 0.1 rad, unchanged, on each engine:
+
+| | ABA (Rust) | GPU solref 0.005/1 | GPU 0.005/2 | GPU 0.003/1 |
+|---|---|---|---|---|
+| falls | 0 | 0 | 0 | 0 |
+| speed, m/s | 0.398 | 0.405 | 0.407 | 0.406 |
+| mean sideways drift, m | 0.057 | 0.157 | 0.174 | 0.180 |
+| final heading | 4.0° | 4.3° | 4.2° | 4.2° |
+| duty LF RF LH RH | .708 .716 .534 .540 | .678 .692 .530 .540 | .681 .697 .534 .543 | .670 .691 .529 .540 |
+| strides/s (all legs) | 1.10–1.11 | 1.10–1.11 | 1.10–1.11 | 1.10–1.11 |
+| touchdown phase LF RF LH RH | .24 .73 0 .50 | .21 .71 0 .50 | .21 .72 0 .49 | .19 .72 0 .50 |
+| touchdowns/s LF RF LH RH | 1.12 1.13 1.12 1.14 | 1.61 1.34 1.31 1.37 | 1.39 1.30 1.14 1.15 | 1.60 1.28 1.34 1.39 |
+| loaded paw slip, m/s | 0.065 | 0.086 | 0.078 | 0.081 |
+| control steps with a non-paw link on the floor (of 36 000) | 11 | 612 | 2 058 | 251 |
+| learned-walk's pass | yes | no (floor contact) | no | no |
+
+Reading: a policy trained only on the ABA walks on MuJoCo with the same gait: no falls, speed within 2 %,
+the same stride rate, footfall order and phases within 0.03 of a stride, duty within 0.03. What differs is
+contact: MuJoCo's paws bounce at touchdown (extra touchdowns per second, mostly the left fore), the
+cats drift sideways three times as far, and a low link brushes the floor in 1–6 % of steps (the ABA: 11
+steps). The ABA → MuJoCo gap in this regime is small enough to train on MuJoCo and judge on the ABA.
+
+## First GPU training, judged on the ABA (18 Dec)
+
+g1: r17 fine-tuned by learned-walk's `train.py` unchanged on the GPU env, 4 096 worlds, 1 h (2 570
+iterations), 30 s episodes, `--tau-ms 20 --friction 600 1200` (note: r17 was trained without the 20 ms
+action filter; the fine-tune adopted it), DR: mass ±10 %, contact stiffness ×½–×2, latency 0–4 substeps.
+Judged by learned-walk's `eval.py`, 20 cats × 30 s, start noise 0.1 rad:
+
+| | ABA: r17 | ABA: g1 last (it 5220), its env args | GPU: g1 last, same args |
+|---|---|---|---|
+| falls | 0 | 0 | 0 |
+| speed, m/s | 0.398 | 0.394 | 0.394 |
+| heading | 4.0° | 0.4° | 0.4° |
+| sideways drift, m | 0.057 | 0.048 | – |
+| duty LF RF LH RH (table .76 .76 .70 .70) | .71 .72 .53 .54 | .75 .76 .65 .65 | .75 .75 .66 .66 |
+| touchdown phase LF RF LH RH (table .25 .75 0 .5) | .24 .73 0 .50 | .24 .74 0 .50 | – |
+| footfall order / duty criteria | pass / fail | pass / pass | – |
+| steps with a non-paw link on the floor (of 36 000) | 11 | 873 | – |
+| learned-walk's pass | yes | no: body on floor | |
+
+Reading: an hour of GPU training moved the walk on the ABA where the reward pointed (duty now within the
+table's tolerance, heading 0.4°) and it transferred with the same gait: the GPU and ABA numbers agree to
+0.01. What did not transfer: a low link brushing the floor, which MuJoCo's soft contact lets through more
+cheaply than the ABA's. Without the 20 ms filter the fine-tuned policy falls on both engines (18–19 of 20):
+it is the filter, not the engine. The early checkpoint (it 2880) still passes on the ABA without the
+filter (0 falls, 0.424 m/s, 0.9°).
 
 ## Throughput (bench.py, 18 Dec 15:35, host load ~20 from the learned-walk trainer, nice 10, 4 CPU threads)
 
@@ -79,14 +138,45 @@ Hill-capped PD law plus one `forward` for measures; random-walk equilibria, fall
 | 4 096 | 166 000 | 1 330 000 | 13.5× |
 | 8 192 | 313 000 | 2 500 000 | 25× |
 
-Still near-linear at 8 192, so the GPU is not saturated (Python launch overhead dominates); CUDA-graph
-capture and more worlds would go further. Not counted: the PPO update and the reward/observation code.
+Still near-linear at 8 192, so the GPU is not saturated (Python launch overhead dominates). Not counted:
+the PPO update and the reward/observation code.
 
-## Next (not started)
+In training (learned-walk's PPO, 4 096 worlds, everything counted): 77 000 control steps/s eagerly (env 75 %
+of the time), 189 000 with the substeps captured as a CUDA graph (env 51 %): 15× the CPU env's 12 300.
 
-Train learned-walk's reward/obs/action spec with its PPO code on this env, with domain randomisation
-(friction, masses, contact stiffness, action latency), and judge every policy on the ABA engine (20 cats ×
-30 s, learned-walk's `eval.py` pass criterion). A policy that only walks on MuJoCo does not count.
+## Next
+
+- Close the body-on-floor gap: the GPU env's floor-contact term should see what the ABA's does (the same
+  clearance threshold and a stiffer contact for non-paw links), then fine-tune again and re-judge.
+- Keep every policy judged on the ABA engine (20 cats × 30 s, learned-walk's `eval.py`); a policy that only
+  walks on MuJoCo does not count.
+
+## Plan: the 31-body cat (spine, neck, tail; not started)
+
+The 31-body tree is already public through `catsim::bench` (`Tree::anatomy31`, `Tree::anatomy31_slung`,
+`AbaCat::new` with per-link groups), and the cap model takes any tree, so the exporter needs no new engine
+API. The steps:
+
+1. Exporter: `--tree cat|anatomy31|anatomy31_slung`. Build `AbaCat::new(tree, settings, spawn, angles,
+   groups)` with the groups and settings `Live::on31` uses (Hill caps, `Pad::cat`), the spawn from the
+   engine's stance. Write every link as now, plus `slide`, and the tree's `springs`.
+2. MJCF: a multi-axis joint is a chain of massless links at one origin; in MuJoCo it is one body carrying
+   several joints in chain order (pitch, yaw, roll; the sling's three slides then yaw, roll, pitch), which
+   is the same kinematics without zero-mass bodies. Slides become `slide` joints.
+3. Loop-closing springs (muscles between bodies, pull only, `Spring`): torch forces each substep (point
+   forces at their ends through `xfrc_applied`), explicit where the engine is implicit; tendons over joints
+   become MuJoCo fixed tendons only if they are two-sided, else the same torch path.
+4. Pads: the engine's Hunt–Crossley pad (F = K·δⁿ·(1 + 1.5·α·δ̇)) has no MuJoCo equal. First cut: paw
+   solref in direct form (−stiffness, −damping) matched to the pad's stiffness at standing load, and the
+   equivalence check reports the paw-load and compression gap. If that gap is large, the paw force moves to
+   torch as for springs.
+5. Equivalence and walking replay as for the 18-body cat: the stand, open-loop torque, and a 31-body
+   policy from body31 replayed on both engines.
+6. Throughput is the point here (the 31-body CPU env is about 3× slower). The 18-body env runs at 86 000
+   control steps/s with 4 096 worlds while training, 75 % of it in the env, and bench.py shows it limited by
+   Python's kernel launches, not the GPU. The substep loop is now one CUDA graph (189 000 steps/s in
+   training); next, 8 192+ worlds and the observation/reward code in the graph too. A bigger tree costs more GPU
+   time per step but the same number of launches, so the speed-up over CPU should grow with the tree.
 
 ## Commands
 

@@ -74,7 +74,7 @@ class Caps:
 
 class Cat:
     def __init__(self, model_json, nworld, armature=True, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001),
-                 iterations=20, ls_iterations=10, nconmax_per_world=24, njmax_per_world=120):
+                 iterations=20, ls_iterations=20, nconmax_per_world=24, njmax_per_world=120, batch=()):
         self.spec = json.load(open(model_json)) if isinstance(model_json, str) else model_json
         spec = self.spec
         self.n = nworld
@@ -118,7 +118,8 @@ class Cat:
         self.paw_lut = lut.to(DEV)
         self.paw_body = torch.tensor([self.body_of[p["link"]] for p in spec["paws"]], device=DEV)
         self.paw_off = torch.tensor([p["paw"] for p in spec["paws"]], device=DEV)
-        self.m = mjw.put_model(self.mjm)
+        # Fields listed in `batch` get one copy per world (domain randomisation writes them per world).
+        self.m = mjw.put_model(self.mjm, batch_sizes={f: nworld for f in batch} or None)
         self.d = mjw.put_data(self.mjm, mjd, nworld=nworld, nconmax=nconmax_per_world,
                               njmax=njmax_per_world)
         t = wp.to_torch
@@ -163,6 +164,9 @@ class Cat:
         boxed = torch.maximum(torch.minimum(tau, up), -down)
         self.capped = boxed != tau
         self.tau = boxed
+        cap = torch.where(boxed >= 0, up, down)
+        # Delivered over cap where the torque was decided (≤ 1 by construction), for the self-check.
+        self.ratio = torch.where(boxed.abs() > 1e-3, boxed.abs() / cap.clamp(min=1e-9), torch.zeros_like(cap))
         self.qfrc[:, self.vadr] = boxed
 
     def pd(self, theta_eq, k, c):
