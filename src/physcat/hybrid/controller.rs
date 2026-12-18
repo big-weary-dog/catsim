@@ -95,6 +95,9 @@ pub struct Settings {
     /// the QP gradually; the lift gate waits for it (the roll review's candidate 1). 0 ramps only while
     /// the staying paws hold the XcoM.
     pub ramp_always: f32,
+    /// How far the sideways sway target goes from the stance paws' centroid toward the lifting paw's
+    /// tripod's (0 none, 1 all the way).
+    pub sway: f32,
     /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
     /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
     pub rate_s: f32,
@@ -135,6 +138,7 @@ impl Default for Settings {
             hold_max_s: 0.5,
             blend_early: 1.0,
             ramp_always: 1.0,
+            sway: 1.0,
             rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
@@ -210,6 +214,8 @@ pub struct Controller {
     shifting_s: f32,
     /// The QP's normal force on each paw last step, N: the lift gate reads it.
     last_fz: [f32; 4],
+    /// Each paw's support weight cᵢ last step: a paw ramping out (< 1) doesn't count as staying.
+    last_support: [f32; 4],
     /// How long each leg's lift has waited, s.
     held_s: [f32; 4],
     /// Where each stance paw touched down, world.
@@ -335,7 +341,9 @@ impl Controller {
         let xcom = (now.com + now.com_vel * (self.height_ref / G).sqrt()).xz();
         std::array::from_fn(|leg| {
             let stays: Vec<Vec2> = (0..4)
-                .filter(|&l| l != leg && self.clock.stance(l) && load[l] > CONTACT_BW)
+                .filter(|&l| {
+                    l != leg && self.clock.stance(l) && load[l] > CONTACT_BW && self.last_support[l] >= 1.0
+                })
                 .map(|l| contact_point(body, s, l).xz())
                 .collect();
             self.last_fz[leg] > set.lift_fz_bw * mg || !inside(&stays, xcom)
@@ -421,6 +429,7 @@ impl Controller {
             shifting_s: 0.0,
             last_fz: [0.0; 4],
             held_s: [0.0; 4],
+            last_support: [1.0; 4],
             touchdown: [None; 4],
         }
     }
@@ -578,6 +587,14 @@ impl Controller {
             (sum + contact_point(body, s, l) * w, total + w)
         });
         let support = if total > 1e-3 { sum / total } else { reflex.com };
+        // The sway goes `sway` of the way from the stance paws' plain centroid to the faded one: the whole
+        // way puts the COM a third of the track toward the tripod's pair and unloads its lone paw.
+        let plain = if stance.is_empty() {
+            reflex.com
+        } else {
+            stance.iter().map(|&l| contact_point(body, s, l)).sum::<Vec3>() / stance.len() as f32
+        };
+        let support = plain + (support - plain) * set.sway;
         let lateral = m
             * pd(
                 set.lateral_hz,
@@ -623,7 +640,16 @@ impl Controller {
                 .map(|l| contact_point(body, s, *l).xz())
                 .collect();
             let held = inside(&stays, xcom.xz());
-            let support = if left < C_RAMP && (held || (set.ramp_always > 0.0 && stays.len() >= 3)) {
+            // A lift its gate holds keeps its full weight: never ramp a waiting lift (the walk's
+            // common-cause review, fix 1).
+            let waiting = self.held_s[leg] > 0.0;
+            let support = if left < C_RAMP
+                && !waiting
+                && (held
+                    || (set.ramp_always > 0.0
+                        && stays.len() >= 3
+                        && stance.iter().all(|&l| l == leg || self.last_support[l] >= 1.0)))
+            {
                 C_FLOOR + (1.0 - C_FLOOR) * left / C_RAMP
             } else {
                 1.0
@@ -687,6 +713,13 @@ impl Controller {
             heading,
             paws,
             fz_min,
+        });
+        self.last_support = std::array::from_fn(|l| {
+            if decision.stance[l] && contact[l] {
+                decision.support[l]
+            } else {
+                0.0
+            }
         });
         self.last_fz = std::array::from_fn(|l| decision.qp.forces[l].dot(Vec3::Y));
 
