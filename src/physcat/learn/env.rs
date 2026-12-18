@@ -16,12 +16,14 @@
 //!   applied, substeps whose solve hit its sweep limit, substeps whose muscle re-linearisation hit its limit,
 //!   the largest solve residual (m/s or rad/s), control steps with a body other than a paw on the floor, the lowest a link without a paw came to it (m)].
 //! - `P`: answers every env's bodies (N × 18 × [x y z qx qy qz qw]) for drawing and gait measures.
+//! - `G`: answers every env's asked goal (N × [x z index reached]; x, z NaN with none).
+//! - `K`: answers every env's course (N × max(course, 1) × [x z]).
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
 
 use std::io::{BufWriter, Read, Write};
 
 use avian3d::prelude::{Friction, SimpleCollider};
-use bevy::math::{DQuat, DVec3};
+use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, ground, strength};
 
@@ -42,9 +44,9 @@ fn stride_hz(v: f64) -> f64 {
 }
 
 /// Reward terms the trainer weights.
-const TERMS: [&str; 15] = [
-    "vx",           // forward speed along the start heading, m/s
-    "vz",           // sideways speed, m/s
+const TERMS: [&str; 16] = [
+    "vx",           // speed along the asked heading (to the goal, else the start's), m/s
+    "vz",           // speed across it, m/s
     "height",       // trunk height over its standing height
     "up",           // trunk up · world up
     "power",        // Σ |τ·θ̇| over hinges, W
@@ -55,10 +57,14 @@ const TERMS: [&str; 15] = [
     "speed_ask",    // the asked speed, m/s
     "slip",         // Σ over loaded paws of the paw's horizontal speed, m/s
     "air", // Σ over paws touching down this step of (its swing time, at most the walk's, − `SWING_S`), s
-    "heading", // cos of the trunk's yaw from the start heading
+    "heading", // cos of the trunk's yaw from the asked heading
     "stance_speed", // Σ over paws in the clock's stance window of the paw's horizontal speed, m/s
     "swing_load", // Σ over paws in the clock's swing window of their load, body weights (each ≤ 1)
+    "reached", // goals reached this step (within `REACH_M`)
 ];
+
+/// A goal counts as reached within this distance of the trunk's centre, m (on the floor plane).
+const REACH_M: f64 = 0.15;
 
 /// The swing a touchdown is rewarded beyond. The reward stops at the walk's own swing ((1 − duty)/f: 0.22 s
 /// fore, 0.28 s hind at 0.4 m/s), so a longer swing (a trot's, a held paw) earns no more than the walk's.
@@ -108,6 +114,13 @@ struct Setup {
     friction: (f64, f64),
     /// Asked speed drawn per episode, uniform in this range (`--speeds lo hi`, mm/s), else `F`'s.
     speeds: Option<(f64, f64)>,
+    /// Goals (`--goals lo hi`, mm): the asked heading is the way to a goal on the floor, each drawn this
+    /// far (uniform) in any direction from the last (the first from the start). None asks the start's
+    /// heading (−Z) throughout.
+    goals: Option<(f64, f64)>,
+    /// With goals: a course of this many (`--course n`), then the last is held; 0 draws a new goal each time
+    /// one is reached.
+    course: usize,
     /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
@@ -162,6 +175,8 @@ impl Setup {
             tau: 0.0,
             friction: (1.0, 1.0),
             speeds: None,
+            goals: None,
+            course: 0,
             paws: std::array::from_fn(|l| {
                 let i = *body.legs[l].last().unwrap();
                 let s = &body.segments[i];
@@ -191,6 +206,10 @@ struct Env {
     last: Vec<f64>,
     /// The commands' activation: the action as the lag (`Setup::tau`) has passed it so far.
     active: Vec<f64>,
+    /// The goals drawn so far (x, z) and the one asked (its index); how many reached.
+    goals: Vec<DVec2>,
+    goal: usize,
+    reached: usize,
     phase: f64,
     speed: f64,
     /// Each paw's time off the ground, s, and whether it was down last step.
@@ -236,6 +255,51 @@ impl Env {
             Friction::new((lo + (hi - lo) * self.rng.next()) as f32);
         self.air = [0.0; 4];
         self.was_down = [true; 4];
+        self.goals.clear();
+        (self.goal, self.reached) = (0, 0);
+        if let Some(range) = setup.goals {
+            let s = self.cat.aba.states();
+            let at = (s[0].0 + s[1].0) * 0.5;
+            let mut from = DVec2::new(at.x, at.z);
+            for _ in 0..setup.course.max(1) {
+                from = self.draw_goal(from, range);
+            }
+        }
+    }
+
+    /// A goal `range` (m, uniform) from `from` in a uniform direction, appended to the course.
+    fn draw_goal(&mut self, from: DVec2, range: (f64, f64)) -> DVec2 {
+        let d = range.0 + (range.1 - range.0) * self.rng.next();
+        let a = std::f64::consts::TAU * self.rng.next();
+        let g = from + DVec2::new(a.sin(), -a.cos()) * d;
+        self.goals.push(g);
+        g
+    }
+
+    /// The asked heading on the floor (unit x, z): to the asked goal, else the start's (−Z).
+    fn asked(&self, at: DVec3) -> DVec2 {
+        match self.goals.get(self.goal) {
+            Some(g) => (*g - DVec2::new(at.x, at.z)).normalize_or(DVec2::NEG_Y),
+            None => DVec2::NEG_Y,
+        }
+    }
+
+    /// Moves to the next goal if the asked one is reached; whether it was.
+    fn reach(&mut self, setup: &Setup, at: DVec3) -> bool {
+        let Some(g) = self.goals.get(self.goal).copied() else {
+            return false;
+        };
+        if DVec2::new(at.x, at.z).distance(g) > REACH_M {
+            return false;
+        }
+        self.reached += 1;
+        if setup.course == 0 {
+            let range = setup.goals.expect("goals");
+            self.draw_goal(g, range);
+        }
+        // Past the course's last goal none is asked (the start's heading, −Z).
+        self.goal += 1;
+        true
     }
 
     fn obs(&mut self, setup: &Setup, out: &mut [f32]) {
@@ -274,7 +338,11 @@ impl Env {
         // steering command, so the policy can see a drift it has to undo.
         let fwd = s[1].0 - s[0].0;
         let len = fwd.x.hypot(fwd.z).max(1e-9);
-        o.extend([fwd.x / len, -fwd.z / len]);
+        let d = self.asked(at);
+        o.extend([
+            (d.x * fwd.z - d.y * fwd.x) / len,
+            (d.x * fwd.x + d.y * fwd.z) / len,
+        ]);
         debug_assert_eq!(o.len(), OBS);
         for (d, x) in out.iter_mut().zip(o) {
             *d = x as f32;
@@ -325,8 +393,9 @@ impl Env {
         let rot = s[1].1;
         let up = (rot * DVec3::Y).y;
         let vel = (s[0].2 + s[1].2) * 0.5;
-        // The cat faces −Z at the start.
-        let (vx, vz) = (-vel.z, vel.x);
+        // Along and across the asked heading (at the start, and with no goals, −Z: vx = −v.z, vz = v.x).
+        let d = self.asked(at);
+        let (vx, vz) = (d.x * vel.x + d.y * vel.z, d.x * vel.z - d.y * vel.x);
         let height = at.y / setup.stand_height;
         // The walk's contact pattern (`gaits.walk`): lateral sequence LH, LF, RH, RF a quarter stride apart,
         // duty 0.943 − 0.172·f fore and 0.888 − 0.173·f hind; each leg's stance window by phase.
@@ -375,7 +444,8 @@ impl Env {
             self.was_down[leg] = down;
         }
         let fwd = s[1].0 - s[0].0;
-        let heading = -fwd.z / fwd.x.hypot(fwd.z).max(1e-9);
+        let heading = (d.x * fwd.x + d.y * fwd.z) / fwd.x.hypot(fwd.z).max(1e-9);
+        let reached = f64::from(u8::from(self.reach(setup, at)));
         for (d, x) in terms.iter_mut().zip([
             vx,
             vz,
@@ -392,6 +462,7 @@ impl Env {
             heading,
             stance_speed,
             swing_load,
+            reached,
         ]) {
             *d = x as f32;
         }
@@ -518,6 +589,8 @@ fn main() {
     };
     setup.friction = pair("--friction").unwrap_or(setup.friction);
     setup.speeds = pair("--speeds");
+    setup.goals = pair("--goals");
+    setup.course = arg(&args, "--course", 0);
     // The solve's sweeps (`Settings::iterations`, the shipped 30 unless `--sweeps` asks more), to test whether
     // a policy depends on the solve stopping short of convergence.
     let sweeps = arg(&args, "--sweeps", setup.proto.aba.settings.iterations);
@@ -531,6 +604,9 @@ fn main() {
             t: 0,
             last: vec![0.0; ACT],
             active: vec![0.0; ACT],
+            goals: Vec::new(),
+            goal: 0,
+            reached: 0,
             phase: 0.0,
             speed,
             air: [0.0; 4],
@@ -681,6 +757,31 @@ fn main() {
                     .iter_mut()
                     .flat_map(|e| e.cat.aba.states())
                     .flat_map(|(p, r, ..)| [p.x, p.y, p.z, r.x, r.y, r.z, r.w].map(|x| x as f32))
+                    .collect();
+                write_f32(&mut out, &flat);
+            }
+            b'G' => {
+                // Each env's asked goal (x, z; NaN with none), its index and the goals reached.
+                let flat: Vec<f32> = envs
+                    .iter()
+                    .flat_map(|e| {
+                        let g = e.goals.get(e.goal).copied().unwrap_or(DVec2::NAN);
+                        [g.x, g.y, e.goal as f64, e.reached as f64].map(|x| x as f32)
+                    })
+                    .collect();
+                write_f32(&mut out, &flat);
+            }
+            b'K' => {
+                // Each env's course: its first `--course` goals (x, z), NaN where not drawn.
+                let len = setup.course.max(1);
+                let flat: Vec<f32> = envs
+                    .iter()
+                    .flat_map(|e| {
+                        (0..len).flat_map(|i| {
+                            let g = e.goals.get(i).copied().unwrap_or(DVec2::NAN);
+                            [g.x as f32, g.y as f32]
+                        })
+                    })
                     .collect();
                 write_f32(&mut out, &flat);
             }

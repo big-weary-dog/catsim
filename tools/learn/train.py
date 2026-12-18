@@ -72,6 +72,16 @@ class Envs:
         self._send(b"C")
         return self._read(11)
 
+    def course(self, length):
+        """Each env's course goals (N × length × [x, z])."""
+        self._send(b"K")
+        return self._read(self.n * length * 2).reshape(self.n, length, 2)
+
+    def goals(self):
+        """Each env's asked goal: [x, z, index, reached]; x, z NaN with none."""
+        self._send(b"G")
+        return self._read(self.n * 4).reshape(self.n, 4)
+
     def pose(self):
         self._send(b"P")
         return self._read(self.n * self.info["bodies"] * 7).reshape(self.n, -1, 7)
@@ -206,6 +216,7 @@ def reward(terms, names, stage):
         + stage.get("heading", 0.5) * (t["heading"] - 1.0)
         - stage.get("periodic", 0.0) * (t["stance_speed"] + t["swing_load"])
         + stage["style"] * t["contact_ok"]
+        + stage.get("reach", 0.0) * t["reached"]
     )
     return r
 
