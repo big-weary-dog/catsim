@@ -3860,9 +3860,7 @@ mod mirror {
         for _ in 0..60 {
             aba.step(1.0 / 240.0);
         }
-        for d in &mut aba.drives {
-            *d = Drive::Free;
-        }
+        aba.drives.fill(Drive::Free);
         aba
     }
 
