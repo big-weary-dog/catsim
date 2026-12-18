@@ -70,7 +70,7 @@ class Envs:
 
     def check(self):
         self._send(b"C")
-        return self._read(6)
+        return self._read(11)
 
     def pose(self):
         self._send(b"P")

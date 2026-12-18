@@ -12,12 +12,15 @@
 //!   (N×O, the new episode's for an env that ended), reward terms (N×K) and flags (N×2: terminated,
 //!   truncated).
 //! - `C`: answers the self-check since the last `C`: [worst torque over cap ratio, hinge-steps over cap,
-//!   hinge-steps checked, steps, hinge-steps over cap while not boxed at it, bodies with an outside force applied].
+//!   hinge-substeps checked, steps, hinge-substeps over cap while not boxed at it, bodies with an outside force
+//!   applied, substeps whose solve hit its sweep limit, substeps whose muscle re-linearisation hit its limit,
+//!   the largest solve residual (m/s or rad/s), control steps with a body other than a paw on the floor, the lowest a link without a paw came to it (m)].
 //! - `P`: answers every env's bodies (N × 18 × [x y z qx qy qz qw]) for drawing and gait measures.
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
 
 use std::io::{BufWriter, Read, Write};
 
+use avian3d::prelude::SimpleCollider;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, ground, strength};
@@ -79,6 +82,11 @@ impl Rng {
 /// What every env shares: the standing cat and its hinges.
 struct Setup {
     proto: AbaCat,
+    /// The engine's substeps per physics step, and their length, s. The env runs them one at a time (the
+    /// proto's `settings.substeps` is 1, stepped `substeps` times by `h`: the same integration as one
+    /// `step(1/PHYSICS_HZ)`) so the self-check sees every substep.
+    substeps: u32,
+    h: f64,
     stand: Vec<f64>,
     lo: Vec<f64>,
     hi: Vec<f64>,
@@ -88,6 +96,8 @@ struct Setup {
     stand_height: f64,
     /// Episode length, control steps.
     episode: usize,
+    /// Each hinge starts this far (rad, uniform ±) from its stand angle; `--noise` in mrad, 30 by default.
+    noise: f64,
     /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
@@ -108,6 +118,9 @@ impl Setup {
         let mut proto = AbaCat::cat(Settings::default(), root, &angles, vec![ground()]);
         // The bench's ground runs 500 m along +X but is only 20 m across Z, the way the cat walks (−Z), so a cat
         // walked off its edge after 10 m. Turn it a quarter about Y so its length runs from z = 20 to −480.
+        // Check every substep: run them one by one (see `Setup::substeps`).
+        let substeps = proto.aba.settings.substeps;
+        proto.aba.settings.substeps = 1;
         let floor = &mut proto.aba.obstacles[0];
         let half = floor.at.x;
         floor.rot = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
@@ -126,6 +139,8 @@ impl Setup {
         }
         let mut me = Self {
             proto,
+            substeps,
+            h: 1.0 / PHYSICS_HZ / f64::from(substeps),
             stand: angles.iter().map(|a| f64::from(*a)).collect(),
             lo,
             hi,
@@ -133,6 +148,7 @@ impl Setup {
             hinges,
             stand_height: 0.0,
             episode: EPISODE,
+            noise: 0.03,
             paws: std::array::from_fn(|l| {
                 let i = *body.legs[l].last().unwrap();
                 let s = &body.segments[i];
@@ -172,6 +188,14 @@ struct Env {
     checked: u64,
     /// Bodies found with a force applied from outside before a physics step (should stay 0).
     external: u64,
+    /// Substeps whose solve stopped at its sweep limit, or its re-linearisation limit; its worst residual.
+    sweep_limit: u64,
+    relin_limit: u64,
+    residual: f64,
+    /// Control steps with a body other than a paw on the floor.
+    touch_steps: u64,
+    /// The lowest a link without a paw came to the floor, m.
+    clearance: f64,
 }
 
 const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1 + 2;
@@ -182,7 +206,7 @@ impl Env {
         self.cat = setup.proto.clone();
         for &i in &setup.hinges {
             self.cat.aba.q[i] =
-                (setup.stand[i] + 0.03 * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
+                (setup.stand[i] + setup.noise * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
         }
         self.t = 0;
         self.last = vec![0.0; ACT];
@@ -263,15 +287,24 @@ impl Env {
                 .iter()
                 .filter(|f| f.n.length() + f.f.length() > 0.0)
                 .count() as u64;
-            self.cat.step();
-            self.check(setup);
-            for &i in &setup.hinges {
-                power += (self.cat.aba.drive_torque[i] * self.cat.aba.qd[i]).abs();
-                saturated += f64::from(u8::from(self.cat.aba.capped[i]));
+            // The bench's `step` less its platform move (this floor is still).
+            for _ in 0..setup.substeps {
+                self.cat.aba.step(setup.h);
+                self.check(setup);
+                for &i in &setup.hinges {
+                    power += (self.cat.aba.drive_torque[i] * self.cat.aba.qd[i]).abs();
+                    saturated += f64::from(u8::from(self.cat.aba.capped[i]));
+                }
             }
         }
-        power /= DECIMATION as f64;
-        saturated /= (DECIMATION * setup.hinges.len()) as f64;
+        let subs = (DECIMATION * setup.substeps as usize) as f64;
+        power /= subs;
+        saturated /= subs * setup.hinges.len() as f64;
+        // A body other than a paw on the floor (a hock, an elbow, the belly): a cat leaning on one would not
+        // count as fallen and its paws would not be loaded.
+        let (touch, clear) = self.body_touch();
+        self.touch_steps += u64::from(touch > 0);
+        self.clearance = self.clearance.min(clear);
         let rate: f64 = a.iter().zip(&self.last).map(|(x, y)| (x - y).powi(2)).sum();
         self.last = a;
         self.t += 1;
@@ -355,12 +388,38 @@ impl Env {
         (fallen, !fallen && self.t >= setup.episode)
     }
 
+    /// The shapes other than paws within 0.5 mm of the floor (top at y = 0), by their bounds; and the
+    /// lowest of the shapes on links that carry no paw (hocks, elbows, trunk, head, tail), m. A paw
+    /// link's own limb capsule ends just above its paw sphere (1.7–2.2 mm with the paw down), so it only
+    /// counts when it reaches the floor itself.
+    fn body_touch(&mut self) -> (usize, f64) {
+        let s = self.cat.aba.states();
+        let tree = &self.cat.aba.tree;
+        let (mut touch, mut clear) = (0, f64::INFINITY);
+        for (i, link) in tree.links.iter().enumerate() {
+            let carries_paw = link.shapes.iter().any(|sh| sh.paw.is_some());
+            for sh in link.shapes.iter().filter(|sh| sh.paw.is_none()) {
+                let at = s[i].0 + s[i].1 * sh.offset;
+                let y = f64::from(sh.collider.aabb(at.as_vec3(), s[i].1.as_quat(), 0.0).min.y);
+                touch += usize::from(y < 0.0005);
+                if !carries_paw {
+                    clear = clear.min(y);
+                }
+            }
+        }
+        (touch, clear)
+    }
+
     /// The torques the engine delivered over the step's last substep against the Hill caps where the
     /// engine reads them: at the substep's starting angle (the end angle less h·θ̇, its integration) and
     /// its end rate, the other hinges at their starting rates.
-    fn check(&mut self, _setup: &Setup) {
+    fn check(&mut self, setup: &Setup) {
         let aba = &self.cat.aba;
-        let h = 1.0 / PHYSICS_HZ / f64::from(aba.settings.substeps);
+        let h = setup.h;
+        // The solve's convergence: its sweep limit, its re-linearisation limit (`RELINEARISE_MAX`, 3).
+        self.sweep_limit += u64::from(aba.sweeps >= aba.settings.iterations);
+        self.relin_limit += u64::from(aba.relinearised >= 3);
+        self.residual = self.residual.max(aba.residual);
         for i in 1..aba.n() {
             let Some(group) = self.cat.groups[i] else {
                 continue;
@@ -405,8 +464,18 @@ fn main() {
     let n = arg(&args, "--envs", 64);
     let threads = arg(&args, "--threads", 8).max(1);
     let seed = arg(&args, "--seed", 1) as u64;
+    // The caps are the engine's Hill model (`PHYSCAT_CAPS` unset or `hill`), nothing weaker or stronger.
+    assert!(
+        std::env::var("PHYSCAT_CAPS").map_or(true, |c| c == "hill"),
+        "physcat-learn-env trains against the Hill caps: unset PHYSCAT_CAPS"
+    );
     let mut setup = Setup::new();
     setup.episode = arg(&args, "--episode", EPISODE);
+    setup.noise = arg(&args, "--noise", 30) as f64 / 1000.0;
+    // The solve's sweeps (`Settings::iterations`, the shipped 30 unless `--sweeps` asks more), to test whether
+    // a policy depends on the solve stopping short of convergence.
+    let sweeps = arg(&args, "--sweeps", setup.proto.aba.settings.iterations);
+    setup.proto.aba.settings.iterations = sweeps;
     assert_eq!(setup.hinges.len(), 17, "the 18-body cat has 17 hinges");
     let mut speed = 0.4;
     let mut envs: Vec<Env> = (0..n)
@@ -424,6 +493,11 @@ fn main() {
             over_law: 0,
             checked: 0,
             external: 0,
+            sweep_limit: 0,
+            relin_limit: 0,
+            residual: 0.0,
+            touch_steps: 0,
+            clearance: f64::INFINITY,
         })
         .collect();
     let mut steps = 0u64;
@@ -527,8 +601,18 @@ fn main() {
                 let checked: u64 = envs.iter().map(|e| e.checked).sum();
                 let over_law: u64 = envs.iter().map(|e| e.over_law).sum();
                 let external: u64 = envs.iter().map(|e| e.external).sum();
+                let sweep_limit: u64 = envs.iter().map(|e| e.sweep_limit).sum();
+                let relin_limit: u64 = envs.iter().map(|e| e.relin_limit).sum();
+                let residual = envs.iter().map(|e| e.residual).fold(0.0, f64::max);
+                let touch_steps: u64 = envs.iter().map(|e| e.touch_steps).sum();
+                let clearance = envs
+                    .iter()
+                    .map(|e| e.clearance)
+                    .fold(f64::INFINITY, f64::min);
                 for e in &mut envs {
                     (e.worst, e.over, e.over_law, e.checked, e.external) = (0.0, 0, 0, 0, 0);
+                    (e.sweep_limit, e.relin_limit, e.residual, e.touch_steps) = (0, 0, 0.0, 0);
+                    e.clearance = f64::INFINITY;
                 }
                 let counts = [
                     worst as f32,
@@ -537,6 +621,11 @@ fn main() {
                     steps as f32,
                     over_law as f32,
                     external as f32,
+                    sweep_limit as f32,
+                    relin_limit as f32,
+                    residual as f32,
+                    touch_steps as f32,
+                    clearance as f32,
                 ];
                 write_f32(&mut out, &counts);
             }

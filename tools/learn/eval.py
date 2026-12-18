@@ -30,12 +30,14 @@ def main():
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--out", default="")
+    ap.add_argument("--sweeps", type=int, default=30, help="the solve's sweeps (the engine ships 30)")
+    ap.add_argument("--noise", type=int, default=30, help="start noise per hinge, mrad (uniform ±)")
     a = ap.parse_args()
     dev = torch.device("cuda")
     ck = torch.load(a.checkpoint, map_location=dev)
     dt = 4 / 240.0
     steps = int(round(a.seconds / dt))
-    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10)))
+    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps)))
     assert abs(envs.info["dt"] - dt) < 1e-9
     info = envs.info
     names = info["terms"]
@@ -114,6 +116,8 @@ def main():
         "asked_speed": v_ask,
         "cats": n,
         "seconds_each": a.seconds,
+        "start_noise_rad": a.noise / 1000,
+        "solve_sweeps": a.sweeps,
         "falls": int(sum(p["fell"] for p in per)),
         "mean_seconds": round(float(np.mean([p["seconds"] for p in per])), 2),
         "mean_distance_m": round(float(np.mean([p["distance_m"] for p in per])), 2),
@@ -131,6 +135,12 @@ def main():
         "substeps_over_cap_unboxed": int(chk[4]),
         "hinge_substeps_checked": int(chk[2]),
         "outside_forces_applied": int(chk[5]),
+        "substeps_at_sweep_limit": int(chk[6]),
+        "substeps_at_relinearise_limit": int(chk[7]),
+        "worst_solve_residual": float(chk[8]),
+        "control_steps_with_non_paw_floor_contact": int(chk[9]),
+        "control_steps": int(chk[3]),
+        "lowest_non_paw_link_over_floor_m": round(float(chk[10]), 4),
     }
     print(json.dumps(summary, indent=1))
     if a.out:
