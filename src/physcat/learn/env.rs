@@ -43,6 +43,40 @@ fn stride_hz(v: f64) -> f64 {
     1.85 * v.max(0.05).powf(0.59)
 }
 
+/// The gait the clock asks for at speed v (m/s), from `gaits` in the reference table: its stride frequency
+/// (Hz), each leg's touchdown phase (LEGS order: LF, RF, LH, RH; LH = 0) and duty. Switches at the table's
+/// transition speeds: walk below the walk-trot transition (1.0-1.1 m/s), trot to 2.0 (inside both the trot's
+/// 1.0-2.2 and the half-bound's 1.8-3.5 m/s), half-bound to the typical trot-gallop transition, 2.5 m/s, then
+/// the rotary gallop. Each joins the last in frequency and duty at the switch.
+fn gait(v: f64) -> (f64, [f64; 4], [f64; 4]) {
+    if v < 1.05 {
+        // `gaits.walk`: lateral sequence a quarter stride apart; duty 0.943 − 0.172·f fore, 0.888 − 0.173·f
+        // hind (Halbertsma 1983).
+        let f = stride_hz(v);
+        let (fore, hind) = (0.943 - 0.172 * f, 0.888 - 0.173 * f);
+        return (f, [0.25, 0.75, 0.0, 0.5], [fore, fore, hind, hind]);
+    }
+    if v < 2.0 {
+        // `gaits.trot`: diagonal pairs, the fore 2 % behind; stride 0.64 m at 1.5 m/s and 0.72 at 2.0;
+        // duty 0.54 fore, 0.49 hind at 1.5 m/s, falling within the table's 0.34–0.56.
+        let f = v / (0.64 + 0.16 * (v - 1.5));
+        let (fore, hind) = (0.54 - 0.15 * (v - 1.5), 0.49 - 0.15 * (v - 1.5));
+        return (f, [0.52, 0.02, 0.0, 0.5], [fore, fore, hind, hind]);
+    }
+    // Asymmetric gaits [E, the table's phases are a secondary summary]: 2.8 Hz at 2 m/s rising to the
+    // table's 4 Hz (stride 1.18 m at 4 m/s, inside its 1.0–1.4); duty from 0.42 falling to 0.25.
+    let f = (2.8 + 0.3 * (v - 2.0)).min(4.0);
+    let duty = (0.42 - 0.08 * (v - 2.0)).max(0.25);
+    let phase = if v < 2.5 {
+        // `gaits.half_bound`: hinds together, then the fores a quarter stride apart.
+        [0.5, 0.75, 0.0, 0.0]
+    } else {
+        // `gaits.gallop_rotary`: LH, RH, RF, LF.
+        [0.75, 0.5, 0.0, 0.11]
+    };
+    (f, phase, [duty; 4])
+}
+
 /// Reward terms the trainer weights.
 const TERMS: [&str; 17] = [
     "vx",           // speed along the asked heading (to the goal, else the start's), m/s
@@ -115,6 +149,9 @@ struct Setup {
     friction: (f64, f64),
     /// Asked speed drawn per episode, uniform in this range (`--speeds lo hi`, mm/s), else `F`'s.
     speeds: Option<(f64, f64)>,
+    /// With `speeds`: the asked speed is drawn again after a hold drawn uniform in this range (`--speed-hold
+    /// lo hi`, ms), so episodes change gait (walk to gallop and back). None holds it all episode.
+    speed_hold: Option<(f64, f64)>,
     /// Goals (`--goals lo hi`, mm): the asked heading is the way to a goal on the floor, each drawn this
     /// far (uniform) in any direction from the last (the first from the start). None asks the start's
     /// heading (−Z) throughout.
@@ -179,6 +216,7 @@ impl Setup {
             tau: 0.0,
             friction: (1.0, 1.0),
             speeds: None,
+            speed_hold: None,
             goals: None,
             course: 0,
             goal_arc: std::f64::consts::TAU,
@@ -217,6 +255,8 @@ struct Env {
     reached: usize,
     phase: f64,
     speed: f64,
+    /// The control step the asked speed is drawn again at (`speed_hold`).
+    speed_until: usize,
     /// Each paw's time off the ground, s, and whether it was down last step.
     air: [f64; 4],
     was_down: [bool; 4],
@@ -257,6 +297,7 @@ impl Env {
             Some((lo, hi)) => lo + (hi - lo) * self.rng.next(),
             None => speed,
         };
+        self.speed_until = self.hold(setup);
         let (lo, hi) = setup.friction;
         self.cat.aba.obstacles[0].friction =
             Friction::new((lo + (hi - lo) * self.rng.next()) as f32);
@@ -277,6 +318,14 @@ impl Env {
                 from = to;
             }
         }
+    }
+
+    /// The control step to draw the asked speed again at: a hold drawn in `speed_hold` from now, or never.
+    fn hold(&mut self, setup: &Setup) -> usize {
+        setup.speed_hold.map_or(usize::MAX, |(lo, hi)| {
+            let s = lo + (hi - lo) * self.rng.next();
+            self.t + (s * PHYSICS_HZ / DECIMATION as f64).round().max(1.0) as usize
+        })
     }
 
     /// A goal `range` (m, uniform) from `from`, its bearing uniform within `arc` of `facing` (bearings
@@ -400,7 +449,13 @@ impl Env {
         let rate: f64 = a.iter().zip(&self.last).map(|(x, y)| (x - y).powi(2)).sum();
         self.last = a;
         self.t += 1;
-        let freq = stride_hz(self.speed);
+        if self.t >= self.speed_until
+            && let Some((lo, hi)) = setup.speeds
+        {
+            self.speed = lo + (hi - lo) * self.rng.next();
+            self.speed_until = self.hold(setup);
+        }
+        let (freq, offsets, duties) = gait(self.speed);
         self.phase = (self.phase + freq * DECIMATION as f64 / PHYSICS_HZ).fract();
 
         let s = self.cat.aba.states();
@@ -412,20 +467,14 @@ impl Env {
         let d = self.asked(at);
         let (vx, vz) = (d.x * vel.x + d.y * vel.z, d.x * vel.z - d.y * vel.x);
         let height = at.y / setup.stand_height;
-        // The walk's contact pattern (`gaits.walk`): lateral sequence LH, LF, RH, RF a quarter stride apart,
-        // duty 0.943 − 0.172·f fore and 0.888 − 0.173·f hind; each leg's stance window by phase.
+        // The gait's contact pattern (`gait`): each leg's stance window by phase.
         let (loads, _) = self.cat.paws();
-        let offsets = [0.25, 0.75, 0.0, 0.5]; // LEGS order: LF, RF, LH, RH
         let mut ok = 0.0;
         let mut stance_phase = [false; 4];
         let mut swing_max = [0.0; 4];
         for (leg, off) in offsets.iter().enumerate() {
             let ph = (self.phase - off + 1.0).fract();
-            let duty = if leg < 2 {
-                0.943 - 0.172 * freq
-            } else {
-                0.888 - 0.173 * freq
-            };
+            let duty = duties[leg];
             let stance = ph < duty;
             stance_phase[leg] = stance;
             swing_max[leg] = (1.0 - duty) / freq;
@@ -606,6 +655,7 @@ fn main() {
     };
     setup.friction = pair("--friction").unwrap_or(setup.friction);
     setup.speeds = pair("--speeds");
+    setup.speed_hold = pair("--speed-hold");
     setup.goals = pair("--goals");
     setup.course = arg(&args, "--course", 0);
     setup.goal_arc = (arg(&args, "--goal-arc", 360) as f64).to_radians();
@@ -626,6 +676,7 @@ fn main() {
             goal: 0,
             reached: 0,
             phase: 0.0,
+            speed_until: usize::MAX,
             speed,
             air: [0.0; 4],
             was_down: [true; 4],
@@ -855,4 +906,42 @@ fn par_step(
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gait;
+
+    /// The walk hands over to the trot without a jump in stride frequency or duty, and every gait's
+    /// frequency and duty stay inside the table's ranges for it.
+    #[test]
+    fn gaits_join_and_stay_in_the_table() {
+        let (fw, _, dw) = gait(1.05 - 1e-9);
+        let (ft, _, dt) = gait(1.05);
+        assert!((fw - ft).abs() < 0.1, "walk {fw:.2} Hz, trot {ft:.2} Hz");
+        for leg in 0..4 {
+            assert!(
+                (dw[leg] - dt[leg]).abs() < 0.03,
+                "leg {leg}: {:.2} vs {:.2}",
+                dw[leg],
+                dt[leg]
+            );
+        }
+        for v in [1.5, 2.0 - 1e-9] {
+            let (f, _, d) = gait(v);
+            assert!((1.8..=2.9).contains(&f), "trot at {v}: {f:.2} Hz");
+            assert!(
+                d.iter().all(|x| (0.34..=0.56).contains(x)),
+                "trot at {v}: {d:?}"
+            );
+        }
+        for v in [2.5, 3.0, 4.0, 6.0] {
+            let (f, _, d) = gait(v);
+            assert!((2.5..=4.0).contains(&f), "gallop at {v}: {f:.2} Hz");
+            assert!(
+                d.iter().all(|x| (0.25..=0.44).contains(x)),
+                "gallop at {v}: {d:?}"
+            );
+        }
+    }
 }
