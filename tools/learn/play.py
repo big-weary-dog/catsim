@@ -50,7 +50,10 @@ def draw(poses, info, cam_x, label):
     for i in order:
         colour = (90, 90, 140) if names[i].endswith("_l") else (40, 40, 40)
         width = 9 if i < 2 else 5
-        ends = [at[c] for c in children[i]] or [at[i] + rotate(rot[i], 2 * np.array(coms[i]))]
+        # A leaf ends at its paw centre if it has one (not twice its centre of mass, which drew the legs
+        # through the floor beside the paw), else at twice its centre of mass (the head, the tail).
+        tip = np.array(paws[i][:3]) if paws[i] else 2 * np.array(coms[i])
+        ends = [at[c] for c in children[i]] or [at[i] + rotate(rot[i], tip)]
         for e in ends:
             d.line([px(at[i]), px(e)], fill=colour, width=width)
         if paws[i]:
