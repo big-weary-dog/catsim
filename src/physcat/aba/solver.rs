@@ -371,8 +371,8 @@ struct FvBox {
 /// points only add rows (Bullet and Box2D keep 4 a pair).
 const MANIFOLD_POINTS: usize = 4;
 
-/// The share of its cap a muscle-capped drive's torque passed last substep for the substep to start with it
-/// boxed [E: 0.45 to 0.9 all cut a fallen cat's solve by a third, by fewer reruns and sweeps].
+/// The share of its cap a boxed muscle-capped drive's torque passed last substep for the next substep to
+/// start with it boxed [E: 0.45 to 0.9 all cut a fallen cat's solve by a third, by fewer reruns and sweeps].
 const PREBOX: f64 = 0.75;
 
 /// Which of `touches` (one body's against one obstacle, more than `MANIFOLD_POINTS`) a manifold keeps, by
@@ -642,6 +642,8 @@ pub struct Aba {
     contact_impulse: Force,
     /// Whether the last substep's torque on each hinge was held at its muscles' cap (`true`) or its law.
     pub capped: Vec<bool>,
+    /// Whether each hinge ended the last substep boxed (its drive a motor row).
+    boxed: Vec<bool>,
     /// The last substep's drive torque on each hinge, N·m: a boxed motor row's impulse over the substep,
     /// or the implicit law at the substep's end rate; 0 on an undriven hinge.
     pub drive_torque: Vec<f64>,
@@ -758,6 +760,7 @@ impl Aba {
             held: None,
             contact_impulse: Force::ZERO,
             capped: vec![false; n],
+            boxed: vec![false; n],
             drive_torque: vec![0.0; n],
             spring_tension: Vec::new(),
             rows: 0,
@@ -1333,7 +1336,7 @@ impl Aba {
         // motion, then after the constraints, whose impulses act through the drives' armature too. The cap
         // is not decided on the explicit law at the start: the torque applied is the implicit one, which
         // can pass a cap the explicit law is under, or pull against a cap of 0. A hinge that ended the last
-        // substep at its cap, or past `PREBOX` of it, starts this one boxed: inside its box a motor row is the
+        // substep at its cap, or boxed and past `PREBOX` of it, starts this one boxed: inside its box a motor row is the
         // implicit law itself (a soft row), so this changes only how often the substep is run again.
         let (root_start, qd_start) = (self.root_vel, self.qd.clone());
         self.cap_rates.clone_from(&qd_start);
@@ -1344,7 +1347,8 @@ impl Aba {
                     let [down, up] =
                         self.caps
                             .caps_moving(i, g, self.q[i], qd_start[i], 1.0, &qd_start);
-                    self.capped[i] || tau.abs() > PREBOX * if tau >= 0.0 { up } else { down }
+                    self.capped[i]
+                        || self.boxed[i] && tau.abs() > PREBOX * if tau >= 0.0 { up } else { down }
                 }
                 _ => false,
             })
@@ -1386,6 +1390,7 @@ impl Aba {
                 Drive::Free => self.drive_torque[i] = 0.0,
             }
             self.capped[i] &= boxed[i];
+            self.boxed[i] = boxed[i];
         }
         // The impulse from outside: the contacts', the applied forces' and gravity's (no moment about the
         // centre of mass), all at the substep's starting configuration, where they acted.
