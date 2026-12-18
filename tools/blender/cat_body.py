@@ -10,9 +10,14 @@ Run it through `tools/blender/build.sh`, which first rewrites `assets/cat/skelet
    `body_shape.measures`), smoothed with subdivision; ellipsoid muscles (`muscles`) over them; and the
    head (`head_shapes`): cranium, cheeks, brows, nose, whisker pads, chin and jaw as ellipsoids sized in
    head widths, two cupped triangular ears (`Ear`) and an orbit for each eye (`orbits`). Each part,
-   muscle and head shape becomes a signed-distance field; the fields are joined by a smooth union
-   (`build_body`), the orbits cut out of it, and the result meshed, smoothed and decimated;
-3. parents the body to the armature with automatic (bone heat) weights, limited to each region's bones;
+   muscle and head shape becomes a signed-distance field; the trunk's fields (with neck, tail and head)
+   are joined by a smooth union, the orbits cut out of it, and each side's legs are a separate field
+   sunk into the trunk with no fillet, as the lofted body's legs are (`build_body`); the three pieces are
+   meshed, joined, smoothed and decimated;
+3. parents the body to the armature with computed weights (`compute_weights`): trunk skin shared
+   softly between neighbouring regions, leg skin between its side's bones by distance, each joint
+   ramped across the plane bisecting its two bones. Posed, the skin still stretches about 2x from hock
+   to paw and folds at the elbow and wrist (docs/analysis/glb-skin.md);
 4. paints a plain ginger coat with a cream belly, chin and whisker pads, a pink nose leather and pink
    inside the ears into a colour attribute (the tabby texture is later work);
 5. sets two almond eyes with slit pupils into their orbits (`add_eyes`), under the lids, carried by the head;
@@ -251,6 +256,14 @@ def skin_graph(joints, reference):
                 node(lerp(s("radius"), s("front_paw"), 0.85), g("radius_girth_bottom_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.15), g("metacarpus_girth_top_m")),
                 node(lerp(s("front_paw"), s("front_toes"), 0.6), g("metacarpus_girth_bottom_m")),
+            ],
+            fore,
+        )
+        # The paw: a piece of its own (`build_body`) from inside the metacarpus's foot, as the built-in
+        # body's toes are a tube of their own, so the foot's bend lies where the two overlap.
+        chain(
+            [
+                node(lerp(s("front_paw"), s("front_toes"), 0.75), g("metacarpus_girth_bottom_m") * 0.8),
                 node(
                     lerp(s("front_toes"), s("front_toe_tip"), 0.3) + Vector((0, 0.002, 0)),
                     shape(reference, "fore_paw_width_m") / 2,
@@ -258,7 +271,7 @@ def skin_graph(joints, reference):
                 ),
                 node(j[s("front_toe_tip")] + Vector((0, 0.006, 0)), 0.009, 0.006),
             ],
-            fore,
+            [s("front_toes"), s("front_toe_tip")],
         )
         hind = [s(n) for n in ("femur", "tibia", "tarsus", "hind_paw", "hind_toes")]
         chain(
@@ -270,6 +283,12 @@ def skin_graph(joints, reference):
                 node(lerp(s("tibia"), s("tarsus"), 0.85), g("tibia_girth_bottom_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.15), g("metatarsus_girth_top_m")),
                 node(lerp(s("tarsus"), s("hind_paw"), 0.6), g("metatarsus_girth_bottom_m")),
+            ],
+            hind,
+        )
+        chain(
+            [
+                node(lerp(s("tarsus"), s("hind_paw"), 0.75), g("metatarsus_girth_bottom_m") * 0.8),
                 node(
                     lerp(s("hind_paw"), s("hind_toes"), 0.4) + Vector((0, 0.002, 0)),
                     shape(reference, "hind_paw_width_m") / 2,
@@ -277,7 +296,7 @@ def skin_graph(joints, reference):
                 ),
                 node(j[s("hind_toes")] + Vector((0, 0.006, 0)), 0.008, 0.006),
             ],
-            hind,
+            [s("hind_paw"), s("hind_toes")],
         )
     return nodes, edges, nape
 
@@ -513,6 +532,10 @@ LEG_BONES = (
     "scapula_", "humerus_", "radius_", "front_paw_", "front_toes_", "front_toe_tip_",
     "femur_", "tibia_", "tarsus_", "hind_paw_", "hind_toes_",
 )
+
+
+# The body's separate pieces of skin (`build_body`), by the "piece" attribute's value.
+PIECES = ("trunk", "leg_l", "leg_r", "paw_l", "paw_r")
 
 
 def is_leg_shape(m):
@@ -819,6 +842,8 @@ def part_kind(names):
         return "trunk"
     if any(k in names for k in ("radius_", "tibia_", "scapula_")):
         return "leg_l" if "_l" in names else "leg_r"
+    if any(k in names for k in ("front_toes_", "hind_paw_")):
+        return "paw_l" if "_l" in names else "paw_r"
     return "neck"
 
 
@@ -977,13 +1002,14 @@ def build_body(nodes, edges, ms):
     # whose share of the upper arm differs by dw part by about dw * angle * reach, and a jump's shoulder
     # swing would need that share spread over more than the chest's length.
     # Each side's legs are one piece: the thighs' roots meet under the pelvis, and skin joining them
-    # would tear as the hind legs part.
+    # would tear as the hind legs part. Each side's paws are another, sunk into the foot of the leg, as
+    # the built-in body's are: the foot bends too sharply for one skin to follow both.
     parts.sort(key=lambda p: p[1] != "trunk")
     body = None
     legs = {}
     for obj, kind in parts:
         d = part_sdf(obj)
-        if kind.startswith("leg"):
+        if kind.startswith(("leg", "paw")):
             legs[kind] = np.minimum(legs[kind], d) if kind in legs else d
         else:
             body = d if body is None else smooth_union(body, d, BLEND[kind])
@@ -998,7 +1024,7 @@ def build_body(nodes, edges, ms):
             shape_sdf(m, body)
 
     pieces = [mesh_sdf(body, i0, "CatBody", 0.0)]
-    pieces += [mesh_sdf(d, i0, f"Cat_{side}", 1.0 if side == "leg_l" else 2.0) for side, d in sorted(legs.items())]
+    pieces += [mesh_sdf(d, i0, f"Cat_{side}", float(PIECES.index(side))) for side, d in sorted(legs.items())]
     del body, legs
     bpy.ops.object.select_all(action="DESELECT")
     for piece in pieces:
@@ -1099,6 +1125,22 @@ REGION_SOFT = 0.6
 # than from the nearest, so it passes from one view to the next smoothly.
 JOINT_BLEND = 0.5
 BONE_REACH = 0.008
+# The legs' and paws' skin follows its chain as the built-in body's limb tubes do (`cat::mesh`,
+# `chain_weights`): its bone, shared with its neighbour within LEG_BLEND of each bone's length from their
+# joint, a half at it. Each chain is (whether its first bone weighs on the skin, whether its last does,
+# its bones): the scapula only anchors the foreleg, whose shoulder the trunk carries, and a leg's foot
+# bone ends it without bending into the paw, which is a piece of its own.
+LEG_BLEND = 0.35
+LEG_CHAINS = {
+    "leg": (
+        (False, False, ("scapula_", "humerus_", "radius_", "front_paw_", "front_toes_")),
+        (True, False, ("femur_", "tibia_", "tarsus_", "hind_paw_")),
+    ),
+    "paw": (
+        (True, True, ("front_toes_", "front_toe_tip_")),
+        (True, True, ("hind_paw_", "hind_toes_")),
+    ),
+}
 
 
 def compute_weights(obj, nodes, edges, ms, nape, joints, children):
@@ -1115,10 +1157,6 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
     index = {g.name: g for g in obj.vertex_groups}
     pieces = [0.0] * len(obj.data.vertices)
     obj.data.attributes["piece"].data.foreach_get("value", pieces)
-    piece_side = [None, "leg_l", "leg_r"]
-    leg_bones = {
-        side: [n for n in index if n.startswith(LEG_BONES) and n.endswith(side[-2:])] for side in piece_side[1:]
-    }
     segments = []
     for a, b, bones in edges:
         (pa, (ra, _)), (pb, (rb, _)) = nodes[a], nodes[b]
@@ -1185,13 +1223,48 @@ def compute_weights(obj, nodes, edges, ms, nape, joints, children):
             kept["neck_2"] = kept.get("neck_2", 0.0) + 1.0 - t
         return kept
 
+    def chain_weights(game, piece):
+        """A leg's or paw's weights at `game` along the nearer of its chains (`LEG_CHAINS`): the bone
+        between the two joint planes it lies between, each plane bisecting its two bones, shared across it
+        within LEG_BLEND of the bone on each side. As the built-in body's rings, by plane rather than nearest
+        segment, so the weights stay continuous on the inside of a bent joint."""
+        best = None
+        for start, end, names in LEG_CHAINS[piece[:3]]:
+            chain = [n + piece[-1] for n in names]
+            first, last = (0 if start else 1), (len(chain) - 1 if end else len(chain) - 2)
+            pts = [joints[n] for n in chain] + [joints[main_child(chain[-1]) or chain[-1]]]
+            d = min(segment_distance(game, pts[k], pts[k + 1])[0] for k in range(first, last + 1))
+            if best is None or d < best[0]:
+                best = (d, first, last, chain, pts)
+        _, first, last, chain, pts = best
+        planes = []
+        for k in range(first, last):
+            da, db = pts[k + 1] - pts[k], pts[k + 2] - pts[k + 1]
+            # An end bone may have no length (a toe tip): then the plane is square to the other bone.
+            live = [x for x in (da, db) if x.length > 1e-6]
+            normal = sum((x.normalized() for x in live), Vector()).normalized()
+            ends = [LEG_BLEND * (x.length if x.length > 1e-6 else live[0].length) for x in (da, db)]
+            planes.append(((game - pts[k + 1]).dot(normal), *ends))
+        i = first
+        while i < last and planes[i - first][0] > 0:
+            i += 1
+        w = {}
+        if i > first:
+            at, _, reach = planes[i - 1 - first]
+            w[chain[i - 1]] = max(0.0, min(0.5, 0.5 - at / (2 * reach)))
+        if i < last:
+            at, reach, _ = planes[i - first]
+            w[chain[i + 1]] = max(0.0, min(0.5, 0.5 + at / (2 * reach)))
+        w[chain[i]] = 1.0 - sum(w.values())
+        return w
+
     for v in obj.data.vertices:
         p = v.co
         game = Vector((p.x, p.z, -p.y))
-        side = piece_side[round(pieces[v.index])]
-        if side is not None:
-            # A leg's piece: its own bones by the joint ramps alone, so no region's border cuts them.
-            for n, w in bone_weights(leg_bones[side], game).items():
+        piece = PIECES[round(pieces[v.index])]
+        if piece != "trunk":
+            # A leg's or paw's piece: its own chain's bones, so no region's border cuts them.
+            for n, w in chain_weights(game, piece).items():
                 if w > 1e-5:
                     index[n].add([v.index], w, "REPLACE")
             continue
