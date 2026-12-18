@@ -143,7 +143,7 @@ TAIL = [f"tail_{i}" for i in range(1, 9)] + ["tail_tip"]
 
 def skin_graph(joints, reference):
     """The skin modifier's graph. Nodes are (game point, (radius, radius)); edges are (a, b, bones), where
-    `bones` are the only bones that may weigh on the skin nearest that edge (see `limit_weights`).
+    `bones` are the only bones that may weigh on the skin nearest that edge (see `compute_weights`).
 
     The trunk, the tail, the neck and each leg are chains of their own that start inside the body: the
     skin modifier folds the skin where a branch leaves a node, so `build_body` unites the parts with a
@@ -234,13 +234,13 @@ def skin_graph(joints, reference):
     for side in ("l", "r"):
         s = lambda n: f"{n}_{side}"  # noqa: E731
         fore = [s(n) for n in ("scapula", "humerus", "radius", "front_paw", "front_toes", "front_toe_tip")]
-        # The shoulder blade's skin blends into the withers and chest.
+        # The shoulder blade: the top of the leg's piece, sinking into the withers and chest.
         blade = chain(
             [
                 node(lerp(s("scapula"), s("humerus"), 0.25), g("humerus_girth_top_m") * 0.9),
                 node(lerp(s("scapula"), s("humerus"), 0.6), g("humerus_girth_top_m") * 1.1),
             ],
-            [s("scapula"), "thoracic_4", "chest"],
+            [s("scapula")],
         )
         chain(
             [
@@ -357,7 +357,7 @@ def muscles(joints, reference):
                 a.lerp(b, SHOULDER_AT) + lateral * SHOULDER_OUT,
                 d,
                 (d.length * 0.5, g("humerus_girth_top_m") * 0.8, g("humerus_girth_top_m") * SHOULDER_THICK),
-                [s("scapula"), s("humerus"), "thoracic_4", "chest"],
+                [s("scapula"), s("humerus")],
                 blend=0.02,
             )
         )
@@ -383,9 +383,9 @@ def muscles(joints, reference):
                 [s("radius"), s("humerus")],
             )
         )
-        # Thigh: a teardrop from the croup to the stifle. Its broad top (the gluteals and the top of the
-        # biceps femoris) blends into the flank and croup; its narrow foot runs to the stifle, its back
-        # edge the hamstrings' curve.
+        # Thigh: a teardrop from the croup to the stifle, on the leg's piece. Its broad top (the gluteals
+        # and the top of the biceps femoris) sinks into the flank and croup; its narrow foot runs to the
+        # stifle, its back edge the hamstrings' curve.
         a, b, d = bone(s("femur"), s("tibia"))
         out.append(
             Muscle(
@@ -393,7 +393,7 @@ def muscles(joints, reference):
                 a + Vector((0, -HAUNCH_DOWN, 0)) + lateral * THIGH_OUT,
                 d,
                 (g("femur_girth_top_m") * 1.4, g("femur_girth_top_m") * 1.35, g("femur_girth_top_m") * 0.75),
-                [s("femur"), "pelvis"],
+                [s("femur")],
                 blend=0.022,
             )
         )
@@ -503,11 +503,29 @@ NAPE_DEPTH = 0.026
 BRISKET_DOWN = 0.006
 BRISKET_AHEAD = 0.016
 THROAT_DEPTH = 0.026
-# How far each part's skin blends into the rest (the smooth minimum's reach, `smooth_union`), m: a leg
-# into the trunk, the neck into the shoulders, the tail into the rump, and a muscle into what lies under
+# How far each part's skin blends into the rest (the smooth minimum's reach, `smooth_union`), m: the
+# neck into the shoulders, the tail into the rump, and a muscle into what lies under
 # it (each head shape has its own, `HEAD_PARTS`, `Ear`).
-BLEND = {"neck": 0.02, "leg": 0.012, "tail": 0.008, "trunk": 0.0}
+BLEND = {"neck": 0.02, "tail": 0.008, "trunk": 0.0}
 MUSCLE_BLEND = 0.012
+# The bones of the legs: a muscle that only these carry is built with the legs (`build_body`).
+LEG_BONES = (
+    "scapula_", "humerus_", "radius_", "front_paw_", "front_toes_", "front_toe_tip_",
+    "femur_", "tibia_", "tarsus_", "hind_paw_", "hind_toes_",
+)
+
+
+def is_leg_shape(m):
+    return all(b.startswith(LEG_BONES) for b in m.bones)
+
+
+def leg_side(bones):
+    """The legs' piece (`build_body`) whose skin bones `bones` carry: "leg_l" or "leg_r", or None for
+    the rest."""
+    if bones == "nape" or not all(b.startswith(LEG_BONES) for b in bones):
+        return None
+    return "leg_l" if bones[0].endswith("_l") else "leg_r"
+
 # The signed-distance grid's band either side of the skin, in voxels: wider than any blend.
 BAND_VOXELS = 12
 
@@ -800,7 +818,7 @@ def part_kind(names):
     if "pelvis" in names:
         return "trunk"
     if any(k in names for k in ("radius_", "tibia_", "scapula_")):
-        return "leg"
+        return "leg_l" if "_l" in names else "leg_r"
     return "neck"
 
 
@@ -845,17 +863,59 @@ def skin_parts(nodes, edges):
 
 
 def smooth_union(a, b, k):
-    """Polynomial smooth minimum of two signed distances: their union with a fillet `k` wide."""
-    if k <= 0:
+    """Polynomial smooth minimum of two signed distances: their union with a fillet `k` wide (a number,
+    or an array of them, one a point)."""
+    if np.isscalar(k) and k <= 0:
         return np.minimum(a, b)
-    h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
+    h = np.clip(0.5 + 0.5 * (b - a) / np.maximum(k, 1e-9), 0.0, 1.0)
     return b + (a - b) * h - k * h * (1.0 - h)
+
+
+def mesh_sdf(sdf, i0, name, piece):
+    """Meshes the zero level of `sdf` (a VOXEL grid whose first voxel is `i0`) as a smoothed object `name`
+    whose vertices carry `piece` in their "piece" attribute (`compute_weights`): 0 for the trunk, 1 and
+    2 for the left and right legs. A float, as decimation interpolates it."""
+    import openvdb
+
+    # Volume to Mesh takes the inside as above its threshold, so the grid holds the negated distance.
+    grid = openvdb.FloatGrid(float(BAND_VOXELS * VOXEL) * -1.0)
+    grid.copyFromArray((-sdf).astype(np.float32), ijk=tuple(i0), tolerance=0.0)
+    grid.transform = openvdb.createLinearTransform(voxelSize=VOXEL)
+    grid.name = "density"
+    path = os.path.join(bpy.app.tempdir or "/tmp", f"{name}.vdb")
+    openvdb.write(path, grids=[grid])
+    volume = bpy.data.volumes.new(name + "Volume")
+    volume.filepath = path
+    vol_obj = bpy.data.objects.new(name + "Volume", volume)
+    bpy.context.scene.collection.objects.link(vol_obj)
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    to_mesh = obj.modifiers.new("VolumeToMesh", "VOLUME_TO_MESH")
+    to_mesh.object = vol_obj
+    to_mesh.grid_name = "density"
+    to_mesh.threshold = 0.0
+    to_mesh.resolution_mode = "GRID"
+    to_mesh.adaptivity = 0.0
+    smooth = obj.modifiers.new("Smooth", "SMOOTH")
+    smooth.factor = SMOOTH_FACTOR
+    smooth.iterations = SMOOTH_ITERATIONS
+    for m in ("VolumeToMesh", "Smooth"):
+        bpy.ops.object.modifier_apply(modifier=m)
+    bpy.data.objects.remove(vol_obj)
+    os.remove(path)
+    attr = obj.data.attributes.new("piece", "FLOAT", "POINT")
+    attr.data.foreach_set("value", [piece] * len(obj.data.vertices))
+    return obj
 
 
 def build_body(nodes, edges, ms):
     """The skin: each skin-graph part and each muscle as a signed distance on a VOXEL grid, united by
     `smooth_union` so every junction is filleted rather than creased, meshed at the zero level, smoothed
-    and decimated to about TRIANGLES."""
+    and decimated to about TRIANGLES. The legs are pieces of their own, apart from the rest."""
     import openvdb
 
     parts = skin_parts(nodes, edges)
@@ -911,51 +971,51 @@ def build_body(nodes, edges, ms):
         else:
             sdf[tuple(box)] = smooth_union(sdf[tuple(box)], d, m.blend)
 
+    # The legs (their tubes and the muscles only leg bones carry) and the rest are separate pieces of
+    # skin, each leg sinking into the trunk as a real one does under the shoulder blade and the haunch.
+    # Skin joining a leg to the trunk would tear as the leg swings: with linear skinning two neighbours
+    # whose share of the upper arm differs by dw part by about dw * angle * reach, and a jump's shoulder
+    # swing would need that share spread over more than the chest's length.
+    # Each side's legs are one piece: the thighs' roots meet under the pelvis, and skin joining them
+    # would tear as the hind legs part.
     parts.sort(key=lambda p: p[1] != "trunk")
-    sdf = None
+    body = None
+    legs = {}
     for obj, kind in parts:
         d = part_sdf(obj)
-        sdf = d if sdf is None else smooth_union(sdf, d, BLEND[kind])
+        if kind.startswith("leg"):
+            legs[kind] = np.minimum(legs[kind], d) if kind in legs else d
+        else:
+            body = d if body is None else smooth_union(body, d, BLEND[kind])
         bpy.data.objects.remove(obj)
+    for m in ms:
+        if not getattr(m, "carve", False):
+            side = leg_side(m.bones)
+            shape_sdf(m, legs[side] if side else body)
     # The carved shapes (eye orbits) last, so nothing fills them again.
-    for m in sorted(ms, key=lambda m: getattr(m, "carve", False)):
-        shape_sdf(m, sdf)
+    for m in ms:
+        if getattr(m, "carve", False):
+            shape_sdf(m, body)
 
-    # Mesh the zero level: Volume to Mesh takes the inside as above its threshold, so the grid holds the
-    # negated distance.
-    grid = openvdb.FloatGrid(float(BAND_VOXELS * VOXEL) * -1.0)
-    grid.copyFromArray((-sdf).astype(np.float32), ijk=tuple(i0), tolerance=0.0)
-    grid.transform = transform
-    grid.name = "density"
-    path = os.path.join(bpy.app.tempdir or "/tmp", "cat_body.vdb")
-    openvdb.write(path, grids=[grid])
-    volume = bpy.data.volumes.new("CatVolume")
-    volume.filepath = path
-    vol_obj = bpy.data.objects.new("CatVolume", volume)
-    bpy.context.scene.collection.objects.link(vol_obj)
-    mesh = bpy.data.meshes.new("CatBody")
-    obj = bpy.data.objects.new("CatBody", mesh)
-    bpy.context.scene.collection.objects.link(obj)
+    pieces = [mesh_sdf(body, i0, "CatBody", 0.0)]
+    pieces += [mesh_sdf(d, i0, f"Cat_{side}", 1.0 if side == "leg_l" else 2.0) for side, d in sorted(legs.items())]
+    del body, legs
     bpy.ops.object.select_all(action="DESELECT")
+    for piece in pieces:
+        piece.select_set(True)
+    obj = pieces[0]
     bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
-    to_mesh = obj.modifiers.new("VolumeToMesh", "VOLUME_TO_MESH")
-    to_mesh.object = vol_obj
-    to_mesh.grid_name = "density"
-    to_mesh.threshold = 0.0
-    to_mesh.resolution_mode = "GRID"
-    to_mesh.adaptivity = 0.0
-    smooth = obj.modifiers.new("Smooth", "SMOOTH")
-    smooth.factor = SMOOTH_FACTOR
-    smooth.iterations = SMOOTH_ITERATIONS
-    for m in ("VolumeToMesh", "Smooth"):
-        bpy.ops.object.modifier_apply(modifier=m)
-    bpy.data.objects.remove(vol_obj)
-    os.remove(path)
+    bpy.ops.object.join()
     # The grid's mesh is much denser than the skinning needs; collapse it to about TRIANGLES.
     decimate = obj.modifiers.new("Decimate", "DECIMATE")
     decimate.ratio = min(1.0, TRIANGLES / (2 * len(obj.data.polygons)))
     bpy.ops.object.modifier_apply(modifier="Decimate")
+    # Collapsing leaves long slivers along the tubes, which any small difference in weight across them
+    # turns over; turning each edge to the shorter diagonal of its two triangles (Beautify) undoes them.
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.beautify_fill(angle_limit=math.pi)
+    bpy.ops.object.mode_set(mode="OBJECT")
     for poly in obj.data.polygons:
         poly.use_smooth = True
     return obj
@@ -995,7 +1055,7 @@ def bind(obj, rig):
     obj.select_set(True)
     rig.select_set(True)
     bpy.context.view_layer.objects.active = rig
-    bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+    bpy.ops.object.parent_set(type="ARMATURE_NAME")
 
 
 def segment_distance(p, a, b):
@@ -1006,7 +1066,7 @@ def segment_distance(p, a, b):
 
 
 # The span over which the nape's skin blends from neck_2 into head, behind the occiput, m.
-NAPE_BLEND = 0.02
+NAPE_BLEND = 0.05
 
 
 # Under the skull's axis the line between neck and head slopes forward by this much per metre down, so
@@ -1016,9 +1076,6 @@ THROAT_SLOPE = 0.0
 # head's skin reaches furthest back at the top of the neck.
 OCCIPUT_SLOPE = 0.5
 
-
-# The span below the hip joint over which the thigh's skin passes from the pelvis to the femur, m.
-HIP_BLEND = 0.012
 
 
 def nape_share(p, nape):
@@ -1031,78 +1088,141 @@ def nape_share(p, nape):
     return max(0.0, min(1.0, (s + NAPE_BLEND) / NAPE_BLEND))
 
 
-def limit_weights(obj, nodes, edges, ms, nape, joints, children):
-    """Bone heat spreads each bone over whatever skin is nearest, so the thigh takes the flank and the
-    tail root the rump. Each vertex keeps only the bones of the skin-graph edge or muscle (`muscles`)
-    whose surface it is nearest (`skin_graph`), renormalised; one with none of them left goes to the
-    nearest allowed bone."""
-    groups = {g.name: g for g in obj.vertex_groups}
-    index_name = {g.index: g.name for g in obj.vertex_groups}
+# How sharply a vertex's skin passes from one region to the next (`compute_weights`), in the gap's units
+# (radii): its share in a region falls by e for each REGION_SOFT it lies further out of it than out of
+# the nearest one.
+REGION_SOFT = 0.6
+# How a region's skin passes from one bone to the next (`compute_weights`). Along a bone, a joint's two
+# bones share the skin within JOINT_BLEND of the bone's length either side of it, as the built-in body's
+# tubes do (`cat::mesh`); that spreads each joint's bend along the limb, however deep a crease lies. A
+# vertex's share in each bone's view falls by e for each BONE_REACH (m) it lies further from that bone
+# than from the nearest, so it passes from one view to the next smoothly.
+JOINT_BLEND = 0.5
+BONE_REACH = 0.008
+
+
+def compute_weights(obj, nodes, edges, ms, nape, joints, children):
+    """Each vertex's bone weights, computed from where it lies and smooth by construction. Bone heat
+    spreads each bone over whatever skin is nearest, so the thigh takes the flank and the tail root the
+    rump, and it fails outright on the leg tubes inside the trunk.
+
+    The legs and the rest are separate pieces (`build_body`, the "piece" attribute). A leg's skin goes to
+    its own bones by the joint ramps below alone. On the rest, every skin-graph edge and muscle (`muscles`) is a region with the bones that may weigh on its skin.
+    A vertex's share in each region falls off with how much further out of it it lies than out of the
+    nearest (REGION_SOFT), so the skin passes from one region to the next over a ramp, not a step.
+    Within a region the vertex's weight goes to the region's bones along the chain (JOINT_BLEND), each
+    bone's view counted by how much further the vertex lies from it than from the nearest (BONE_REACH), with the nape's own ramp (`nape_share`)."""
+    index = {g.name: g for g in obj.vertex_groups}
+    pieces = [0.0] * len(obj.data.vertices)
+    obj.data.attributes["piece"].data.foreach_get("value", pieces)
+    piece_side = [None, "leg_l", "leg_r"]
+    leg_bones = {
+        side: [n for n in index if n.startswith(LEG_BONES) and n.endswith(side[-2:])] for side in piece_side[1:]
+    }
     segments = []
     for a, b, bones in edges:
         (pa, (ra, _)), (pb, (rb, _)) = nodes[a], nodes[b]
         segments.append((game_to_blender(pa), game_to_blender(pb), ra * SHRINK, rb * SHRINK, bones))
 
-    def bone_segment(name):
-        head = joints[name]
-        kids = children.get(name, [])
-        tail = joints[MAIN_CHILD.get(name, kids[0] if len(kids) == 1 else name)]
-        return game_to_blender(head), game_to_blender(tail)
+    parent = {kid: p for p, kids in children.items() for kid in kids}
 
-    moved = 0
+    def main_child(name):
+        kids = children.get(name, [])
+        return MAIN_CHILD.get(name, kids[0] if len(kids) == 1 else None)
+
+    def bone_segment(name):
+        return joints[name], joints[main_child(name) or name]
+
+    def joint_share(a, b, p):
+        """The share of parent bone `a` (the rest is child `b`'s) at game point `p`, by its side of the
+        plane bisecting the two at their joint: a half on the plane, all of one past JOINT_BLEND of
+        their mean length. Both bones' views of the joint agree, however deep a crease lies."""
+        for n in (a, b):
+            if n not in seg:
+                seg[n] = bone_segment(n)
+        (ha, ta), (hb, tb) = seg[a], seg[b]
+        da, db = ta - ha, tb - hb
+        if da.length < 1e-6 or db.length < 1e-6:
+            return 0.5
+        normal = da.normalized() + db.normalized()
+        if normal.length < 1e-6:
+            normal = db.normalized()
+        reach = JOINT_BLEND * (da.length + db.length) / 2
+        side = (p - hb).dot(normal.normalized())
+        return max(0.0, min(1.0, 0.5 - side / (2 * reach)))
+
+    seg = {}
+
+    def bone_weights(bones, game):
+        if bones == "nape":
+            t = nape_share(game, nape)
+            return {"head": t, "neck_2": 1.0 - t}
+        d = {}
+        for n in bones:
+            if n not in seg:
+                seg[n] = bone_segment(n)
+            d[n] = segment_distance(game, *seg[n])
+        near = min(x for x, _ in d.values())
+        w = {}
+        for n, (x, t) in d.items():
+            share = math.exp(-(x - near) / BONE_REACH)
+            if share < 1e-3:
+                continue
+            local = {n: 1.0}
+            up = parent.get(n)
+            if up in bones:
+                local[up] = joint_share(up, n, game)
+            down = main_child(n)
+            if down in bones and (seg[n][1] - seg[n][0]).length > 1e-6:
+                local[down] = 1.0 - joint_share(n, down, game)
+            local[n] = max(0.0, 1.0 - sum(x for k, x in local.items() if k != n))
+            for k, x in local.items():
+                w[k] = w.get(k, 0.0) + share * x
+        total = sum(w.values())
+        kept = {n: x / total for n, x in w.items()}
+        if "head" in bones and (t := nape_share(game, nape)) < 1.0:
+            kept = {n: x * t for n, x in kept.items()}
+            kept["neck_2"] = kept.get("neck_2", 0.0) + 1.0 - t
+        return kept
+
     for v in obj.data.vertices:
         p = v.co
-        best = None
+        game = Vector((p.x, p.z, -p.y))
+        side = piece_side[round(pieces[v.index])]
+        if side is not None:
+            # A leg's piece: its own bones by the joint ramps alone, so no region's border cuts them.
+            for n, w in bone_weights(leg_bones[side], game).items():
+                if w > 1e-5:
+                    index[n].add([v.index], w, "REPLACE")
+            continue
+        gaps = []
         for a, b, ra, rb, bones in segments:
             d, t = segment_distance(p, a, b)
             # Relative to the radius, so a thick part (the trunk) keeps the skin round a thin one's root.
-            gap = d / (ra + (rb - ra) * t)
-            if best is None or gap < best[0]:
-                best = (gap, bones)
-        game = Vector((p.x, p.z, -p.y))
+            gaps.append((d / (ra + (rb - ra) * t), bones))
         for m in ms:
-            if getattr(m, "carve", False):
+            if not getattr(m, "carve", False):
+                gaps.append((m.gap(game), m.bones))
+        # The rest keeps to its own regions, apart from the legs' (`build_body`).
+        gaps = [(g, bones) for g, bones in gaps if leg_side(bones) is None]
+        nearest = min(g for g, _ in gaps)
+        acc = {}
+        for g, bones in gaps:
+            share = math.exp(-(g - nearest) / REGION_SOFT)
+            if share < 1e-3:
                 continue
-            gap = m.gap(game)
-            if gap < best[0]:
-                best = (gap, m.bones)
-        allowed = best[1]
-        weights = {index_name[g.group]: g.weight for g in v.groups}
-        if allowed == "nape":
-            t = nape_share(game, nape)
-            kept = {n: w for n, w in (("head", t), ("neck_2", 1.0 - t)) if w > 0.0}
-            allowed = list(kept)
-        else:
-            kept = {n: w for n, w in weights.items() if n in allowed and w > 1e-4}
-            if "head" in allowed and kept and (t := nape_share(game, nape)) < 1.0:
-                total = sum(kept.values())
-                kept = {n: w / total * t for n, w in kept.items()}
-                kept["neck_2"] = 1.0 - t
-                kept = {n: w for n, w in kept.items() if w > 0.0}
-        hip = next((joints[n].y for n in ("femur_l", "femur_r") if n in allowed), None)
-        if hip is not None and kept:
-            # The croup's skin, over the hip joint, rides the pelvis; the thigh's takes over below it.
-            t = max(0.0, min(1.0, (hip - game.y) / HIP_BLEND))
-            total = sum(kept.values())
-            kept = {n: w / total * t for n, w in kept.items()}
-            kept["pelvis"] = 1.0 - t
-            kept = {n: w for n, w in kept.items() if w > 0.0}
-        if not kept:
-            near = min(allowed, key=lambda n: segment_distance(p, *bone_segment(n))[0])
-            kept = {near: 1.0}
-        total = sum(kept.values())
-        if set(kept) != {n for n, w in weights.items() if w > 1e-4}:
-            moved += 1
-        for name in weights:
-            groups[name].remove([v.index])
-        for name, w in kept.items():
-            groups[name].add([v.index], w / total, "REPLACE")
-    print(f"cat_body: limited the weights of {moved} of {len(obj.data.vertices)} vertices to their region")
+            for n, w in bone_weights(bones, game).items():
+                acc[n] = acc.get(n, 0.0) + share * w
+        total = sum(acc.values())
+        for n, w in acc.items():
+            if w / total > 1e-5:
+                index[n].add([v.index], w / total, "REPLACE")
+    print(f"cat_body: computed the weights of {len(obj.data.vertices)} vertices")
 
 
-# Smoothing passes over the limited weights: a region's edge is a hard step from one bone to the next,
-# which tears the skin there as soon as the two bones move apart.
-WEIGHT_SMOOTH_REPEAT = 4
+# Smoothing passes over the computed weights, to soften what is left of the cut where more than four
+# bones meet (`limit_influences`).
+WEIGHT_SMOOTH_REPEAT = 0
 WEIGHT_SMOOTH_FACTOR = 0.5
 
 
@@ -1110,18 +1230,49 @@ def blended(obj):
     return sum(1 for v in obj.data.vertices if sum(1 for g in v.groups if g.weight > 0.01) > 1)
 
 
+def limit_influences(obj, limit=4):
+    """Keeps at most `limit` bones per vertex (glTF skins carry four) without a step: every weight
+    loses the vertex's (limit + 1)th largest, so a bone fades to nothing as it drops out of the top
+    `limit` instead of being cut while still large, which would tear the edges between a vertex that
+    keeps it and one that does not. Then each vertex's weights are renormalised."""
+    groups = obj.vertex_groups
+    for v in obj.data.vertices:
+        ws = sorted(((g.weight, g.group) for g in v.groups if g.weight > 0.0), reverse=True)
+        floor = ws[limit][0] if len(ws) > limit else 0.0
+        kept = [(w - floor, i) for w, i in ws[:limit] if w - floor > 1e-5]
+        total = sum(w for w, _ in kept)
+        for _, i in ws:
+            groups[i].remove([v.index])
+        for w, i in kept:
+            groups[i].add([v.index], w / total, "REPLACE")
+
+
 def smooth_weights(obj):
+    """Laplacian smoothing of every bone's weights over the mesh's edges (WEIGHT_SMOOTH_REPEAT passes,
+    each moving a vertex WEIGHT_SMOOTH_FACTOR of the way to its neighbours' mean), then at most four
+    bones a vertex (`limit_influences`)."""
     print(f"cat_body: before smoothing {blended(obj)} vertices blend bones")
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-    bpy.ops.object.vertex_group_smooth(
-        group_select_mode="ALL", factor=WEIGHT_SMOOTH_FACTOR, repeat=WEIGHT_SMOOTH_REPEAT
-    )
-    bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
-    bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    mesh = obj.data
+    n = len(mesh.vertices)
+    groups = obj.vertex_groups
+    w = np.zeros((n, len(groups)), dtype=np.float64)
+    for v in mesh.vertices:
+        for g in v.groups:
+            w[v.index, g.group] = g.weight
+    e = np.array([ed.vertices[:] for ed in mesh.edges], dtype=np.int64)
+    a = np.concatenate([e[:, 0], e[:, 1]])
+    b = np.concatenate([e[:, 1], e[:, 0]])
+    degree = np.bincount(a, minlength=n).astype(np.float64)[:, None]
+    for _ in range(WEIGHT_SMOOTH_REPEAT):
+        mean = np.zeros_like(w)
+        np.add.at(mean, a, w[b])
+        w = w + WEIGHT_SMOOTH_FACTOR * (mean / np.maximum(degree, 1.0) - w)
+    for v in mesh.vertices:
+        for g in list(v.groups):
+            groups[g.group].remove([v.index])
+        for i in np.nonzero(w[v.index] > 1e-5)[0]:
+            groups[int(i)].add([v.index], float(w[v.index, i]), "REPLACE")
+    limit_influences(obj)
     print(f"cat_body: after smoothing {blended(obj)} vertices blend bones")
 
 
@@ -1139,7 +1290,7 @@ def main():
     children = {}
     for b in bones:
         children.setdefault(b["parent"], []).append(b["name"])
-    limit_weights(obj, nodes, edges, ms, nape, joints, children)
+    compute_weights(obj, nodes, edges, ms, nape, joints, children)
     smooth_weights(obj)
     add_eyes(obj, joints, reference)
     bpy.ops.object.select_all(action="SELECT")
