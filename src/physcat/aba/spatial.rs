@@ -46,6 +46,12 @@ impl Motion {
         v: DVec3::ZERO,
     };
 
+    /// `[w; v]`'s six numbers.
+    pub fn to_array(self) -> [f64; 6] {
+        let (w, v) = (self.w, self.v);
+        [w.x, w.y, w.z, v.x, v.y, v.z]
+    }
+
     /// A turn about the world axis `axis` through `at` (a hinge's motion subspace).
     pub fn turn(axis: DVec3, at: DVec3) -> Self {
         Self {
@@ -118,6 +124,12 @@ impl Force {
         n: DVec3::ZERO,
         f: DVec3::ZERO,
     };
+
+    /// `[n; f]`'s six numbers.
+    pub fn to_array(self) -> [f64; 6] {
+        let (n, f) = (self.n, self.f);
+        [n.x, n.y, n.z, f.x, f.y, f.z]
+    }
 
     /// A linear force `f` acting at `p`.
     pub fn at(p: DVec3, f: DVec3) -> Self {
@@ -213,10 +225,36 @@ impl Inertia {
 
     /// The motion `m` with `self·m = f`, by the Schur complement on the linear block.
     pub fn solve(&self, f: &Force) -> Motion {
+        self.factor().solve(f)
+    }
+
+    /// The inverses `solve` takes, for solving many forces against one inertia.
+    pub fn factor(&self) -> Factored {
         let ci = self.c.inverse();
         let schur = self.a - self.b * ci * self.b.transpose();
-        let w = schur.inverse() * (f.n - self.b * (ci * f.f));
-        let v = ci * (f.f - self.b.transpose() * w);
+        Factored {
+            ci,
+            schur_inv: schur.inverse(),
+            b: self.b,
+            bt: self.b.transpose(),
+        }
+    }
+}
+
+/// An inertia's `solve`, its inverses worked out once (`Inertia::factor`).
+#[derive(Debug, Clone, Copy)]
+pub struct Factored {
+    ci: DMat3,
+    schur_inv: DMat3,
+    b: DMat3,
+    bt: DMat3,
+}
+
+impl Factored {
+    /// The motion `m` with `inertia·m = f`, by the Schur complement on the linear block.
+    pub fn solve(&self, f: &Force) -> Motion {
+        let w = self.schur_inv * (f.n - self.b * (self.ci * f.f));
+        let v = self.ci * (f.f - self.bt * w);
         Motion { w, v }
     }
 }

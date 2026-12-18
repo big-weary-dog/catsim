@@ -10,6 +10,7 @@ use crate::cat::skeleton::rest_root_space;
 use crate::physcat::FRICTION;
 use crate::physcat::anatomy31::Table;
 use crate::physcat::body::{BODY, FRONT, REAR};
+use crate::physcat::muscle::Group;
 use crate::reference::CatReference;
 
 use super::solver::{Ends, Spring};
@@ -302,6 +303,40 @@ impl Tree {
     /// The link of this name, if any.
     pub fn index(&self, name: &str) -> Option<usize> {
         self.links.iter().position(|l| l.name == name)
+    }
+
+    /// The muscle group driving link `i`'s joint: the one owner of that mapping, for the cap models, the
+    /// controllers and the learned env. A limb hinge is its `BODY` segment's group; an axial joint of the
+    /// 31-body cat (`<segment>.pitch`, `<segment>.yaw`, then the segment's own link for its last axis) is
+    /// `Group::Lumbar` for pitch (the sagittal epaxials and hypaxials) and `Group::AxialRollYaw` for yaw and
+    /// roll (the bilateral obliques, multifidus and splenius). The root, a slung scapula's passive joints
+    /// and any link of another tree have none.
+    pub fn muscle_group(&self, i: usize) -> Option<Group> {
+        let link = &self.links[i];
+        link.parent?;
+        if self.is_sling(i) {
+            return None;
+        }
+        if let Some(s) = BODY.segments.iter().find(|s| s.name == link.name) {
+            return s.hinge.map(|h| h.group);
+        }
+        let (id, axis) = match link.name.split_once('.') {
+            Some((id, axis)) => (id, Some(axis)),
+            None => (link.name.as_str(), None),
+        };
+        let segment = Table::get().segments.iter().find(|s| s.id == id)?;
+        if segment.region.ends_with("limb") {
+            return None;
+        }
+        let dof = match axis {
+            Some(axis) => segment.dofs.iter().find(|d| d.name == axis)?,
+            None => segment.dofs.last()?,
+        };
+        Some(if dof.name == "pitch" {
+            Group::Lumbar
+        } else {
+            Group::AxialRollYaw
+        })
     }
 
     /// Whether link `i` is one of a slung scapula's passive joints (its slides, yaw and roll): undriven,
@@ -680,6 +715,39 @@ mod tests {
             "{com} vs {}",
             BODY.com()
         );
+    }
+
+    /// Each link's muscle group: the 18-body cat's are `BODY`'s; the 31-body cat's limb hinges are their
+    /// `BODY` segments', each axial segment's pitch is `Lumbar` and its yaw and roll `AxialRollYaw`, and a
+    /// slung scapula's passive joints have none.
+    #[test]
+    fn muscle_groups() {
+        let cat = Tree::cat();
+        for (i, s) in BODY.segments.iter().enumerate() {
+            assert_eq!(cat.muscle_group(i), s.hinge.map(|h| h.group), "{}", s.name);
+        }
+        for tree in [Tree::anatomy31(), Tree::anatomy31_slung()] {
+            let mut count = (0, 0);
+            for (i, l) in tree.links.iter().enumerate() {
+                let g = tree.muscle_group(i);
+                match BODY.segments.iter().find(|s| s.name == l.name) {
+                    Some(s) => assert_eq!(g, s.hinge.map(|h| h.group), "{}", l.name),
+                    None if tree.is_sling(i) || l.parent.is_none() => assert_eq!(g, None),
+                    None => match g {
+                        Some(Group::Lumbar) => {
+                            assert!(l.name.ends_with(".pitch") && l.axis == DVec3::X);
+                            count.0 += 1;
+                        }
+                        Some(Group::AxialRollYaw) => {
+                            assert!(l.axis.x == 0.0, "{}", l.name);
+                            count.1 += 1;
+                        }
+                        other => panic!("{} has {other:?}", l.name),
+                    },
+                }
+            }
+            assert_eq!(count, (14, 28));
+        }
     }
 
     /// Every body of the 18-body cat collides, and the paws are its lowest points standing.

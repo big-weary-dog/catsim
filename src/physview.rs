@@ -653,7 +653,7 @@ fn log_pose(live: &mut Live, placement: Transform, getup: Option<&GetupHandle>) 
 
 /// Each bone's transform in its parent's frame (the root's for the top bone), with every bone at its rest
 /// offset in its segment's frame.
-fn bone_locals(
+pub(crate) fn bone_locals(
     s: &[SegmentState],
     rest: &HashMap<&'static str, Transform>,
 ) -> Vec<(&'static str, Transform)> {
