@@ -1377,7 +1377,11 @@ fn p95(xs: &mut [f64]) -> f64 {
 
 /// `getup_ingame_live_scenarios`' verdicts on the `ROUNDOFF_EPS` ensemble.
 fn ingame_verdicts() -> Vec<String> {
-    let runs = ingame_runs(&roundoff_ensemble(&ROUNDOFF_EPS));
+    let starts: Vec<IngameStart> = roundoff_ensemble(&ROUNDOFF_EPS)
+        .into_iter()
+        .map(|n| (n, None))
+        .collect();
+    let runs = ingame_runs(&starts);
     let mut failed = Vec::new();
     for (case, main_p95) in INGAME_P95_S {
         let mine: Vec<_> = runs.iter().filter(|r| r.0 == case).collect();
@@ -1413,7 +1417,7 @@ fn ingame_verdicts() -> Vec<String> {
 
 /// Runs each in-game scenario once per `nudges` entry (installed as that worker's `ROUNDOFF_NUDGE`) and
 /// returns each run's scenario, fallen-to-hand-off time and failed checks.
-fn ingame_runs(nudges: &[Option<(usize, f64)>]) -> Vec<(&'static str, Option<f64>, Vec<String>)> {
+fn ingame_runs(starts: &[IngameStart]) -> Vec<(&'static str, Option<f64>, Vec<String>)> {
     use crate::physcat::control::Intent;
     use crate::physcat::plant::Layout;
     use crate::physcat::{Live, gains};
@@ -1431,10 +1435,11 @@ fn ingame_runs(nudges: &[Option<(usize, f64)>]) -> Vec<(&'static str, Option<f64
         let handles: Vec<_> = cases
             .iter()
             .copied()
-            .flat_map(|c| nudges.iter().map(move |&n| (c, n)))
-            .map(|((name, shove, tip), nudge)| {
+            .flat_map(|c| starts.iter().map(move |&n| (c, n)))
+            .map(|((name, shove, tip), (nudge, posture))| {
                 s.spawn(move || {
                     super::ROUNDOFF_NUDGE.set(nudge);
+                    super::ENGAGE_POSTURE.set(posture);
                     let (mut live, _next, getup) = Live::on31(gains(), &Layout::default());
                     let mut first_engage_s = None;
                     let mut first_handoff = None;
@@ -1497,7 +1502,7 @@ fn ingame_runs(nudges: &[Option<(usize, f64)>]) -> Vec<(&'static str, Option<f64
                     }
                     (
                         name,
-                        nudge.is_none(),
+                        nudge.is_none() && posture.is_none(),
                         first_engage_s,
                         first_low_s,
                         eng_roll_deg,
@@ -1591,9 +1596,83 @@ fn ingame_runs(nudges: &[Option<(usize, f64)>]) -> Vec<(&'static str, Option<f64
                 end_d.com_above_paws_m,
             ));
         }
+        if phase_s[1] > GATHER_STALL_S {
+            failed.push(format!(
+                "{name}: stalled in Gather ({:.2}s > {GATHER_STALL_S:.2}s)",
+                phase_s[1]
+            ));
+        }
         out.push((name, fallen_dt, failed));
     }
     out
+}
+
+/// One in-game run's start: its `ROUNDOFF_NUDGE` and its `ENGAGE_POSTURE`.
+type IngameStart = (Option<(usize, f64)>, Option<[f64; 3]>);
+
+/// Total time in `Gather` before hand-off past which an in-game run counts as stalled, s: the controller's own
+/// 1.2 s Gather failure limit, after which it aborts and retries.
+const GATHER_STALL_S: f64 = 1.2;
+
+/// Start-posture shares for `getup_ingame_postures`, each a share of its hinges' range (see `ENGAGE_POSTURE`):
+/// lumbar flex at half its range either way, trunk roll at 0.45 of the lumbar and thoracic roll ranges either
+/// way (about 40° of pelvis-to-thorax twist at engage), tail pitch at 0.4 of its range either way.
+const POSTURE_FLEX: [f64; 3] = [-0.5, 0.0, 0.5];
+const POSTURE_ROLL: [f64; 3] = [-0.45, 0.0, 0.45];
+const POSTURE_TAIL: [f64; 3] = [-0.4, 0.0, 0.4];
+
+/// Every combination of `POSTURE_FLEX`, `rolls` and `POSTURE_TAIL` as in-game starts.
+fn posture_starts(rolls: [f64; 3]) -> Vec<IngameStart> {
+    let mut starts = Vec::new();
+    for flex in POSTURE_FLEX {
+        for roll in rolls {
+            for tail in POSTURE_TAIL {
+                starts.push((None, Some([flex, roll, tail])));
+            }
+        }
+    }
+    starts
+}
+
+/// Runs the in-game scenarios from `starts`, prints each scenario's clean count, and returns the failures.
+fn posture_failures(starts: &[IngameStart]) -> Vec<String> {
+    let runs = ingame_runs(starts);
+    let mut failed = Vec::new();
+    for (case, _) in INGAME_P95_S {
+        let mine: Vec<_> = runs.iter().filter(|r| r.0 == case).collect();
+        let clean = mine.iter().filter(|r| r.2.is_empty()).count();
+        eprintln!("posture {case:<20} re-stood cleanly {clean}/{}", mine.len());
+        for (r, start) in mine.iter().zip(starts) {
+            if !r.2.is_empty() {
+                failed.push(format!("{:?}: {}", start.1, r.2.join("; ")));
+            }
+        }
+    }
+    failed
+}
+
+/// Gate: the in-game get-up does not depend on its start posture. Each in-game scenario runs from every
+/// combination of `POSTURE_FLEX`, `POSTURE_ROLL` and `POSTURE_TAIL` set at engage (27 starts, 81 runs), and
+/// every run re-stands and stays upright with no capsize and no `Gather` stall (`GATHER_STALL_S`).
+#[test]
+fn getup_ingame_postures() {
+    let failed = posture_failures(&posture_starts(POSTURE_ROLL));
+    assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+}
+
+/// Named measurement: the twisted-chest corner past `POSTURE_ROLL`. At trunk roll ±0.5 of range (about 45° of
+/// pelvis-to-thorax twist) the shove fails 2 of 27 starts, both with the lumbar flexed (-0.5) and the trunk
+/// rolled +0.5: the pelvis levels but the thorax stays at 18-19° with the chest on the floor; the one loaded
+/// downhill fore paw carries only 0.07-0.12 of body weight of its levelling push and the uphill fore paw is off
+/// the floor, so `Gather` neither reaches its 18° exit band nor clears its tuck (which needs both girdles under
+/// 15°), and stalls.
+#[test]
+#[ignore = "measurement: twisted-chest start postures past the gated range"]
+fn getup_ingame_twisted_chest_measurement() {
+    let failed = posture_failures(&posture_starts([-0.5, 0.0, 0.5]));
+    for f in &failed {
+        println!("{f}");
+    }
 }
 
 /// Regression test for single-owner hand-off: `physcat-tip-back` engages get-up, hands off to the
