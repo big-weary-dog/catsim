@@ -82,6 +82,12 @@ pub struct Settings {
     /// The least normal force on a stance paw the QP keeps fully loaded (cᵢ = 1), in body weights
     /// (`qp::Problem::fz_min`), so the effort optimum doesn't unload a paw meant to stay down.
     pub fz_min_bw: f32,
+    /// The load-gated lift (Coros 2011 §5.2, the walk's stuck raise, option b): the clock waits at a leg's
+    /// lift until the QP gives that paw under this many body weights and the paws that stay hold the XcoM;
+    /// 0 lifts on the clock alone.
+    pub lift_fz_bw: f32,
+    /// The longest the clock waits at one lift, s; then it lifts anyway.
+    pub hold_max_s: f32,
     /// The window the trunk's pitch and roll rates are taken over, s: the girdles' mean spin jitters by
     /// ±6 rad/s step to step on contact while the trunk turns by a fraction of that.
     pub rate_s: f32,
@@ -118,6 +124,8 @@ impl Default for Settings {
             ik_plan: 1.0,
             ik_shift: 0.0,
             fz_min_bw: 0.05,
+            lift_fz_bw: 0.1,
+            hold_max_s: 0.5,
             rate_s: 0.03,
             damping_s: 0.01,
             height_hz: 1.0,
@@ -163,6 +171,8 @@ pub struct Decision {
     pub measured: [[f32; 3]; 4],
     pub band: [[(f32, f32); 3]; 4],
     pub qp: qp::Solution,
+    /// Whether the clock waited at a lift this step.
+    pub held: bool,
     /// The asked pitch, roll and yaw moments, N·m.
     pub moments: [f32; 3],
     /// Each stance paw's support weight cᵢ in the QP (0 off it).
@@ -189,6 +199,10 @@ pub struct Controller {
     walking_s: f32,
     /// Time spent shifting onto the first tripod before the start, s.
     shifting_s: f32,
+    /// The QP's normal force on each paw last step, N: the lift gate reads it.
+    last_fz: [f32; 4],
+    /// How long the clock has waited at a pending lift, s.
+    held_s: f32,
     /// Where each stance paw touched down, world.
     touchdown: [Option<Vec3>; 4],
 }
@@ -296,6 +310,33 @@ fn reference_at(
 }
 
 impl Controller {
+    /// Whether a stance leg's lift is due this step but its gate is shut: the QP still loads the paw, or
+    /// the paws that stay don't hold the XcoM (the trunk now, not delayed). Never past `hold_max_s`.
+    fn lift_waits(&self, s: &[SegmentState], load: [f32; 4], dt: f32) -> bool {
+        let set = self.settings;
+        if set.lift_fz_bw <= 0.0 || !self.clock.started() || self.held_s >= set.hold_max_s {
+            return false;
+        }
+        let Some(now) = self.trunks.back() else {
+            return false;
+        };
+        let body = &*BODY;
+        let step = f64::from(dt) / self.clock.timing().period_s;
+        let mg = body.total_mass * G;
+        let xcom = (now.com + now.com_vel * (self.height_ref / G).sqrt()).xz();
+        (0..4).any(|leg| {
+            let (p, d) = (self.clock.phase(leg), self.clock.duty(leg));
+            if !(p < d && p + step >= d) {
+                return false;
+            }
+            let stays: Vec<Vec2> = (0..4)
+                .filter(|&l| l != leg && self.clock.stance(l) && load[l] > CONTACT_BW)
+                .map(|l| contact_point(body, s, l).xz())
+                .collect();
+            self.last_fz[leg] > set.lift_fz_bw * mg || !inside(&stays, xcom)
+        })
+    }
+
     pub fn new(settings: Settings) -> Self {
         let body = &*BODY;
         let standing = body.standing_angles();
@@ -373,6 +414,8 @@ impl Controller {
             width_turn,
             walking_s: 0.0,
             shifting_s: 0.0,
+            last_fz: [0.0; 4],
+            held_s: 0.0,
             touchdown: [None; 4],
         }
     }
@@ -394,7 +437,10 @@ impl Controller {
         let shifting = !self.clock.started() && v_star > 0.0 && self.shifting_s < PRESHIFT_S;
         if shifting {
             self.shifting_s += dt;
+        } else if self.lift_waits(s, load, dt) {
+            self.held_s += dt;
         } else {
+            self.held_s = 0.0;
             self.clock.step(f64::from(dt), f64::from(v_star));
         }
         if self.clock.started() {
@@ -610,6 +656,7 @@ impl Controller {
             Some(p) if p.support >= 1.0 => set.fz_min_bw * m * G,
             _ => 0.0,
         });
+        decision.held = self.held_s > 0.0;
         decision.qp = self.qp.solve(&qp::Problem {
             com,
             force: decision.asked[0],
@@ -626,6 +673,7 @@ impl Controller {
             paws,
             fz_min,
         });
+        self.last_fz = std::array::from_fn(|l| decision.qp.forces[l].dot(Vec3::Y));
 
         // Swing placement (Coros §5.2): the IPM offset of the COM velocity's error, eased in over the swing.
         let h = self.height_ref;

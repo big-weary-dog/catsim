@@ -61,7 +61,7 @@ fn dump(r: &Run, every: f32) -> String {
             row.decision.moments[2] / mg,
             row.decision.qp.miss[1].x / mg,
             row.decision.qp.miss[1].z / mg,
-            if row.decision.qp.capped { "CAP" } else { "" },
+            if row.decision.held { "HOLD" } else if row.decision.qp.capped { "CAP" } else { "" },
         );
     }
     out
@@ -122,6 +122,8 @@ fn settings(list: &str) -> Settings {
             "ik_shift" => set.ik_shift = v,
             "fz_min" => set.fz_min_bw = v,
             "rate" => set.rate_s = v,
+            "lift_fz" => set.lift_fz_bw = v,
+            "hold_max" => set.hold_max_s = v,
             "roll_zeta" => set.roll_zeta = v,
             "swing" => set.swing_stiffness = v,
             "damping" => set.damping_s = v,
