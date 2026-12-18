@@ -1416,15 +1416,6 @@ mod tests {
         sim.at(late).0 - sim.at(t0).0
     }
 
-    /// With one leg held loaded, each of its lift-offs waits the cap, min(0.1·T, T_sw,row − floor), within
-    /// one control step, and every leg's touchdown error stays within cap/T + one step over 60 strides, not
-    /// growing; for each leg, at 0.6, 2.0, 2.5 and 3.0 m/s. With filtered planned loads, no leg waits.
-    ///
-    /// The held load is n̂_plan + L̄, not L̄: §3.2 (rev 3.2) says the gate "now waits only on load **in
-    /// excess of** the plan: the case it exists for, a leg the others have not relieved". G0g's "held at its
-    /// stance-mean planned load" predates the filtered n̂_plan; under it the threshold n̂_plan + 0.5·L̄ at
-    /// the planned lift-off is 0.64 / 0.90 / 1.05 / 1.03 L̄ at 0.6 / 2.0 / 2.5 / 3.0 m/s, so a gallop leg
-    /// at L̄ lifts on time. Plan + L̄ sits 0.5·L̄ above the threshold at every speed, by construction.
     #[test]
     fn the_walk_holds_an_unstable_lift_to_its_cap() {
         // One walking leg whose lift would leave the extrapolated centre of mass outside its tripod waits the
@@ -1467,6 +1458,15 @@ mod tests {
         }
     }
 
+    /// With one leg held loaded, each of its lift-offs waits the cap, min(0.1·T, T_sw,row − floor), within
+    /// one control step, and every leg's touchdown error stays within cap/T + one step over 60 strides, not
+    /// growing; for each leg, at 0.6, 2.0, 2.5 and 3.0 m/s. With filtered planned loads, no leg waits.
+    ///
+    /// The held load is n̂_plan + L̄, not L̄: §3.2 (rev 3.2) says the gate "now waits only on load **in
+    /// excess of** the plan: the case it exists for, a leg the others have not relieved". G0g's "held at its
+    /// stance-mean planned load" predates the filtered n̂_plan; under it the threshold n̂_plan + 0.5·L̄ at
+    /// the planned lift-off is 0.64 / 0.90 / 1.05 / 1.03 L̄ at 0.6 / 2.0 / 2.5 / 3.0 m/s, so a gallop leg
+    /// at L̄ lifts on time. Plan + L̄ sits 0.5·L̄ above the threshold at every speed, by construction.
     #[test]
     fn load_gate_waits_the_cap_and_only_on_excess_load() {
         let speeds = [
