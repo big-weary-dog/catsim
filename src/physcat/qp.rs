@@ -3,6 +3,7 @@
 //! ```text
 //! min_F  ‖S(A F − w*)‖²  +  Σᵢ Σ_j∈legᵢ ((Jᵢᵀ Fᵢ)_j / (τmax_j(dir) · cᵢ))²
 //! s.t.   F_z,i ≥ 0,   |F_x,i|, |F_y,i| ≤ μ·F_z,i / √2         (stance paws only)
+//!        F_z,i ≥ f_min,i                                    (where the caller floors a paw)
 //!        −max(0, cap⁻_j + g_j) ≤ (Jᵢᵀ Fᵢ)_j ≤ max(0, cap⁺_j − g_j)   (each hinge, design rev 3.3 §9.1 item 3)
 //! S = diag(1/(m g) ×3;  1/(m g ℓ) about the right and up, 1/(m g ℓ_r) about the heading) × 10³
 //! ```
@@ -17,6 +18,11 @@
 //! holds up the limb below it, taken out of what the QP may ask. Every bound is floored at 0, so F = 0 is
 //! always feasible: the solver's start, and no weight trading torque excess against wrench error. A hinge
 //! whose limb needs more than its cap gets bound 0 (gravity-limited; the caller counts it).
+//!
+//! **Normal floor.** A caller may floor a paw's normal force (`Problem::fz_min`) so that the effort optimum
+//! doesn't unload a paw it means to keep down. The floored paw starts at (0, f_min, 0) instead of F = 0
+//! when its warm start is below the floor; if its torque rows refuse that point, its floor is dropped for
+//! the step, so the problem stays feasible.
 //!
 //! **Solver.** An exact primal active-set method (Nocedal & Wright 2006, §16.5) over the paws' five pyramid
 //! rows each, dense and in f64, warm-started from the last step's forces and active rows. The amendment
@@ -87,6 +93,8 @@ pub struct Problem {
     pub heading: Vec3,
     /// Per leg; `None` off the ground.
     pub paws: [Option<Paw>; 4],
+    /// Per leg: the least normal force the QP may give a paw on the ground, N; 0 is none.
+    pub fz_min: [f32; 4],
 }
 
 /// What one solve gave.
@@ -166,8 +174,10 @@ struct Setup {
     map: Vec<[[DVec3; 2]; 3]>,
     /// Per paw: hinge levers in its local frame, caps and support.
     hinges: Vec<Vec<(DVec3, f64, f64)>>,
-    /// Per paw: its rows `row · f ≥ b`, the pyramid's then two per hinge.
+    /// Per paw: its rows `row · f ≥ b`, the pyramid's, two per hinge, then the normal floor's if it has one.
     rows: Vec<Vec<(DVec3, f64)>>,
+    /// Per paw: its normal floor, N (0: none, and no row).
+    floor: Vec<f64>,
     support: Vec<f64>,
     /// S·w*.
     target: [DVec3; 2],
@@ -193,6 +203,7 @@ impl Setup {
             map: Vec::new(),
             hinges: Vec::new(),
             rows: Vec::new(),
+            floor: Vec::new(),
             support: Vec::new(),
             target: [p.force.as_dvec3() * s_f, s_m * p.moment.as_dvec3()],
             scale: (s_f, s_m),
@@ -225,6 +236,11 @@ impl Setup {
                 rows.push((lever, -f64::from(h.bound_minus)));
                 rows.push((-lever, -f64::from(h.bound_plus)));
             }
+            let floor = f64::from(p.fz_min[leg].max(0.0));
+            if floor > 0.0 {
+                rows.push((DVec3::Y, floor));
+            }
+            setup.floor.push(floor);
             setup.rows.push(rows);
             setup.support.push(f64::from(paw.support));
         }
@@ -393,7 +409,7 @@ fn active_set(
 
 impl Solver {
     pub fn solve(&mut self, p: &Problem) -> Solution {
-        let setup = Setup::new(p);
+        let mut setup = Setup::new(p);
         if setup.legs.is_empty() {
             self.warm = [DVec3::ZERO; 4];
             self.active = Default::default();
@@ -401,24 +417,39 @@ impl Solver {
         }
         let edge = f64::from(p.friction) / std::f64::consts::SQRT_2;
         // The warm start, put back on the pyramid, then pulled toward F = 0 (feasible: every bound is ≥ 0)
-        // until its torque rows hold; keeping the rows that were active and still hold.
-        let mut x: Vec<DVec3> = setup
-            .legs
-            .iter()
-            .zip(&setup.rows)
-            .map(|(&leg, rows)| {
-                let f = self.warm[leg];
-                let up = f.y.max(0.0);
-                let bound = edge * up;
-                let f = DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound));
-                let t = rows[PYRAMID..]
+        // until its torque rows hold; keeping the rows that were active and still hold. A floored paw left
+        // below its floor starts on it, at (0, f_min, 0), if its torque rows hold there; if not, its floor
+        // is dropped for this step.
+        let mut x: Vec<DVec3> = Vec::with_capacity(setup.legs.len());
+        for k in 0..setup.legs.len() {
+            let torque = PYRAMID..PYRAMID + 2 * setup.hinges[k].len();
+            let holds = |f: DVec3| {
+                setup.rows[k][torque.clone()]
                     .iter()
-                    .filter(|(row, b)| row.dot(f) < *b)
-                    .map(|(row, b)| b / row.dot(f))
-                    .fold(1.0_f64, f64::min);
-                f * t
-            })
-            .collect();
+                    .all(|(row, b)| row.dot(f) >= *b - 1e-12)
+            };
+            let f = self.warm[setup.legs[k]];
+            let up = f.y.max(0.0);
+            let bound = edge * up;
+            let f = DVec3::new(f.x.clamp(-bound, bound), up, f.z.clamp(-bound, bound));
+            let t = setup.rows[k][torque.clone()]
+                .iter()
+                .filter(|(row, b)| row.dot(f) < *b)
+                .map(|(row, b)| b / row.dot(f))
+                .fold(1.0_f64, f64::min);
+            let mut f = f * t;
+            let floor = setup.floor[k];
+            if floor > 0.0 && f.y < floor {
+                let on = DVec3::new(0.0, floor, 0.0);
+                if holds(on) {
+                    f = on;
+                } else {
+                    setup.rows[k].pop();
+                    setup.floor[k] = 0.0;
+                }
+            }
+            x.push(f);
+        }
         let mut active: Vec<Vec<bool>> = setup
             .legs
             .iter()
@@ -525,7 +556,69 @@ mod tests {
                 paw(-0.075, 0.15),
                 paw(0.075, 0.15),
             ],
+            fz_min: [0.0; 4],
         }
+    }
+
+    /// The normal floor: a sideways force with no roll moment needs a load transfer across the paws. Unfloored,
+    /// the effort optimum unloads a paw; floored at 1.2 N, every paw keeps the floor, the fores take a share of
+    /// the transfer, and the wrench still tracks.
+    #[test]
+    fn the_floor_keeps_every_paw_loaded() {
+        let free = stance(Vec3::new(8.0, 40.0, 0.0), Vec3::ZERO);
+        let floored = Problem {
+            fz_min: [1.2; 4],
+            ..free.clone()
+        };
+        let a = Solver::default().solve(&free);
+        let b = Solver::default().solve(&floored);
+        let normals = |s: &Solution| s.forces.map(|f| f.y);
+        eprintln!(
+            "free {:?} floored {:?} miss {:?}",
+            normals(&a),
+            normals(&b),
+            b.miss
+        );
+        assert!(normals(&a).iter().any(|n| *n < 1.2), "{:?}", normals(&a));
+        assert!(
+            normals(&b).iter().all(|n| *n >= 1.2 - 1e-4),
+            "{:?}",
+            normals(&b)
+        );
+        assert!(
+            b.miss[0].length() < 0.05 && b.miss[1].length() < 0.01,
+            "{:?}",
+            b.miss
+        );
+        let fores = |s: &Solution| (s.forces[0].y - s.forces[1].y).abs();
+        assert!(fores(&b) > fores(&a), "the fores take more of the transfer");
+    }
+
+    /// A floored paw whose torque rows refuse its floor point (a gravity-limited hinge: no torque either
+    /// way) loses the floor for the step: the solve starts feasible and stays so, the torque row holding.
+    #[test]
+    fn a_floor_the_torque_rows_refuse_falls_back() {
+        let mut p = stance(Vec3::new(0.0, 40.0, 0.0), Vec3::ZERO);
+        p.fz_min = [1.2; 4];
+        if let Some(paw) = &mut p.paws[2] {
+            paw.hinges[0].bound_plus = 0.0;
+            paw.hinges[0].bound_minus = 0.0;
+        }
+        let s = Solver::default().solve(&p);
+        let lever = p.paws[2].as_ref().expect("paw").hinges[0].lever;
+        assert!(s.forces.iter().all(|f| f.is_finite()));
+        assert!(lever.dot(s.forces[2]).abs() < 1e-4, "the torque row holds");
+        assert!(
+            lever.y.abs() > 1e-3,
+            "the floor point (0, 1.2, 0) asks the bound-0 hinge for torque, so its start is refused"
+        );
+        assert!(!s.capped);
+        assert!(
+            s.forces
+                .iter()
+                .enumerate()
+                .all(|(l, f)| l == 2 || f.y >= 1.2 - 1e-4)
+        );
     }
 
     #[test]

@@ -49,6 +49,12 @@ const G: f32 = 9.81;
 /// item 4).
 const CONTACT_BW: f32 = 0.02;
 const CONTACT_STEPS: u8 = 2;
+/// The least normal force the effort QP gives a stance paw at full support (cᵢ = 1), per body weight [E]:
+/// 2.5 × `CONTACT_BW`, so the QP's effort optimum doesn't unload a paw below contact while the
+/// scheduler keeps it down (a lateral platform jerk put a hind's whole load transfer on one paw, G1's
+/// no-lift-off clause). At 1.5 × the ground's undershoot of the QP (about 0.7 N for two steps) still
+/// crossed the threshold. Paws the scheduler or the start is unloading (cᵢ < 1) get none.
+const STANCE_FLOOR_BW: f32 = 2.5 * CONTACT_BW;
 /// The postural (trunk) delay, s (prototype §3).
 pub const POSTURAL_DELAY_S: f32 = 0.050;
 /// The wrench's body damping, N·s/m per axis [E] (stance-law review (b)): the drag the stance joints'
@@ -1170,6 +1176,12 @@ impl Controller {
             right,
             heading,
             paws: paws.clone(),
+            fz_min: std::array::from_fn(|leg| match &paws[leg] {
+                Some(paw) if matches!(legs[leg], Leg::Stance { .. }) && paw.support >= 1.0 => {
+                    STANCE_FLOOR_BW * m * G
+                }
+                _ => 0.0,
+            }),
         });
         self.gravity_limited = gravity_limited;
         self.drive_delivered = self.forces.forces.iter().sum::<Vec3>().dot(heading) / (m * G);

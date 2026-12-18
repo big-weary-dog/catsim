@@ -653,6 +653,7 @@ impl Landing {
             right: right.as_vec3(),
             heading: heading.as_vec3(),
             paws: qp_paws,
+            fz_min: [0.0; 4],
         });
         let solution = self.forces;
 
