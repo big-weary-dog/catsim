@@ -13,6 +13,8 @@ pub mod ankles;
 pub mod caps;
 #[cfg(test)]
 pub mod compare;
+#[cfg(test)]
+mod golden;
 pub mod harness;
 pub mod model;
 #[cfg(test)]
