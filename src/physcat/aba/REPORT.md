@@ -229,6 +229,42 @@ re-stood; and starting a drive that ended the last substep at or near its cap al
 lands the 0.5 m fall 5 mm deeper (106 mm of stroke, past the landing's energy limit) at any stop
 tolerance.
 
+**Why a boxed start changes the motion.** It is not the solve picking another solution. The free motion
+reads the velocity-product (gyroscopic and Coriolis) terms at the mean of the start and a predicted end
+velocity (`Settings::midpoint_passes`). A boxed drive is not in that prediction: it acts later, as a motor
+row. So which drives are boxed moves the velocity those terms are read at, even for a drive that ends
+inside its box. In the air, with no contacts or limit rows and every solve converged below 1e-9, boxing
+every muscle-driven hinge against boxing none differs by 8e-3 rad/s within 6 ms. With every drive in the
+prediction whether boxed or not, the two agree to 3e-7 rad/s up to 75 ms.
+
+Putting the drives in the prediction cannot be kept, though. A stiff implicit law predicts its hinge
+reaches its target within one substep (a rate near the angle error over h, hundreds of rad/s), and the
+bias read there wrecks the motion: on the fall drops the cat lands on no paws at any height. The solver
+stays sane only because a drive that passes its cap is boxed and its substep run again, which takes that
+drive out of the prediction. Every prediction tried that does not depend on which drives a substep
+boxed breaks the falls:
+
+| the muscle-driven hinges' drives in the prediction | 0.5 m fall |
+|---|---|
+| all of them, as their implicit laws | not righted on its paws at contact (all heights) |
+| none for those at their cap last substep | 217 mm stroke, 6.40 BW over 4.96 |
+| last substep's torque for those at their cap | 214 mm stroke |
+| the explicit law at the start, clamped to the cap | 211 mm stroke; the 1.0 m drop blows up |
+| none at all | 211 mm stroke, 9.36 BW over 5.06 |
+
+With the prediction the same as the final pass, the drops are as before to the last digit (101 mm,
+8.81 BW over 8.96), so the change itself is sound. The fix that keeps the physics reads the
+velocity-product terms at the mean of the start and the end velocity after the constraint solve: a
+second free motion and solve each substep, about twice the cost, and righting and landing would need
+retuning. So the restart scheme stays, and the boxed start is left out.
+
+**Known issue: motor caps that move with the rate stall the solve.** A motor's cap is read at the rate
+its impulse leaves it, so the bound moves with the solution, and Gauss–Seidel can cycle. On the fall
+drops at a 1e-10 stop with up to 20 000 sweeps, 544 of 3079 solves hit the sweep limit and 400 end above
+1e-6; one ended at 98, a failed solve. Within that floor the hinge rates are loose by about 3e-2 rad/s a
+substep. Caps frozen at the substep's starting rate make the solve converge (13 of 3034 end above 1e-6),
+but change the motion: the 1.0 m fall fails its gate (11.51 BW over 8.89, a 203 mm stroke).
+
 The narrowphase had a fault that this drop exposed. parry works in f32, and against a box far larger than
 a shape (the 500 m ground) its manifold and distance drift by millimetres. A sunk capsule end went
 missing, so its sink was never countered, nor counted in the penetration measure. A box now meets each
