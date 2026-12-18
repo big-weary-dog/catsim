@@ -430,16 +430,8 @@ impl HillCaps {
                 Some((k, leg_of(segment.leg?)))
             })
             .collect();
-        let axial_roll_yaw = tree
-            .links
-            .iter()
-            .enumerate()
-            .map(|(i, link)| {
-                hinges[i].is_none()
-                    && !link.name.ends_with("_l")
-                    && !link.name.ends_with("_r")
-                    && link.axis.x.abs() < 0.5
-            })
+        let axial_roll_yaw = (0..tree.links.len())
+            .map(|i| tree.muscle_group(i) == Some(Group::AxialRollYaw))
             .collect();
         Self {
             hinges,
@@ -1172,11 +1164,7 @@ mod tests {
         let hill = HillCaps::new(&tree);
         let mut checked = 0usize;
         for (i, link) in tree.links.iter().enumerate().skip(1) {
-            if link.name.ends_with("_l")
-                || link.name.ends_with("_r")
-                || link.name.starts_with("tail")
-                || link.axis.x.abs() >= 0.5
-            {
+            if link.name.starts_with("tail") || tree.muscle_group(i) != Some(Group::AxialRollYaw) {
                 continue;
             }
             for w in [-6.0, 0.0, 6.0] {
