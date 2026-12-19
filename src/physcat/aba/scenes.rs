@@ -314,6 +314,7 @@ fn a_ball_bounces_by_its_restitution() {
         hi: 0.0,
         slide: false,
         passive: Passive::NONE,
+        carry_cap: false,
         shapes: vec![Shape {
             collider: Collider::sphere(0.1),
             offset: DVec3::ZERO,

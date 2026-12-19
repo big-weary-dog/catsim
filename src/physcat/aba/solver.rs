@@ -2987,7 +2987,7 @@ impl Aba {
 mod tests {
     use super::*;
 
-    /// The 31-body cat's 3-axis joints at gimbal lock: every yaw at ±90° (limits off), so each pitch axis
+    /// The tissue 31-body cat's (`Tree::anatomy31_tissue`) 3-axis joints at gimbal lock: every yaw at ±90° (limits off), so each pitch axis
     /// lies along its roll axis. Without the armature a massless pitch link's pivot D is 0 to rounding and
     /// a push divides by it; with it D keeps `AXIAL_ARMATURE_SHARE` of what the joint carries, the push and
     /// a second of free fall stay finite.
@@ -3013,10 +3013,12 @@ mod tests {
         };
         let pitches = |tree: &Tree| -> Vec<usize> {
             (0..tree.links.len())
-                .filter(|&i| tree.links[i].name.ends_with(".pitch") && tree.links[i].passive.k > 0.0)
+                .filter(|&i| {
+                    tree.links[i].name.ends_with(".pitch") && tree.links[i].passive.k > 0.0
+                })
                 .collect()
         };
-        let mut bare = Tree::anatomy31();
+        let mut bare = Tree::anatomy31_tissue();
         let ids = pitches(&bare);
         assert_eq!(ids.len(), 14);
         for l in &mut bare.links {
@@ -3028,13 +3030,20 @@ mod tests {
             .map(|&i| aba.d[i] / aba.tree.carried_inertia(i))
             .fold(f64::INFINITY, f64::min);
         assert!(worst < 1e-9, "no armature: pivot share {worst}");
-        let tree = Tree::anatomy31();
-        assert!(tree.links.iter().all(|l| l.passive == Passive::NONE
-            || l.passive.armature > 0.0));
+        let tree = Tree::anatomy31_tissue();
+        assert!(
+            tree.links
+                .iter()
+                .all(|l| l.passive == Passive::NONE || l.passive.armature > 0.0)
+        );
         let mut aba = locked(tree);
         for &i in &ids {
             let share = aba.d[i] / aba.tree.carried_inertia(i);
-            assert!(share >= AXIAL_ARMATURE_SHARE * (1.0 - 1e-9), "{}: {share}", aba.tree.links[i].name);
+            assert!(
+                share >= AXIAL_ARMATURE_SHARE * (1.0 - 1e-9),
+                "{}: {share}",
+                aba.tree.links[i].name
+            );
         }
         assert!(aba.qd.iter().all(|w| w.is_finite()));
         for _ in 0..240 {
@@ -3044,16 +3053,22 @@ mod tests {
         assert!(aba.root_at.is_finite());
     }
 
-    /// The 31-body cat stands still, held as the stance harness holds it, for 2 s; then dropped limp from
+    /// The tissue 31-body cat (`Tree::anatomy31_tissue`) stands still, held as the stance harness holds it, for 2 s; then dropped limp from
     /// 0.3 m (`compare::limp_drop`'s drop: its joints passive but for a light damper) onto the floor and a
-    /// tilted box, it settles. No NaN either way, paws and bodies out of the floor to the solve's slop, and
+    /// tilted box, it settles within 6 s (its head, propped on the box, tips off it slowly between 2 and 4 s
+    /// as the neck's tissue pulls it toward rest). No NaN either way, paws and bodies out of the floor to the solve's slop, and
     /// the cost a 240 Hz step printed.
     #[test]
     fn thirty_one_stands_and_drops() {
         use crate::physcat::aba::harness::stance;
         use crate::physcat::plant::ground;
         let dt = 1.0 / 240.0;
-        let mut aba = stance(Tree::anatomy31(), Settings::default(), vec![ground()], Vec3::ZERO);
+        let mut aba = stance(
+            Tree::anatomy31_tissue(),
+            Settings::default(),
+            vec![ground()],
+            Vec3::ZERO,
+        );
         let start = aba.states();
         let t0 = std::time::Instant::now();
         let mut deepest = 0.0f64;
@@ -3071,7 +3086,10 @@ mod tests {
             .fold(0.0, f64::max);
         let speed = end.iter().map(|s| s.2.length()).fold(0.0, f64::max);
         assert!(moved < 0.03, "a body moved {moved} m standing");
-        assert!(speed < 0.01, "a body moves at {speed} m/s after 2 s standing");
+        assert!(
+            speed < 0.01,
+            "a body moves at {speed} m/s after 2 s standing"
+        );
         assert!(deepest < 2e-3, "{deepest} m deep standing");
 
         let obstacles = vec![
@@ -3082,7 +3100,12 @@ mod tests {
                 DQuat::from_rotation_y(0.4),
             ),
         ];
-        let mut aba = stance(Tree::anatomy31(), Settings::default(), obstacles, Vec3::Y * 0.3);
+        let mut aba = stance(
+            Tree::anatomy31_tissue(),
+            Settings::default(),
+            obstacles,
+            Vec3::Y * 0.3,
+        );
         for d in aba.drives.iter_mut().skip(1) {
             *d = Drive::Law {
                 k: 0.0,
@@ -3093,16 +3116,23 @@ mod tests {
         }
         let t0 = std::time::Instant::now();
         let mut deepest = 0.0f64;
-        for step in 0..720 {
+        for step in 0..1440 {
             aba.step(dt);
             assert!(aba.qd.iter().all(|w| w.is_finite()), "NaN at step {step}");
             if step > 120 {
                 deepest = deepest.max(aba.max_penetration);
             }
         }
-        let drop_us = t0.elapsed().as_secs_f64() / 720.0 * 1e6;
-        let speed = aba.states().iter().map(|s| s.2.length()).fold(0.0, f64::max);
-        assert!(speed < 0.05, "a body moves at {speed} m/s 3 s after the drop");
+        let drop_us = t0.elapsed().as_secs_f64() / 1440.0 * 1e6;
+        let speed = aba
+            .states()
+            .iter()
+            .map(|s| s.2.length())
+            .fold(0.0, f64::max);
+        assert!(
+            speed < 0.05,
+            "a body moves at {speed} m/s 6 s after the drop"
+        );
         assert!(deepest < 5e-3, "{deepest} m deep after landing");
         println!("31-body: standing {stand_us:.0} µs/step, limp drop {drop_us:.0} µs/step");
     }
@@ -3637,6 +3667,7 @@ mod tests {
             shapes: Vec::new(),
             slide: false,
             passive: Passive::NONE,
+            carry_cap: false,
         };
         let tree = Tree {
             links: vec![
@@ -3816,6 +3847,7 @@ mod tests {
             shapes: Vec::new(),
             slide,
             passive: Passive::NONE,
+            carry_cap: false,
         };
         let tree = Tree {
             links: vec![
@@ -3950,6 +3982,7 @@ mod tests {
             shapes: Vec::new(),
             slide: false,
             passive: Passive::NONE,
+            carry_cap: false,
         };
         let tree = Tree {
             links: vec![

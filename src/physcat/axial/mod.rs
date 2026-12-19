@@ -2,11 +2,9 @@
 //! the stance controller owns the limbs. Every hinge gets one torque law, `Drive::Law`, capped by its
 //! muscle group through the solver's cap model (`Aba::caps`, the Hill caps on `Live::on31`), so there is
 //! no force path of its own. Each step builds the torque each hinge wants now, τ, and the law's implicit
-//! stiffness k and damping c, then sets θ_eq so the law gives τ at the present state. The joints' passive
-//! tissue (the table's stiffness, damping ratio 0.5) is the engine's (`model::Passive`, uncapped): the laws
-//! here are the muscles' share on top of it.
+//! stiffness k and damping c, then sets θ_eq so the law gives τ at the present state.
 //!
-//! - **Trunk** (lumbar and thoracic pitch, yaw and roll): the engine's passive stiffness, whose
+//! - **Trunk** (lumbar and thoracic pitch, yaw and roll): the table's passive stiffness (`anatomy31`), whose
 //!   torque at the end of each lumbar range (≈ 1.7–1.9 N·m) sits inside the 1–2 N·m that cat L7–S1 specimens
 //!   bear before damage (Ianuzzi, Pickar & Khalsa 2009, Spine J 9:77, via their kinematics follow-up), plus
 //!   postural tone `TRUNK_TONE` [E] about the stance configuration (the rest pose: Macpherson & Ye 1998's
@@ -23,7 +21,8 @@
 //!   gravito-inertial acceleration, so the neck's tone carries the head and neck against gravity less the
 //!   neck base's acceleration, as sensed. The gate's head/trunk ratio of at most 0.5 is its own [E]
 //!   threshold: no cited ratio was found.
-//! - **Tail**: each segment's passive spring (the engine's), tone that carries its weight, and a slow counter-roll. Walker, Vierck & Ritz 1998 (Behav Brain Res 91:41) saw cats on a
+//! - **Tail**: each segment's passive spring (the table's stiffness, damping ratio 0.5), tone that carries
+//!   its weight, and a slow counter-roll. Walker, Vierck & Ritz 1998 (Behav Brain Res 91:41) saw cats on a
 //!   suddenly displaced beam move the tail opposite to the beam, which brought the hips back over it: the
 //!   tail swings toward the side the hips sway to over their support, and its reaction pushes them back.
 //!   The tail's yaw follows the hips' low-passed sway over the hocks that way (`TAIL_GAIN`, `TAIL_LAG_S`,
@@ -56,9 +55,6 @@ pub const NECK_ZETA: f64 = 1.0;
 pub const CCR_SHARE: f64 = 0.25;
 /// Postural tone of each trunk hinge, N·m/rad [E], on top of the table's passive stiffness.
 pub const TRUNK_TONE: f64 = 8.0;
-/// The least stiffness a law is given, N·m/rad: a law gives its τ at the present state whatever its k, which
-/// sets only how the torque follows the angle within the substep, and the tail's tone alone has none [E].
-const LAW_K_MIN: f64 = 1e-3;
 /// The tone's damping time, c = k × this, s [E].
 pub const TRUNK_DAMPING_S: f64 = 0.04;
 /// The tail's summed yaw per radian of the hips' sway over the hocks (sideways offset over height), toward
@@ -97,6 +93,9 @@ struct Hinge {
     region: Region,
     axis: Axis,
     group: Group,
+    /// Passive stiffness, N·m/rad, and damping, N·m·s/rad.
+    k_passive: f64,
+    c_passive: f64,
     /// Moment of inertia of everything the hinge carries, about its axis at rest, kg·m².
     inertia: f64,
     /// The bodies it carries (links with mass), itself included.
@@ -215,11 +214,15 @@ impl Axial {
                         a.dot(b.inertia * a) + b.mass * r.length_squared()
                     })
                     .sum();
+                let k_passive = d.stiffness_nm_per_rad.unwrap_or(0.0);
+                let zeta = s.damping_ratio.unwrap_or(0.5);
                 hinges.push(Hinge {
                     link,
                     region,
                     axis,
                     group: tree.muscle_group(link).expect("an axial hinge's group"),
+                    k_passive,
+                    c_passive: 2.0 * zeta * (k_passive * inertia).sqrt(),
                     inertia,
                     carried,
                     share: (d.hi_deg - d.lo_deg).to_radians(),
@@ -333,8 +336,8 @@ impl Axial {
             // τ wanted now, and the law's stiffness and damping.
             let (tau, k, c) = match h.region {
                 Region::Trunk => {
-                    let k = TRUNK_TONE;
-                    let c = TRUNK_TONE * TRUNK_DAMPING_S;
+                    let k = h.k_passive + TRUNK_TONE;
+                    let c = h.c_passive + TRUNK_TONE * TRUNK_DAMPING_S;
                     let ff = if h.front { lumbar_moment } else { 0.0 };
                     (-k * q - c * qd + ff, k, c)
                 }
@@ -346,12 +349,15 @@ impl Axial {
                     let target_rate = vcr * h.share * fix_rate.dot(a);
                     let k_s = h.inertia * neck_w0 * neck_w0;
                     let c_s = 2.0 * NECK_ZETA * h.inertia * neck_w0;
-                    let tau = k_s * (target - q) + c_s * (target_rate - qd) - gravity(gravity_head);
-                    (tau, k_s, c_s)
+                    let tau = k_s * (target - q) + c_s * (target_rate - qd)
+                        - h.k_passive * q
+                        - h.c_passive * qd
+                        - gravity(gravity_head);
+                    (tau, k_s + h.k_passive, c_s + h.c_passive)
                 }
                 Region::Tail => {
-                    let mut tau = -gravity(gravity_tail);
-                    let (mut k, mut c) = (0.0, 0.0);
+                    let mut tau = -h.k_passive * q - h.c_passive * qd - gravity(gravity_tail);
+                    let (mut k, mut c) = (h.k_passive, h.c_passive);
                     if h.axis == Axis::Yaw {
                         let k_a = h.inertia * tail_w0 * tail_w0;
                         let c_a = 2.0 * TAIL_ZETA * h.inertia * tail_w0;
@@ -365,8 +371,6 @@ impl Axial {
                     (tau, k, c)
                 }
             };
-            // A law with no stiffness of its own (the tail's tone alone) still needs one to give τ now.
-            let k = k.max(LAW_K_MIN);
             aba.drives[h.link] = Drive::Law {
                 k,
                 c,

@@ -9,7 +9,7 @@
 
 use bevy::math::{DQuat, DVec3, Vec3};
 
-use super::caps::Caps;
+use super::caps::{Caps, link_cap};
 use super::harness::{AbaCat, HOLD_DAMPING_S, HOLD_STIFFNESS, stance};
 use super::model::Tree;
 use super::solver::{Aba, Drive, Settings};
@@ -144,11 +144,11 @@ impl Scene {
         }
     }
 
-    /// The 31-body cat (`harness::stance`) rolled onto its side, its limb hinges capped by their groups,
-    /// kicking under seeded targets.
+    /// The tissue 31-body cat (`Tree::anatomy31_tissue`, `harness::stance`) rolled onto its side, its limb
+    /// hinges capped by their groups, kicking under seeded targets.
     fn fall31(seed: u64) -> Self {
         let mut aba = stance(
-            Tree::anatomy31(),
+            Tree::anatomy31_tissue(),
             Settings::default(),
             vec![ground()],
             Vec3::ZERO,
@@ -196,12 +196,13 @@ impl Scene {
         }
     }
 
-    /// The 31-body cat standing (`harness::stance`) on the floor, every hinge, the spine's, neck's, head's
-    /// and tail's with the limbs', capped by its muscle group (`Tree::muscle_group`), under seeded targets
-    /// about its stance angle, as the learned env drives it.
+    /// The tissue 31-body cat (`Tree::anatomy31_tissue`) standing (`harness::stance`) on the floor, every
+    /// hinge, the spine's, neck's, head's and tail's with the limbs', capped by its muscle group
+    /// (`Tree::muscle_group`), under seeded targets about its stance angle, as the learned env drives it: its
+    /// hold's stiffness by the hinge's own caps (`caps::link_cap`).
     fn walk31(seed: u64, act: bool) -> Self {
         let mut aba = stance(
-            Tree::anatomy31(),
+            Tree::anatomy31_tissue(),
             Settings {
                 pad: Some(super::solver::Pad::cat()),
                 ..Settings::default()
@@ -215,8 +216,8 @@ impl Scene {
             else {
                 continue;
             };
-            let s = strength(g);
-            let k = HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max);
+            let [down, up] = link_cap(&aba.tree, i).expect("a hinge with a group has caps");
+            let k = HOLD_STIFFNESS * 0.5 * (down + up);
             let l = &aba.tree.links[i];
             hinges.push((i, theta_eq, l.lo, l.hi, k));
             aba.drives[i] = Drive::Law {
@@ -327,7 +328,7 @@ fn run(mut scene: Scene, substeps: usize) -> Vec<u64> {
 
 /// The hashes by scene: the engine's before its speed work (main at c170a17), re-recorded when the capped
 /// motors' boxing became repeated until none is left over its cap (the 18-body cat's trajectories moved
-/// wherever one had been).
+/// wherever one had been); `fall31`'s again when it moved to the tissue tree (`Tree::anatomy31_tissue`).
 const GOLDEN: &[(&str, &[u64])] = &[
     (
         "stand18",
@@ -397,7 +398,7 @@ const GOLDEN: &[(&str, &[u64])] = &[
             0x5d29bed51c96e32d,
         ],
     ),
-    ("fall31", &[0x91ade3f03c9abaa7, 0x11ff9c7a65b8bde1]),
+    ("fall31", &[0x78c8a2174e06b85d, 0x79ab06677e7a52d0]),
 ];
 
 /// Every golden scene's trajectory is the recorded one to the bit. With `PHYSCAT_GOLDEN_PRINT` set it
@@ -479,9 +480,10 @@ fn bench() {
     }
 }
 
-/// Every capped hinge's applied torque within its muscles' cap that way, at the substep's starting angle and
-/// the rate it ends the substep with, on the 31-body cat with its axial hinges driven: the learned env found tail and spine hinges boxed at the
-/// cap delivering more than the cap at their end rate.
+/// Every capped hinge's applied torque within its muscles' cap that way (to 1%), at the substep's starting
+/// angle and the rate it ends the substep with, on the tissue 31-body cat with its axial hinges driven
+/// (`Scene::walk31`): the learned env found tail and spine hinges boxed at the cap delivering more than the
+/// cap at their end rate. `PROBE_SEEDS` and `PROBE_STEPS` lengthen it; it prints the cost a substep.
 #[test]
 fn walk31_stays_within_its_caps() {
     super::caps::fill_now();
@@ -520,10 +522,10 @@ fn walk31_stays_within_its_caps() {
                 let cap = if tau >= 0.0 { up } else { down };
                 capped += usize::from(aba.capped[i]);
                 fastest = fastest.max(aba.qd[i].abs());
-                if tau.abs() > 1e-3 {
+                if tau.abs() > 1e-6 {
                     worst = worst.max(tau.abs() / cap.max(1e-9));
                 }
-                if tau.abs() > cap * 1.02 + 1e-3 {
+                if tau.abs() > cap * 1.01 + 1e-6 {
                     over.push(format!(
                         "{seed}/{step} {}: {tau:.4} on {cap:.4} at {:.2} rad/s",
                         aba.tree.links[i].name, aba.qd[i]
