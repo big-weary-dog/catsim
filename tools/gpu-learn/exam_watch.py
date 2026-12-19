@@ -4,7 +4,10 @@ At start, every `--every` seconds after, and once when the trainer exits, the ru
 learned-walk's exam (their `eval.py` on the Rust env: 20 cats × 30 s, start noise `--noise` mrad, its 7 pass
 items and the 2 gait items) runs on it. Each verdict goes to `<run>/exam.jsonl` and a line in `--log`. The
 snapshot passing the most items, ties broken by the lower gait error (the worst leg's footfall-phase error
-plus the worst leg's duty error against the gait table, strides), is kept as `exam-best.pt`.
+plus the worst leg's duty error against the gait table, strides), is kept as `exam-best.pt`. Each exam also
+runs `exam_measures.py` on the same snapshot (head rate and carriage, step width, swing clearance, share at the
+cap); its numbers go into the record and the line. A watcher restarted on a run picks up `exam-best` from
+`exam.jsonl`.
 
 The stop rule: the trainer (`<run>/pid`) is stopped when a snapshot passes every item, or when `--plateau`
 snapshots in a row do not beat `exam-best`; otherwise it runs to its own hours cap.
@@ -57,6 +60,25 @@ def exam(ckpt, a):
     return json.loads(out[i:j + 1]) if i >= 0 else None
 
 
+def measures(ckpt, a):
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "exam_measures.py"), ckpt,
+           "--noise", str(a.noise), "--env-args", a.env_args]
+    out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip().splitlines()
+    try:
+        return json.loads(out[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def measures_line(m):
+    if not m:
+        return ""
+    r, c, w, k = m["head_rate_deg_s"], m["head_nose_down_deg"], m["step_width_mm"], m["swing_clearance_mm"]
+    return (f"; head rate p90 pitch/yaw/roll {r['pitch']['p90']}/{r['yaw']['p90']}/{r['roll']['p90']} °/s, "
+            f"nose-down {c['median']}° ({c['p10']}..{c['p90']}), step width fore/hind {w['fore']}/{w['hind']} mm, "
+            f"swing clearance fore/hind {k['fore']['median']}/{k['hind']['median']} mm, at cap {m['share_at_cap']}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
@@ -68,6 +90,16 @@ def main():
     a = ap.parse_args()
     pid = int(open(os.path.join(a.run, "pid")).read())
     best, stale, last_it = None, 0, None
+    log = os.path.join(a.run, "exam.jsonl")
+    if os.path.exists(log):
+        for line in open(log):
+            r = json.loads(line)
+            if "items" in r:
+                last_it = r["it"]
+                if best is None or (r["items"], -r["gait_error"]) > (best[0], -best[1]):
+                    best, stale = (r["items"], r["gait_error"]), 0
+                else:
+                    stale += 1
     first = True
     while True:
         t0 = time.time()
@@ -96,7 +128,7 @@ def main():
                 n, err, full, failed = verdict(s)
                 rec = {"it": last_it, "items": n, "gait_error": round(err, 3), "passes": full, "failed": failed,
                        "falls": s["falls"], "speed": s["mean_speed"], "duty": s["duty"],
-                       "touchdown_phase": s["touchdown_phase"]}
+                       "touchdown_phase": s["touchdown_phase"], "measures": measures(snap, a)}
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -117,6 +149,7 @@ def main():
                                 f"items, gait error {rec['gait_error']}, falls {rec['falls']}, {rec['speed']} m/s, duty "
                                 f"{' '.join(f'{l} {v:.2f}' for l, v in rec['duty'].items())}"
                                 f"{', failed ' + ' '.join(rec['failed']) if rec['failed'] else ''}"
+                                f"{measures_line(rec['measures'])}"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
                     else:

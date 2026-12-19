@@ -1,12 +1,13 @@
 """PPO with Constraints as Terminations (CaT; Chane-Sane et al. 2024, arXiv 2403.18765) on the GPU env.
 
-Learned-walk's network, reward, mirror loss and checkpoint loader (`tools/learn/train.py`, imported, not
-copied) with the paper's change to PPO: each control step's constraint measures (`gpu_env.CONS`, ≤ 0
+Learned-walk's network, mirror loss and checkpoint loader (`tools/learn/train.py`, imported, not copied) and
+their reward with every weight in the stage (`DEFAULTS`) with the paper's change to PPO: each control step's constraint measures (`gpu_env.CONS`, ≤ 0
 satisfied) give a termination probability
 
     δ = max_i p_i^max · clip(c_i⁺ / c_i^max, 0, 1),   c_i⁺ = max(0, c_i),
 
-c_i^max the running (EMA) batch maximum of c_i⁺. The reward, made non-negative (+ `--shift`, then ≥ 0), is
+c_i^max the running (EMA) 99th percentile of c_i⁺ over the batch's violating steps (the paper's batch maximum
+let rare spawn and push transients set the scale, so ordinary violations were nearly free). The reward, made non-negative (+ `--shift`, then ≥ 0), is
 scaled by 1 − δ, and δ is a soft done in the advantage (GAE): it cuts the return without resetting the env.
 Hard constraints (`--hard`, none by default) have p^max = 1; soft ones ramp from 0.05 to 0.25 over
 `--ramp-iters` (the paper's schedule). A warm start already breaks some constraints often (the 31-body walk
@@ -40,8 +41,46 @@ import gpu_env  # noqa: E402
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
-from train import ActorCritic, load_net, mirror_maps, reward  # noqa: E402
+from train import ActorCritic, load_net, mirror_maps  # noqa: E402
 
+# Every reward weight is the stage's; a weight the stage leaves out is learned-walk's (`train.reward`, where
+# upright, height, alive, vz, yaw_rate and power are fixed), so their stages score the same here. Penalties are
+# given as positive weights.
+DEFAULTS = {"track": 1.0, "pull": 0.0, "upright": 0.5, "height": 0.5, "alive": 0.5, "vz": 1.0, "yaw_rate": 0.2,
+            "power": 0.02, "rate": 0.05, "slip": 1.0, "air": 3.0, "heading": 0.5, "periodic": 0.0, "reach": 0.0,
+            "cap": 0.0, "touch": 0.0}
+
+
+def reward(terms, names, stage):
+    t = {n: terms[:, i] for i, n in enumerate(names)}
+    w = {k: stage.get(k, v) for k, v in DEFAULTS.items()}
+    v_ask = t["speed_ask"]
+    width = torch.clamp(stage.get("track_rel", 0.0) * v_ask, min=0.25)
+    track = torch.exp(-((t["vx"] - v_ask) / width) ** 2)
+    pull = torch.minimum(t["vx"].clamp(min=-0.2), v_ask) / v_ask.clamp(min=0.1)
+    upright = torch.clamp((t["up"] - 0.6) / 0.4, 0, 1)
+    height = torch.exp(-((t["height"] - 0.95) / 0.12) ** 2)
+    return (
+        w["track"] * track
+        + w["pull"] * pull
+        + w["upright"] * upright
+        + w["height"] * height
+        + w["alive"]
+        - w["vz"] * t["vz"].abs()
+        - w["yaw_rate"] * t["yaw_rate"].abs()
+        - w["power"] * t["power"]
+        - w["rate"] * t["act_rate"]
+        - w["slip"] * t["slip"]
+        + w["air"] * t["air"]
+        + w["heading"] * (t["heading"] - 1.0)
+        - w["periodic"] * (t["stance_speed"] + t["swing_load"])
+        + stage["style"] * t["contact_ok"]
+        + w["reach"] * t["reached"]
+        - w["cap"] * t["over_cap"]
+        - w["touch"] * t["body_touch"]
+    )
+
+REF_Q = 0.99  # c^max's batch quantile among the violating steps
 EMA = 0.95  # c^max's decay per iteration [E: the paper gives no value in its main text]
 
 
@@ -161,8 +200,15 @@ def main():
                 envs.head_lim = head_start + (head_end - head_start) * min(1.0, (k + 1) / max(1, a.ramp_iters))
             # CaT: the constraints' termination probability per step, from c^max over this batch.
             c_pos = B_con.clamp(min=0)
-            batch_max = c_pos.reshape(-1, K).max(0).values
-            c_max = batch_max.clone() if c_max is None else EMA * c_max + (1 - EMA) * batch_max
+            # The scale: each constraint's 99th percentile among its violating steps (the paper takes the
+            # batch maximum, which a few spawn or push transients set, so ordinary violations got a tiny δ).
+            flat = c_pos.reshape(-1, K)
+            batch_ref = torch.zeros(K, device=dev) if c_max is None else c_max.clone()
+            for j in range(K):
+                v = flat[:, j][flat[:, j] > 0]
+                if v.numel() > 0:
+                    batch_ref[j] = torch.quantile(v[torch.randperm(v.numel(), device=dev)[:100000]], REF_Q)
+            c_max = batch_ref.clone() if c_max is None else EMA * c_max + (1 - EMA) * batch_ref
             delta = (p_max * (c_pos / c_max.clamp(min=1e-6)).clamp(0, 1)).max(-1).values
             r_pos = (B_r + a.shift).clamp(min=0)
             clipped += float(((B_r + a.shift) < 0).float().mean())

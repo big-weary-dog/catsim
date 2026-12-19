@@ -22,9 +22,10 @@ applies at the next reset.
 Constraints (`Envs.cons`, n × 23, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
 a non-paw shape under the touch line (by how many mm); each paw's stride-averaged load under `LOAD_MIN`; each
 paw's stance and swing over `PHASE_MAX_STRIDES` stride periods; trunk height, pitch and roll outside their
-bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm); the head's
-angular rate in space (pitch, yaw, roll in the trunk's heading frame) over `HEAD_RATE_MAX` and its angle on the
-front trunk link from rest over `NECK_MAX` (the 31-body only; always kept on the 18-body). No torque
+bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm; `--clear-mm`
+for a training margin); the head's angular rate in space (pitch, yaw, roll in the trunk's heading frame) over
+`HEAD_RATE_MAX` (yaw also allowed the turn to the goal) and its angle on the front trunk link from rest outside
+its band (`NECK_PITCH_CENTRE`, `NECK_MAX`) (the 31-body only; always kept on the 18-body). No torque
 constraint: every torque is already boxed at its Hill cap, and a muscle at its cap is normal
 use. Measured before resets, so a world's last step counts.
 """
@@ -60,14 +61,21 @@ PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride peri
 HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
 PITCH_MAX = math.radians(10.0)  # [E]
 ROLL_MAX = math.radians(8.0)    # [E]
-CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a paw (learned-walk's eval.py)
+CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a paw (learned-walk's eval.py);
+# `--clear-mm` trains with a margin over it
 # The head held steady (Zubair et al. 2016, "Head movement during walking in the cat", Neuroscience 332, cats at
 # 0.5–0.65 m/s): its angular rate in space, pitch yaw roll, rad/s: pitch's maximal 20–50 °/s; roll from its
 # 1.5–3° oscillation at the ~3 Hz step [E]; yaw has no number there, and steering needs it [E].
 HEAD_RATE_MAX = tuple(math.radians(x) for x in (50.0, 60.0, 30.0))
 # The head on the trunk (front trunk link), from rest, pitch yaw roll, rad: the paper reports the head in space
-# only (10–30° nose-down, roll 0 ± 10°), so pitch takes that spread's half and roll its band [E]; yaw [E].
-NECK_MAX = tuple(math.radians(x) for x in (15.0, 15.0, 10.0))
+# only, 10–30° nose-down and roll 0 ± 10°. At rest the 31-body's skull points 28° nose-down (its capsule), the
+# low end of that carriage, so pitch's band is asymmetric: −7° (nose down, to 35°) to +20° (nose up, to 8°)
+# from rest [E: a few degrees past the paper's spread each side], kept as a centre and a half width; roll its
+# band; yaw [E].
+NECK_PITCH_CENTRE = math.radians(6.5)
+NECK_MAX = tuple(math.radians(x) for x in (13.5, 15.0, 10.0))
+# The head's yaw rate in space may also turn the cat toward its goal: the heading error spread over this, s [E].
+TURN_S = 1.0
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
@@ -144,6 +152,7 @@ class Envs:
         # ABA's paws sink about 1 mm deeper while walking than MuJoCo's, so training here with a margin
         # (1.5 mm) keeps the limb capsules off the ABA's floor.
         self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
+        self.clear_m = arg(extra, "--clear-mm", CLEAR_MIN * 1000.0) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
         self.speeds = pair(extra, "--speeds")
         self.speed_hold = pair(extra, "--speed-hold")
@@ -540,6 +549,11 @@ class Envs:
             qr = torch.where(qr[:, :1] < 0, -qr, qr)
             vn = qr[:, 1:].norm(dim=1, keepdim=True)
             rv = 2.0 * torch.atan2(vn, qr[:, :1]) * qr[:, 1:] / vn.clamp(min=1e-9)  # x pitch, y yaw, z roll
+            # Turning to the goal: the heading error over TURN_S more yaw rate allowed.
+            turn = torch.acos(((dx * fwd_t[:, 0] + dz * fwd_t[:, 2])
+                               / torch.hypot(fwd_t[:, 0], fwd_t[:, 2]).clamp(min=1e-9)).clamp(-1, 1)) / TURN_S
+            head_rate[:, 1] = (head_rate[:, 1] - turn).clamp(min=0.0)
+            rv[:, 0] = rv[:, 0] - NECK_PITCH_CENTRE
             head_c = torch.cat([head_rate, rv.abs()], 1) - self.head_lim
         else:
             head_c = torch.full((self.n, 6), -1.0, device=DEV)
@@ -551,7 +565,7 @@ class Envs:
             torch.maximum(HEIGHT_BAND[0] - height, height - HEIGHT_BAND[1]).unsqueeze(1),
             (pitch.abs() - PITCH_MAX).unsqueeze(1),
             (roll.abs() - ROLL_MAX).unsqueeze(1),
-            ((CLEAR_MIN - clear) * 1000.0).unsqueeze(1),
+            ((self.clear_m - clear) * 1000.0).unsqueeze(1),
             head_c,
         ], 1)
         self.stance_t = stance_t
