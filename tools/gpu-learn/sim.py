@@ -1,4 +1,4 @@
-"""The 18-body cat on MuJoCo Warp, many worlds at once, driven as the ABA engine drives it.
+"""The cat (18 or 31 bodies) on MuJoCo Warp, many worlds at once, driven as the ABA engine drives it.
 
 `Cat(model_json, nworld)` builds the MJCF from the exporter's JSON (`mjcf.py`), puts it on the GPU and keeps
 torch views of MuJoCo Warp's arrays. Each physics substep (480 Hz, as the ABA's 240 Hz × 2 substeps) the hinge
@@ -89,7 +89,11 @@ class Cat:
         links = spec["links"]
         self.links = links
         self.hinges = [i for i, l in enumerate(links) if l["parent"] is not None]
+        # Each link's MuJoCo body: a massless axis link's is the body below it that carries its joint.
         self.body_of = [mujoco.mj_name2id(self.mjm, mujoco.mjtObj.mjOBJ_BODY, l["name"]) for l in links]
+        for i in reversed(range(len(links))):
+            if self.body_of[i] < 0:
+                self.body_of[i] = self.body_of[next(c for c, l in enumerate(links) if l["parent"] == i)]
         jid = [mujoco.mj_name2id(self.mjm, mujoco.mjtObj.mjOBJ_JOINT, links[i]["name"]) for i in self.hinges]
         self.qadr = torch.tensor([self.mjm.jnt_qposadr[j] for j in jid], device=DEV)
         self.vadr = torch.tensor([self.mjm.jnt_dofadr[j] for j in jid], device=DEV)
@@ -177,6 +181,10 @@ class Cat:
     def step(self):
         mjw.step(self.m, self.d)
 
+    def state(self):
+        """The tensors a step changes that a captured graph's warm-up must not leave changed."""
+        return [self.qpos, self.qvel, self.qfrc, wp.to_torch(self.d.qacc_warmstart), wp.to_torch(self.d.time)]
+
     def forward(self):
         """Kinematics, contacts and their forces at the state now (for measures)."""
         mjw.forward(self.m, self.d)
@@ -209,6 +217,30 @@ class Cat:
             idx = self.con_world[:n].long() * 4 + leg.clamp(min=0)
             loads.index_add_(0, idx[ok], fy[ok])
         return loads.view(self.n, 4) / self.weight
+
+
+def capture(fn, state):
+    """`fn` (torch ops and MuJoCo Warp launches, in-place updates of fixed tensors only) as one CUDA graph:
+    torch's capture, with Warp launched on torch's stream and its allocations joined to the capture. `fn`
+    runs twice to warm up and once to capture; the tensors in `state` are put back after. Returns the
+    graph (`.replay()` runs it)."""
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    saved = [x.clone() for x in state]
+    with torch.cuda.stream(side), wp.ScopedStream(wp.stream_from_torch(side)):
+        for _ in range(2):
+            fn()  # warm-up: loads every kernel and torch's buffers
+    torch.cuda.current_stream().wait_stream(side)
+    g = torch.cuda.CUDAGraph()
+    ws = wp.stream_from_torch(side)
+    with wp.ScopedStream(ws, sync_enter=False, sync_exit=False), \
+            torch.cuda.graph(g, stream=side, capture_error_mode="thread_local"):
+        wp.capture_begin(stream=ws, external=True)
+        fn()
+        wp.capture_end(stream=ws)
+    for x, v in zip(state, saved):
+        x.copy_(v)
+    return g
 
 
 def pitch_roll(q):

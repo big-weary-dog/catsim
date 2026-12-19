@@ -1,0 +1,147 @@
+"""Measure-only exam lines on the Rust env: what the exam's items do not see.
+
+The exam's cats (20 × 30 s, seed 101, start noise 0.1 rad, the checkpoint's mean action, learned-walk's Rust env
+through their `train.Envs`), read every control step from the link poses (`Envs.pose`) and paw loads:
+
+- head: its angular rate in space (pitch, yaw, roll about the trunk's horizontal heading frame; median and
+  90th percentile, °/s) and its carriage (the skull's nose-down angle below the horizontal, median and 10th–90th
+  percentile, °), against Zubair et al. 2016 (pitch rate ≤ 20–50 °/s, carriage 10–30° nose-down);
+- step width: the lateral distance between the left and right paws of a pair while both are loaded, across the
+  trunk's heading, median, fore and hind (mm), against the reference 32–35 fore, 25–28 hind
+  (`assets/reference/cat-reference.json`, gaits.walk);
+- swing paw clearance: each swing's highest paw lift over that paw's loaded height, median and 95th percentile,
+  fore and hind (mm);
+- the share of hinge-steps at their Hill cap (the env's `saturated` term).
+
+    python exam_measures.py <ckpt> --env-args "..." [--model <exporter model.json>]
+
+Prints one JSON object. Fallen cats count until they fall.
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from run_learn import learn_dir  # noqa: E402
+
+sys.path.insert(1, learn_dir())
+from train import ActorCritic, Envs, load_net  # noqa: E402
+
+DOWN = 0.05  # body weights: a paw loaded (the env's own line)
+
+
+def rot(q, v):
+    """Rotate v by quaternions q (x, y, z, w; the env's order), batched."""
+    u, w = q[..., :3], q[..., 3:4]
+    t = 2.0 * np.cross(u, v)
+    return v + w * t + np.cross(u, t)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("checkpoint")
+    ap.add_argument("--env-args", default="")
+    ap.add_argument("--envs", type=int, default=20)
+    ap.add_argument("--seconds", type=float, default=30.0)
+    ap.add_argument("--seed", type=int, default=101)
+    ap.add_argument("--noise", type=int, default=100)
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--model", default=os.environ.get("GPU_CAT_MODEL31", os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", ".scratch", "gpu31", "model.json")))
+    a = ap.parse_args()
+    ck = torch.load(a.checkpoint, map_location="cpu", weights_only=False)
+    envs = Envs(a.envs, a.threads, a.seed, extra=a.env_args.split() + ["--noise", str(a.noise)])
+    info = envs.info
+    names = info["names"]
+    head = names.index("head")
+    rear, front = info["trunk"]
+    paws = info["paw_links"]  # LF RF LH RH
+    off = np.array([info["paws"][i][:3] for i in paws])
+    model = json.load(open(a.model))
+    skull = np.array(next(s for s in model["links"][head]["shapes"] if s["kind"] == "capsule")["b"])
+    skull /= np.linalg.norm(skull)
+    nh = len(info["hinges"])
+    net = ActorCritic(envs.no, envs.na)
+    load_net(net, ck["net"])
+    net.eval()
+    envs.speed(ck["stage"]["speed"])
+    obs = torch.tensor(envs.reset())
+    dt = info["dt"]
+    n, steps = a.envs, int(a.seconds / dt)
+    alive = np.ones(n, bool)
+    rates, carriage, widths = [], [], {"fore": [], "hind": []}
+    lift = {"fore": [], "hind": []}
+    sat = []
+    q_prev = None
+    base = np.full((n, 4), np.nan)  # each paw's loaded height
+    top = np.full((n, 4), -np.inf)  # this swing's highest
+    was = np.ones((n, 4), bool)
+    for _ in range(steps):
+        pose = envs.pose()
+        q_h = pose[:, head, 3:]
+        fwd = pose[:, front, :3] - pose[:, rear, :3]
+        hf = fwd * np.array([1.0, 0.0, 1.0])
+        hf /= np.linalg.norm(hf, axis=1, keepdims=True)
+        hs = np.stack([-hf[:, 2], np.zeros(n), hf[:, 0]], 1)
+        if q_prev is not None:
+            # The head's rate in space from this step's rotation: q_now ⊗ q_prev⁻¹ as a rotation vector over dt.
+            x1, y1, z1, w1 = q_h.T
+            x0, y0, z0, w0 = (-q_prev[:, 0], -q_prev[:, 1], -q_prev[:, 2], q_prev[:, 3])
+            d = np.stack([w1 * x0 + x1 * w0 + y1 * z0 - z1 * y0, w1 * y0 - x1 * z0 + y1 * w0 + z1 * x0,
+                          w1 * z0 + x1 * y0 - y1 * x0 + z1 * w0, w1 * w0 - x1 * x0 - y1 * y0 - z1 * z0], 1)
+            d[d[:, 3] < 0] *= -1
+            vn = np.linalg.norm(d[:, :3], axis=1, keepdims=True)
+            w = 2 * np.arctan2(vn, d[:, 3:]) * d[:, :3] / np.maximum(vn, 1e-12) / dt
+            r = np.degrees(np.abs(np.stack([(w * hs).sum(1), w[:, 1], (w * hf).sum(1)], 1)))
+            rates.append(r[alive])
+        q_prev = q_h.copy()
+        nose = rot(q_h, skull[None])
+        carriage.append(np.degrees(-np.arcsin(np.clip(nose[:, 1], -1, 1)))[alive])
+        loads = obs[:, 10 + 2 * nh:14 + 2 * nh].numpy()
+        down = loads > DOWN
+        p = pose[:, paws, :3] + rot(pose[:, paws, 3:], off[None])
+        lat = (p * hs[:, None, :]).sum(2)
+        for pair, (lft, rgt) in (("fore", (0, 1)), ("hind", (2, 3))):
+            both = down[:, lft] & down[:, rgt] & alive
+            widths[pair] += (np.abs(lat[both, lft] - lat[both, rgt]) * 1000).tolist()
+        y = p[..., 1]
+        td = down & ~was & alive[:, None]
+        for k in range(4):
+            sel = td[:, k] & np.isfinite(top[:, k]) & ~np.isnan(base[:, k])
+            lift["fore" if k < 2 else "hind"] += ((top[sel, k] - base[sel, k]) * 1000).tolist()
+        base = np.where(down, np.where(np.isnan(base), y, 0.9 * base + 0.1 * y), base)
+        top = np.where(down, -np.inf, np.maximum(top, y))
+        was = down
+        with torch.no_grad():
+            act = net.dist(obs).mean.clamp(-1, 1)
+        o, terms, flags = envs.step(act.numpy())
+        sat += terms[alive, info["terms"].index("saturated")].tolist()
+        alive &= ~(flags[:, 0] > 0)
+        obs = torch.tensor(o)
+    envs.close()
+    r = np.concatenate(rates)
+    c = np.concatenate(carriage)
+
+    def q(x, p):
+        return round(float(np.percentile(x, p)), 1) if len(x) else None
+
+    out = {
+        "it": ck.get("it"),
+        "head_rate_deg_s": {ax: {"median": q(r[:, i], 50), "p90": q(r[:, i], 90)}
+                            for i, ax in enumerate(("pitch", "yaw", "roll"))},
+        "head_nose_down_deg": {"median": q(c, 50), "p10": q(c, 10), "p90": q(c, 90)},
+        "step_width_mm": {k: q(v, 50) for k, v in widths.items()},
+        "swing_clearance_mm": {k: {"median": q(v, 50), "p95": q(v, 95)} for k, v in lift.items()},
+        "share_at_cap": round(float(np.mean(sat)), 4) if sat else None,
+    }
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
