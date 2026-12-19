@@ -60,6 +60,8 @@ def main():
     ap.add_argument("--shift", type=float, default=0.0, help="added to the reward before it is clipped at 0")
     ap.add_argument("--p-soft", type=float, nargs=2, default=(0.05, 0.25), help="soft p^max ramp: start end")
     ap.add_argument("--ramp-iters", type=int, default=1500)
+    ap.add_argument("--skip", default="", help="comma-separated constraint name prefixes left out (p^max = 0), "
+                    "e.g. to continue a run made before they existed")
     ap.add_argument("--hard", default="", help="comma-separated constraints with p^max = 1 (default: none)")
     ap.add_argument("--noise-ramp", type=float, nargs=2, default=None, metavar=("FROM", "TO"),
                     help="start noise per hinge, mrad, ramped over --ramp-iters (the exam starts at 100)")
@@ -79,6 +81,7 @@ def main():
     hard_names = {h for h in a.hard.split(",") if h}
     assert hard_names <= set(cons), hard_names - set(cons)
     hard = torch.tensor([c in hard_names for c in cons], device=dev)
+    skip = torch.tensor([any(c.startswith(x) for x in a.skip.split(",") if x) for c in cons], device=dev)
     mo, ma = mirror_maps(info, dev)
     nh = len(info["hinges"])
     speed_at = 10 + 2 * nh + 4 + 2 + nh
@@ -116,6 +119,7 @@ def main():
             n0, n1 = a.noise_ramp
             envs.noise = (n0 + (n1 - n0) * min(1.0, k / max(1, a.ramp_iters))) / 1000.0
         p_max = torch.where(hard, torch.ones(K, device=dev), torch.full((K,), p_soft, device=dev))
+        p_max = torch.where(skip, torch.zeros_like(p_max), p_max)
         B_obs = torch.zeros(T, n, envs.no, device=dev)
         B_act = torch.zeros(T, n, envs.na, device=dev)
         B_logp, B_val, B_rew, B_done = (torch.zeros(T, n, device=dev) for _ in range(4))
