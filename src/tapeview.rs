@@ -6,14 +6,21 @@
 //!
 //! The tape is JSON: `dt` (s between frames), `goals` (`[x, z]` per goal, possibly empty) and `frames`,
 //! each one `[x, y, z, qx, qy, qz, qw]` per body of `BODY` (origin and rotation), in the env's world (floor
-//! at y = 0, the cat starting near the origin facing −Z). With no tape the scenes show nothing new.
+//! at y = 0, the cat starting near the origin facing −Z), or per link of the 31-body tree
+//! (`Tree::anatomy31_tissue`, `--body 31`), whose spine, neck, head and tail bones ride their own links
+//! (`harness::bones_on`). With no tape the scenes show nothing new.
 
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use serde::Deserialize;
 
 use crate::capture::{AddCaptureScene, CaptureScene, SceneEnded, SceneStarted};
+use crate::cat::skeleton::BONES;
 use crate::cat::skeleton::{rest_root_space, spawn_skeleton};
 use crate::cat::{Cat, CatBones, mesh};
+use crate::physcat::aba::harness::bones_on;
+use crate::physcat::aba::model::Tree;
+use crate::physcat::body::BODY;
 use crate::physcat::control::SegmentState;
 use crate::physview::bone_locals;
 
@@ -193,6 +200,7 @@ fn play(
     mut transforms: Query<&mut Transform>,
     cameras: Query<Entity, With<Camera3d>>,
     mut rest: Local<Option<std::collections::HashMap<&'static str, Transform>>>,
+    mut tree31: Local<Option<Tree>>,
 ) {
     let dt = time.delta_secs();
     let Some((eye, t)) = view.scene.as_mut() else {
@@ -207,21 +215,50 @@ fn play(
         return;
     };
     let states = tape.at(t);
-    let rest = rest.get_or_insert_with(rest_root_space);
+    let (locals, trunk, heading) = if states.len() == BODY.segments.len() {
+        let rest = rest.get_or_insert_with(rest_root_space);
+        // The front half's origin ahead of the rear's: the cat's heading on the floor.
+        let heading = (states[1].pos - states[0].pos)
+            .with_y(0.0)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        let trunk = (states[0].pos + states[1].pos) / 2.0;
+        (bone_locals(&states, rest), trunk, heading)
+    } else {
+        let tree = tree31.get_or_insert_with(Tree::anatomy31_tissue);
+        assert_eq!(
+            states.len(),
+            tree.links.len(),
+            "{TAPE_VAR}: a frame is neither BODY's segments nor the 31-body tree's links"
+        );
+        let poses: Vec<(DVec3, DQuat)> = states
+            .iter()
+            .map(|s| (s.pos.as_dvec3(), s.rot.as_dquat()))
+            .collect();
+        let (bones, root) = bones_on(tree, &poses);
+        let locals = BONES
+            .iter()
+            .map(|def| {
+                let at = bones.world[def.name];
+                let parent = def.parent.map_or(Transform::IDENTITY, |p| bones.world[p]);
+                let inv = parent.rotation.inverse();
+                let local =
+                    Transform::from_translation(inv * (at.translation - parent.translation))
+                        .with_rotation(inv * at.rotation);
+                (def.name, local)
+            })
+            .collect();
+        // The root link (the pelvis) and its heading on the floor.
+        (locals, states[0].pos, root.rotation * Vec3::NEG_Z)
+    };
     if let Ok(cat_bones) = roots.get(root) {
-        for (name, local) in bone_locals(&states, rest) {
+        for (name, local) in locals {
             if let Some(Ok(mut b)) = cat_bones.get(name).map(|e| transforms.get_mut(e)) {
                 *b = local;
             }
         }
     }
-    let trunk = (states[0].pos + states[1].pos) / 2.0;
     let target = trunk.with_y(LOOK_Y_M);
-    // The front half's origin ahead of the rear's: the cat's heading on the floor.
-    let heading = (states[1].pos - states[0].pos)
-        .with_y(0.0)
-        .try_normalize()
-        .unwrap_or(Vec3::NEG_Z);
     let (look, facing) = if t <= dt {
         (target, heading)
     } else {

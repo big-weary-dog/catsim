@@ -27,7 +27,7 @@ All of these run headless. Run training under `heavy`.
 | `train.py --out <dir> --env-args "..." --stage '<json>' [--resume <ckpt>]` | PPO training. The stage JSON sets the reward weights. Writes `last.pt`, `best.pt` and one JSON line per iteration to stdout. |
 | `eval.py <ckpt> [--speed v] [--noise mrad] [--sweeps n]` | Straight-walk criterion: 20 cats × 30 s with the mean action. Reports falls, speed, heading, every leg stepping, body off the floor and torque caps, plus `gait` (footfall phase and duty against the gait table). |
 | `course.py <ckpt> --out <dir>` | Steering: 20 cats walk random waypoint courses. Writes `course.json`, a top-down trace and `course-tape.json`. |
-| `play.py <ckpt> --out <dir>` | Records one cat to a tape for viewing. |
+| `play.py <ckpt> --out <dir> [--speed v] [--env-args "..."] [--device cpu]` | Records one cat to a tape for viewing (`--device cpu` leaves the GPU alone). |
 | `frames_gif.py <dir> <scene...>` | Turns rendered tape frames into a GIF and an 8-frame sheet. |
 
 To view a tape in the game's 3D renderer (off screen):
@@ -35,4 +35,5 @@ To view a tape in the game's 3D renderer (off screen):
     CATSIM_BODY=glb CATSIM_TAPE=<dir>/course-tape.json cargo run --release --bin catsim -- --scene tape-side --out <o>
     tools/learn/.venv/bin/python tools/learn/frames_gif.py <o> tape-side
 
-The `tape-side` and `tape-34` scenes follow the cat from the side and from the front three-quarter view.
+The `tape-side` and `tape-34` scenes follow the cat from the side and from the front three-quarter view. A tape from
+`--body 31` poses the spine, neck, head and tail from their own links.
