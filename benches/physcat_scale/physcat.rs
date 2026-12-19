@@ -14,8 +14,8 @@ use std::collections::HashMap;
 
 use bevy::math::{Quat, Vec3};
 use catsim::bench::{
-    AbaCat, AvianCat, BODY, Body, Command, FRICTION, Group, Hinge, Link, PHYSICS_HZ, Plant, Rig,
-    Segment, Settings, Shape, Tree, avian_app, ground,
+    AbaCat, AvianCat, BODY, Body, Command, FRICTION, Group, Hinge, Link, PHYSICS_HZ, Passive,
+    Plant, Rig, Segment, Settings, Shape, Tree, avian_app, ground,
 };
 
 use crate::model::{self, Seg};
@@ -171,6 +171,8 @@ fn tree(segs: &[Seg]) -> Tree {
             lo: f64::from(s.lo),
             hi: f64::from(s.hi),
             slide: false,
+            passive: Passive::NONE,
+            carry_cap: false,
             shapes: s
                 .paw
                 .map(|(c, r)| Shape {
