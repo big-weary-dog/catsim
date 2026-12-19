@@ -79,6 +79,8 @@ def main():
     # The gait the clock asks for at this speed: stride Hz, touchdown phases and duties (LEGS order).
     table = envs.gait()[0]
     envs.check()
+    # The paw loads follow trunk (10), hinge angles and rates (2 per hinge) in the observation.
+    load_at = 10 + 2 * len(info["hinges"])
     paw_segs = info.get("paw_links") or [i for i, p in enumerate(info["paws"]) if p]
     offs = [np.array(info["paws"][i][:3]) for i in paw_segs]
     n = a.envs
@@ -101,7 +103,7 @@ def main():
         heights.append(
             np.array([[(pose[e, i, :3] + rotate(pose[e, i, 3:], offs[k]))[1] for k, i in enumerate(paw_segs)] for e in range(n)])
         )
-        loads.append(o[:, 44:48])
+        loads.append(o[:, load_at : load_at + 4])
         slips.append(terms[:, names.index("slip")])
         headings.append(terms[:, names.index("heading")])
         obs = torch.tensor(o, device=dev)
