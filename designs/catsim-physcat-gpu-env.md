@@ -249,7 +249,8 @@ every ordinary violation then scaled to a δ near zero (the audit's "c^max dilut
 | stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
 | clearance | lowest link without a paw ≥ 5 mm over the floor (measure: mm under); `--clear-mm` sets the line (c6b: 7) | soft | the exam's own "no body on floor" line (learned-walk's `eval.py`); `touch` is the exam's contact count |
 | head rate in space, pitch yaw roll | ≤ 50, 60, 30 °/s | soft | Zubair et al. 2016 ("Head movement during walking in the cat", Neuroscience 332, PMC4986613; three cats at 0.5–0.65 m/s): maximal head pitch velocity 20–50 °/s; roll oscillates 1.5–3° per stride, so about 30 °/s at the ~3 Hz step [E]; yaw has no number there and steering to goals needs some [E]. Since c6 the yaw limit is raised by the turn the goal asks (the heading error over 1 s [E]). The audit found a 0.5 m turn at 0.4 m/s is already 46 °/s of body yaw |
-| head on trunk, pitch yaw roll | pitch −7° to +20° from rest (nose up positive), yaw 15°, roll 10° | soft | the same paper reports the head in space only: 10–30° nose-down, and roll within 0 ± 10°; yaw [E]. At rest the skull points 28° nose-down, the low end of that carriage, so since c6 the pitch band is asymmetric: to 35° nose-down and to 8° nose-down (the paper's spread plus a few degrees [E]; c5 used ±15° about rest). Head-on-trunk is the owner's ask: the cat must not balance by swinging its head |
+| head carriage in space | the skull's nose-down angle 5–35° | soft | the same paper: 10–30° nose-down while walking, 5° more each side [E]. In space, since c6c: c6 used the head's pitch on the trunk (−7° to +20° about rest, where the skull points 28° nose-down), and while that band was ramping in, c6b carried its nose 61–63° down |
+| head on trunk, yaw roll | within 15°, 10° of rest | soft | the paper's roll 0 ± 10° (in space); yaw [E]. Head-on-trunk is the owner's ask: the cat must not balance by swinging its head |
 | height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
 | pitch | ≤ 10° | soft [E] | as above |
 | roll | ≤ 8° | soft [E] | as above |
@@ -291,7 +292,20 @@ Two runs from c5's exam-best (it 5350), 3 h each, with shift 0.3, 50 critic-only
   and the clearance constraint with a 7 mm line. The exam's line is 5 mm, and soft p^max 0.25 will not hold a
   single dip out of 20 cats × 30 s, so training keeps a 2 mm margin, as touch keeps one.
 
-Results go in the hourly log (`exam_watch`); they are summed up here when the runs end.
+Results so far (exam: 20 cats × 30 s, noise 0.1 rad, the Rust env):
+
+- c6a's exam-best is it 5730: 8/9 items, gait error 0.121, 0 falls, 0.367 m/s. It fails only
+  no_body_on_floor. Its head still flails (roll p90 765 °/s). Its watcher stopped it at it 6690 after three
+  exams without a gain.
+- c6b's exam-best is it 6320: 7/9, gait error 0.103, with head rates 4–8× lower than c6a's. It fails no_falls
+  and no_body_on_floor, and carries its nose 61–63° down while its head limits are still loose.
+- Every fall and every floor touch in c6b's exam is one event: a cat steering to its goals walks off the side
+  of the exam's floor. Learned-walk's env turns the bench ground (20 m × 500 m) so that its length runs along
+  the start heading, so the floor ends at x = ±10 m. Both of c6b's falls are at |x| = 10.08 m, the left fore
+  paw stepping past the edge. While walking on the floor, no link without a paw comes within 5 mm of it.
+- c6c, from c6b's exam-best: the head's carriage measured in space (table above), its limits ramped from the
+  policy's 99th percentile over 1 500 iterations, and the head constraints at half the soft p^max (six of them
+  bind at once; c6b fell in every episode for about 130 iterations before recovering).
 
 ## Commands
 

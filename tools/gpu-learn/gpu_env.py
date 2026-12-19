@@ -24,8 +24,9 @@ a non-paw shape under the touch line (by how many mm); each paw's stride-average
 paw's stance and swing over `PHASE_MAX_STRIDES` stride periods; trunk height, pitch and roll outside their
 bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm; `--clear-mm`
 for a training margin); the head's angular rate in space (pitch, yaw, roll in the trunk's heading frame) over
-`HEAD_RATE_MAX` (yaw also allowed the turn to the goal) and its angle on the front trunk link from rest outside
-its band (`NECK_PITCH_CENTRE`, `NECK_MAX`) (the 31-body only; always kept on the 18-body). No torque
+`HEAD_RATE_MAX` (yaw also allowed the turn to the goal), its carriage in space (the skull's nose-down angle)
+outside `CARRIAGE`, and its yaw and roll on the front trunk link from rest over `NECK_MAX` (the 31-body only;
+always kept on the 18-body). No torque
 constraint: every torque is already boxed at its Hill cap, and a muscle at its cap is normal
 use. Measured before resets, so a world's last step counts.
 """
@@ -55,7 +56,7 @@ REACH_M = 0.15
 LEGS = ["LF", "RF", "LH", "RH"]
 CONS = (["touch"] + [f"load_{l}" for l in LEGS] + [f"stance_{l}" for l in LEGS] + [f"swing_{l}" for l in LEGS]
         + ["height", "pitch", "roll", "clearance"]
-        + [f"head_rate_{a}" for a in ("pitch", "yaw", "roll")] + [f"neck_{a}" for a in ("pitch", "yaw", "roll")])
+        + [f"head_rate_{a}" for a in ("pitch", "yaw", "roll")] + ["head_carriage", "neck_yaw", "neck_roll"])
 LOAD_MIN = 0.15            # body weights, each paw, averaged over a stride [E]
 PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride periods
 HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
@@ -67,13 +68,13 @@ CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a p
 # 0.5–0.65 m/s): its angular rate in space, pitch yaw roll, rad/s: pitch's maximal 20–50 °/s; roll from its
 # 1.5–3° oscillation at the ~3 Hz step [E]; yaw has no number there, and steering needs it [E].
 HEAD_RATE_MAX = tuple(math.radians(x) for x in (50.0, 60.0, 30.0))
-# The head on the trunk (front trunk link), from rest, pitch yaw roll, rad: the paper reports the head in space
-# only, 10–30° nose-down and roll 0 ± 10°. At rest the 31-body's skull points 28° nose-down (its capsule), the
-# low end of that carriage, so pitch's band is asymmetric: −7° (nose down, to 35°) to +20° (nose up, to 8°)
-# from rest [E: a few degrees past the paper's spread each side], kept as a centre and a half width; roll its
-# band; yaw [E].
-NECK_PITCH_CENTRE = math.radians(6.5)
-NECK_MAX = tuple(math.radians(x) for x in (13.5, 15.0, 10.0))
+# The head's carriage in space, the skull's nose-down angle (its capsule's axis; 28° at rest), centre and half
+# width, rad: the paper's 10–30° nose-down while walking, 5° more each side [E]. In space, not on the trunk: the
+# band is the cat's, and a trunk-relative one let c6b carry its nose 63° down once its trunk pitched.
+CARRIAGE = (math.radians(20.0), math.radians(15.0))
+# The head on the trunk (front trunk link), from rest, yaw and roll, rad: roll from the paper's 0 ± 10° in
+# space; yaw [E].
+NECK_MAX = tuple(math.radians(x) for x in (15.0, 10.0))
 # The head's yaw rate in space may also turn the cat toward its goal: the heading error spread over this, s [E].
 TURN_S = 1.0
 DOWN = 0.05
@@ -202,8 +203,12 @@ class Envs:
         }
         self.rear, self.front = spec.get("rear", 0), spec.get("front", 1)
         self.head = next((i for i, l in enumerate(L) if l["name"] == "head"), None)
-        # The head's limits now (`HEAD_RATE_MAX` then `NECK_MAX`); a trainer may loosen them and ramp them in.
-        self.head_lim = torch.tensor(HEAD_RATE_MAX + NECK_MAX, device=DEV)
+        # The head's limits now (`HEAD_RATE_MAX`, the carriage's half width, `NECK_MAX`); a trainer may loosen
+        # them and ramp them in.
+        self.head_lim = torch.tensor(HEAD_RATE_MAX + CARRIAGE[1:] + NECK_MAX, device=DEV)
+        if self.head is not None:
+            skull = next(sh for sh in L[self.head]["shapes"] if sh["kind"] == "capsule")["b"]
+            self.skull = torch.nn.functional.normalize(torch.tensor(skull, device=DEV), dim=0)
         self.stand = cat.stand
         self.k0 = cat.k
         # Paws: link, paw centre and com from the origin (rest axes).
@@ -553,7 +558,8 @@ class Envs:
             turn = torch.acos(((dx * fwd_t[:, 0] + dz * fwd_t[:, 2])
                                / torch.hypot(fwd_t[:, 0], fwd_t[:, 2]).clamp(min=1e-9)).clamp(-1, 1)) / TURN_S
             head_rate[:, 1] = (head_rate[:, 1] - turn).clamp(min=0.0)
-            rv[:, 0] = rv[:, 0] - NECK_PITCH_CENTRE
+            nose = rot(qh, self.skull.expand(self.n, 3))
+            rv[:, 0] = -torch.asin(nose[:, 1].clamp(-1, 1)) - CARRIAGE[0]  # the carriage's slot: nose-down, in space
             head_c = torch.cat([head_rate, rv.abs()], 1) - self.head_lim
         else:
             head_c = torch.full((self.n, 6), -1.0, device=DEV)
