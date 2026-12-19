@@ -46,6 +46,8 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
   softness from `GPU_CAT_SOLREF`. A control step's 8 substeps run as one captured CUDA graph (torch's
   capture with MuJoCo Warp's launches joined to it); `GPU_CAT_GRAPH=0` runs them eagerly (same results to
   the third decimal).
+- `cat_train.py`: learned-walk's PPO (their network, mirror maps and reward stages, imported) with
+  Constraints as Terminations on the GPU env's constraint measures (below); checkpoints in their format.
 - `run_learn.py <train|eval|play> args`: runs learned-walk's own script unchanged, its `Envs` swapped for
   the GPU one (`LEARN_DIR` points at their tools/learn).
 
@@ -167,7 +169,7 @@ of the time), 189 000 with the substeps captured as a CUDA graph (env 51 %): 15�
 
 ## The 31-body cat (18 Dec evening)
 
-The exporter builds the 31-body as learned-walk's env does (`Tree::anatomy31`, limbs at the stance's angles,
+The exporter builds the 31-body as learned-walk's env does (`Tree::anatomy31_tissue`, limbs at the stance's angles,
 the trunk's pelvis and thorax as rear and front, `Pad::cat` in the settings): 59 links (31 bodies and 28
 massless axis links), 58 driven joints, 4.0 kg; in MuJoCo 64 dofs and 46 geoms.
 
@@ -182,8 +184,26 @@ Equivalence against the ABA, 2 s from the spawn:
 | paw loads | within 0.003 body weights | within 0.003 body weights |
 
 The ABA's open-loop torque trace panics on the 31-body (NaN clamp bounds in the constraint solve), so that
-scenario is not compared. Not modelled on the GPU: the pad (MuJoCo's soft contact stands in) and passive
-tissue (body31's springs, not yet on main).
+scenario is not compared. Not modelled on the GPU: the pad (MuJoCo's soft contact stands in; the ABA's
+Hunt–Crossley pad sinks about 0.07 mm under a standing paw's 9.8 N, so both are near rigid).
+
+Passive tissue (the tissue tree, 19 Dec): each joint's spring k about rest, damper c and armature, as the
+exporter reports them, are MuJoCo's joint stiffness k, damping c + h·k (the ABA applies them implicitly, as
+MuJoCo's Euler integrator does damping) and added armature; 42 of the 58 joints carry tissue (spine, neck,
+tail). The stance hold's stiffness now comes from each link's own isometric cap (`link_cap`), as the Rust
+env's. Against the Rust tissue tree, 2 s: stand COM gap 0.7 mm, standtorque 0.7 mm, pitch 0.4°, hinge RMS
+0.1°, contact 100 %, loads within 0.004 body weights. Without the tissue on the GPU side the gap is 2.9 mm:
+the port is what closes it. The 18-body MJCF is byte-identical.
+
+The same policy judged on both tissue trees (learned-walk's `eval.py`, 20 cats × 30 s, noise 0.1 rad,
+`--body 31 --tau-ms 20 --friction 600 1200`):
+
+| w31a | Rust: falls, speed, duty LF RF LH RH | GPU: falls, speed, duty |
+|---|---|---|
+| best (trained on the tree without tissue) | 5, 0.419, .50 .54 .44 .54 | 2, 0.416, .48 .55 .42 .56 |
+| last | 20, 0.386 | 20, 0.389 |
+
+The GPU env now ranks policies as the Rust one does; the GPU is 2–3 falls kinder at the margin.
 
 Reward terms on random actions (64 cats × 40 control steps, the same args): every term within a few per cent
 of the Rust env's except power (+25 %) and saturation (0.037 against 0.019), the Hill-cap gaps known from the
@@ -197,6 +217,31 @@ envs, 16 threads): about 8×.
 Training: learned-walk's `train.py` from scratch, `--body 31 --tau-ms 20 --friction 600 1200`, reaches its
 walk stage in 90 iterations (2 min); by iteration 150 episodes last 9.8 s of 10 with 6 % falls. Without the
 20 ms action filter every episode falls in its first 0.15 s.
+
+## Constraints as Terminations (CaT)
+
+`cat_train.py` follows Chane-Sane et al., "CaT: Constraints as Terminations for Legged Locomotion" (2024):
+each constraint i gives c_i ≤ 0 when kept; a step's termination chance δ = max_i p_i^max · clip(c_i⁺ /
+c_i^max, 0, 1), c_i^max the running batch maximum (EMA 0.95 per iteration [E]); the reward (made non-negative
+by `--shift`, then clipped at 0) is scaled by 1 − δ and δ enters GAE as a soft done. Hard constraints have
+p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's soft range).
+
+| constraint | limit | kind | source and why |
+|---|---|---|---|
+| touch | no non-paw shape within 1.5 mm of the floor | hard | learned-walk's criterion "no body on floor"; 1.5 mm is the GPU's line for the ABA's 0.5 mm (g2 above) |
+| load, per paw | stride-averaged load ≥ 0.15 body weights | soft [E] | the standing ABA cat's paws carry 0.23–0.27 each; 0.15 over a stride rules out a leg carried or only tapped down |
+| stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
+| height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
+| pitch | ≤ 10° | soft [E] | as above |
+| roll | ≤ 8° | soft [E] | as above |
+| torque | delivered ≤ isometric cap (`link_cap`) | soft | the Hill caps box the drive; this keeps the policy off the box instead of living on it |
+
+The gait criteria (duty, footfall phases) stay out of the constraints: they are the judge's.
+
+On w31b's policy (tree without tissue), the share of steps violating: touch 7.5 %, roll 6.3 %, loads 0.2–0.4 %,
+pitch 0.1 %, stance, swing and height 0, torque 26 % (at most 1.47× the cap; the PD's demand would be
+97.5 %, so the measure is the delivered torque). On w31a best on the tissue tree: touch 9.3 %, roll 7.3 %,
+loads 0–2.6 %, height 0.7 %, pitch 0.4 %, torque 58 %.
 
 ## Commands
 

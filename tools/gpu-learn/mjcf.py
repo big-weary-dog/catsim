@@ -10,6 +10,11 @@ The ABA drive is implicit: its torque is k(θ_eq − θ) − (c + h·k)·θ̇⁺
 explicit law with the damping c + h·k and an added joint inertia h·(c + h·k) (its armature in the solver).
 Each hinge gets that armature at the stance hold's gains.
 
+A joint's passive tissue (the exporter's `passive`: spring k about rest, damper c, armature; the tissue tree's
+axial joints) is the engine's implicit −k·θ − (c + h·k)·θ̇: here MuJoCo's own joint stiffness k (explicit, about
+the rest angle, qpos0 = 0) and damping c + h·k, which the Euler integrator applies implicitly, plus the
+tissue's armature.
+
 A joint with several axes is, in the Rust tree, a chain of massless links at one origin; here it is one body
 carrying those joints in the chain's order (MuJoCo composes a body's joints parent first), so no body has
 zero mass. A link marked `slide` is a slide joint along its axis.
@@ -38,15 +43,21 @@ def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), cond
     out = []
 
     def joint(l, p):
-        arm = ""
+        arm, extra = 0.0, ""
         if armature and "k" in l:
             k = l["k"]
             c = k * model["hold_damping_s"]
-            arm = f' armature="{h * (c + h * k):.9g}"'
+            arm = h * (c + h * k)
+        tissue = l.get("passive") or {"k": 0.0, "c": 0.0, "armature": 0.0}
+        arm += tissue["armature"]
+        if tissue["k"] != 0.0 or tissue["c"] != 0.0:
+            extra += f' stiffness="{tissue["k"]:.9g}" damping="{tissue["c"] + h * tissue["k"]:.9g}"'
+        if arm > 0.0:
+            extra += f' armature="{arm:.9g}"'
         kind = "slide" if l.get("slide") else "hinge"
         out.append(
             f'{p}  <joint name={quoteattr(l["name"])} type="{kind}" axis="{fmt(l["axis"])}" '
-            f'range="{l["lo"]:.9g} {l["hi"]:.9g}" limited="true"{arm}/>'
+            f'range="{l["lo"]:.9g} {l["hi"]:.9g}" limited="true"{extra}/>'
         )
 
     def body(i, indent, chain=()):

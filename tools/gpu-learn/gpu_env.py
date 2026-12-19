@@ -1,5 +1,6 @@
 """learned-walk's env (src/physcat/learn/env.rs, the `physcat-learn-env` server) on MuJoCo Warp: the same
-observation (87), action (34), reward terms, resets and ends, served through the same `Envs` interface as
+observation and action (18-body: 87 and 34; `--body 31`: 251 and 116), reward terms, resets and ends, served
+through the same `Envs` interface as
 learned-walk's `tools/learn/train.py`, so its PPO, eval and play scripts run on the GPU env unchanged
 (`run_learn.py` swaps their `Envs` for this one).
 
@@ -13,6 +14,11 @@ Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - every body's mass and inertia × U(1 − m, 1 + m), `--dr-mass m`;
 - contact stiffness: solref time constant × U(1/s, s), `--dr-stiff s`;
 - action latency: the action applied 0 to `--dr-latency n` physics substeps late (480 Hz), per world.
+
+Constraints (`Envs.cons`, n × 17, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
+a non-paw shape under the touch line; each paw's stride-averaged load under `LOAD_MIN`; each paw's stance and
+swing over `PHASE_MAX_STRIDES` stride periods; trunk height, pitch and roll outside their bands; the delivered
+torque over the hinge's isometric cap. Measured before resets, so a world's last step counts.
 """
 
 import math
@@ -32,6 +38,18 @@ RANGE_RAD = 0.8
 HOLD_DAMPING_S = 0.03
 SWING_S = 0.15
 REACH_M = 0.15
+# The constraint measures (`Envs.cons`, one column each, satisfied at ≤ 0) for Constraints as Terminations
+# (`cat_train.py`): non-paw floor contact; per paw (LF RF LH RH) its load averaged over a stride under its
+# floor, its stance and its swing over their longest; the trunk's height, pitch and roll outside their bands;
+# the delivered torque over the hinge's own isometric cap (`caps::link_cap`).
+LEGS = ["LF", "RF", "LH", "RH"]
+CONS = (["touch"] + [f"load_{l}" for l in LEGS] + [f"stance_{l}" for l in LEGS] + [f"swing_{l}" for l in LEGS]
+        + ["height", "pitch", "roll", "torque"])
+LOAD_MIN = 0.15            # body weights, each paw, averaged over a stride [E]
+PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride periods
+HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
+PITCH_MAX = math.radians(10.0)  # [E]
+ROLL_MAX = math.radians(8.0)    # [E]
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
@@ -139,13 +157,17 @@ class Envs:
             "hinges": [L[i]["name"] for i in cat.hinges],
             "parents": [-1 if l["parent"] is None else l["parent"] for l in L],
             "paws": paws, "coms": [[c - o for c, o in zip(l["com"], l["origin"])] for l in L],
-            "engine": "mujoco_warp", "body": 31 if body31 else 18,
+            "engine": "mujoco_warp", "constraints": CONS, "body": 31 if body31 else 18,
             "mirror": [L[i].get("mirror", 1.0) for i in cat.hinges],
             "trunk": [spec.get("rear", 0), spec.get("front", 1)], "paw_links": [p["link"] for p in spec["paws"]],
         }
         self.rear, self.front = spec.get("rear", 0), spec.get("front", 1)
         self.stand = cat.stand
         self.k0 = cat.k
+        # Each hinge's own isometric caps, down and up (N·m; the exporter's `cap`: `caps::link_cap`).
+        inf = float("inf")
+        self.cap_dn = torch.tensor([L[i].get("cap", [inf, inf])[0] for i in cat.hinges], device=DEV)
+        self.cap_up = torch.tensor([L[i].get("cap", [inf, inf])[1] for i in cat.hinges], device=DEV)
         # Paws: link, paw centre and com from the origin (rest axes).
         self.paw_link = [p["link"] for p in spec["paws"]]
         self.paw_off = torch.tensor([p["paw"] for p in spec["paws"]], device=DEV, dtype=torch.float32)
@@ -197,6 +219,10 @@ class Envs:
         self.rows = torch.arange(n, device=DEV)
         self.a_in = z(n, self.na)
         self.out_power, self.out_sat, self.out_worst = z(n), z(n), z(n)
+        self.out_demand = z(n)
+        self.stance_t = z(n, 4)
+        self.load_avg = torch.full((n, 4), 0.25, device=DEV)
+        self.cons = z(n, len(CONS))
         self.graph = None
         # Goals: the asked one (x, z; NaN with none), its index, how many reached, and the course's first
         # max(course, 1) goals as drawn; the asked speed's next draw (control step, `--speed-hold`).
@@ -248,6 +274,8 @@ class Envs:
             self.solref_t[idx, :, 0] = self.solref0[:, 0] * s.unsqueeze(1)
             self.latency[idx] = torch.randint(0, self.dr_latency + 1, (m,), device=DEV, generator=self.gen)
         self.air[idx] = 0
+        self.stance_t[idx] = 0
+        self.load_avg[idx] = 0.25
         self.was_down[idx] = True
         self.speed_until[idx] = self._hold(self.t[idx])
         self.goal_i[idx] = 0
@@ -360,7 +388,7 @@ class Envs:
         in-place updates of fixed tensors, so it can be captured as one CUDA graph."""
         c, H, a = self.cat, self.H, self.a_in
         follow = 1.0 - math.exp(-self.h / self.tau) if self.tau > 0 else 1.0
-        self.out_power.zero_(), self.out_sat.zero_(), self.out_worst.zero_()
+        self.out_power.zero_(), self.out_sat.zero_(), self.out_worst.zero_(), self.out_demand.zero_()
         for _ in range(self.subs):
             # Latency: the action applied this many substeps late (a queue of the last ones).
             if self.dr_latency > 0:
@@ -373,6 +401,9 @@ class Envs:
             eq = torch.maximum(torch.minimum(self.stand + RANGE_RAD * self.active[:, :H], c.hi), c.lo)
             k = self.k0 * (1.0 + 0.75 * self.active[:, H:])
             c.apply(c.pd(eq, k, k * HOLD_DAMPING_S))
+            # The delivered (Hill-capped) torque over the hinge's isometric cap: above 1 only lengthening.
+            over = c.tau.abs() / torch.where(c.tau >= 0, self.cap_up, self.cap_dn)
+            torch.maximum(self.out_demand, over.max(1).values, out=self.out_demand)
             c.step()
             _, w = c.angles()
             self.out_power += (c.tau * w).abs().sum(1)
@@ -442,6 +473,25 @@ class Envs:
         slip = (hs * down).sum(1)
         td = down & ~self.was_down
         air = ((torch.minimum(self.air, swing_max) - SWING_S) * td).sum(1)
+        # The constraint measures before this step's resets (`CONS`), from the stride's own period.
+        period = (1.0 / f).unsqueeze(1)
+        stance_t = torch.where(down, self.stance_t + self.dt_ctrl, torch.zeros_like(self.stance_t))
+        self.load_avg += (loads - self.load_avg) * torch.clamp(self.dt_ctrl / period, max=1.0)
+        fwd_t = a1 - a0
+        pitch = torch.atan2(fwd_t[:, 1], torch.hypot(fwd_t[:, 0], fwd_t[:, 2]))
+        side = rot(q1, torch.tensor([1.0, 0.0, 0.0], device=DEV).expand_as(at))
+        roll = torch.asin(side[:, 1].clamp(-1, 1))
+        self.cons = torch.cat([
+            touch.float().unsqueeze(1),
+            LOAD_MIN - self.load_avg,
+            stance_t - PHASE_MAX_STRIDES * period,
+            torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl) - PHASE_MAX_STRIDES * period,
+            torch.maximum(HEIGHT_BAND[0] - height, height - HEIGHT_BAND[1]).unsqueeze(1),
+            (pitch.abs() - PITCH_MAX).unsqueeze(1),
+            (roll.abs() - ROLL_MAX).unsqueeze(1),
+            (self.out_demand - 1.0).unsqueeze(1),
+        ], 1)
+        self.stance_t = stance_t
         self.air = torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl)
         self.was_down = down
         fwd = a1 - a0

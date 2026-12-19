@@ -1,8 +1,9 @@
 //! catsim-gpu-export: what the GPU env (`tools/gpu-learn`) is built from, read from the shipped ABA cat
 //! through `catsim::bench` only, so the MJCF stays in sync with the Rust model.
 //!
-//! The cat is the 18-body (`Tree::cat`) or, after `--body 31`, the 31-body (`Tree::anatomy31`: a three-axis
-//! spine, neck, head and tail on the game's paw pads), built as learned-walk's env builds it (`Cat::new`).
+//! The cat is the 18-body (`Tree::cat`) or, after `--body 31`, the 31-body (`Tree::anatomy31_tissue`: a
+//! three-axis spine, neck, head and tail with their passive tissue, on the game's paw pads), built as the
+//! learning env builds it (`Cat::new`).
 //!
 //! - `model <out.json>`: the tree (links, masses, inertias, joint axes, kinds and ranges, collision shapes
 //!   with their friction against the ground), the standing angles and spawn, each driven joint's group and
@@ -21,7 +22,7 @@ use std::f64::consts::TAU;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
-    AbaCat, BODY, Command, DROP_M, Group, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, strength,
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, link_cap,
 };
 use serde_json::{Value, json};
 
@@ -77,7 +78,7 @@ impl Cat {
         let root = (pose[0].0 + Vec3::Y * (DROP_M - lowest), pose[0].1);
         let segment = |name: &str| body.segments.iter().position(|s| s.name == name);
         let (aba, angles) = if body31 {
-            let tree = Tree::anatomy31();
+            let tree = Tree::anatomy31_tissue();
             let angles: Vec<f32> = tree
                 .links
                 .iter()
@@ -100,7 +101,9 @@ impl Cat {
         let hinges: Vec<usize> = (0..tree.links.len())
             .filter(|&i| aba.groups[i].is_some())
             .collect();
-        let k = aba.groups.iter().map(|g| g.map_or(0.0, hold_k)).collect();
+        let k = (0..tree.links.len())
+            .map(|i| aba.groups[i].map_or(0.0, |_| hold_k(tree, i)))
+            .collect();
         let link = |name: &str| tree.index(name).unwrap_or_else(|| panic!("no link {name}"));
         let (rear, front) = if body31 {
             (link("pelvis"), link("thorax_2"))
@@ -141,10 +144,11 @@ impl Cat {
     }
 }
 
-/// The stance hold's stiffness for a joint of `group`, N·m/rad.
-fn hold_k(group: Group) -> f64 {
-    let s = strength(group);
-    HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max)
+/// The stance hold's stiffness for link `i`, N·m/rad: per N·m of its mean isometric cap (`link_cap`), as
+/// the learning env's.
+fn hold_k(tree: &Tree, i: usize) -> f64 {
+    let [down, up] = link_cap(tree, i).expect("a driven joint has caps");
+    HOLD_STIFFNESS * 0.5 * (down + up)
 }
 
 /// The open-loop torque on driven joint number `j` of stance stiffness `k` at time `t`, N·m: a sine at a
@@ -194,6 +198,8 @@ fn model(body31: bool, out: &str) {
         });
         if l.parent.is_some() {
             link["mirror"] = json!(mirror[i]);
+            let p = l.passive;
+            link["passive"] = json!({"k": p.k, "c": p.c, "armature": p.armature});
         }
         if let Some(group) = cat.groups[i] {
             let n = ((l.hi - l.lo + 2.0 * ANGLE_MARGIN) / ANGLE_STEP).ceil() as usize + 1;
@@ -213,6 +219,7 @@ fn model(body31: bool, out: &str) {
                 down.push(d);
                 up.push(u);
             }
+            link["cap"] = json!(link_cap(&cat.aba.tree, i).expect("a driven joint has caps"));
             link["group"] = json!(format!("{group:?}"));
             link["k"] = json!(me.k[i]);
             link["caps"] = json!({"theta0": theta0, "theta_step": step,
