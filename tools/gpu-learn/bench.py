@@ -32,20 +32,18 @@ def run(model, n, reps, graph):
     torch.cuda.synchronize()
     g = None
     if graph:
-        with wp.ScopedCapture() as cap:
-            control()
-        g = cap.graph
+        g = sim.capture(control, cat.state())
     torch.cuda.synchronize()
     t0 = time.time()
     falls = 0
     for _ in range(reps):
         eq.add_(0.02 * torch.randn_like(eq)).clamp_(cat.lo, cat.hi)
         if g is not None:
-            wp.capture_launch(g)
+            g.replay()
         else:
             control()
         cat.forward()
-        a0, _ = cat.body(0)
+        a0, _ = cat.body(cat.spec.get("rear", 0))
         down = a0[:, 1] < 0.6 * cat.stand_height
         falls += int(down.sum())
         cat.reset(down)

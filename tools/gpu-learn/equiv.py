@@ -41,8 +41,8 @@ def gpu_series(model, scenario, steps, **kw):
 
     def record(t):
         cat.forward()
-        a0, _ = cat.body(0)
-        a1, r1 = cat.body(1)
+        a0, _ = cat.body(cat.spec.get("rear", 0))
+        a1, r1 = cat.body(cat.spec.get("front", 1))
         p, ro = sim.pitch_roll(r1)
         out["t"].append(t)
         out["com"].append(cat.com()[0].tolist())
@@ -139,10 +139,11 @@ def main():
     ap.add_argument("--solref", type=float, nargs=2, default=[0.005, 1.0])
     ap.add_argument("--iterations", type=int, default=20)
     ap.add_argument("--ls-iterations", type=int, default=10)
+    ap.add_argument("--scenarios", nargs="+", default=["stand", "torque", "standtorque"])
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     report = {"solref": args.solref, "iterations": args.iterations}
-    scens = ["stand", "torque", "standtorque"]
+    scens = args.scenarios
     for scen in scens:
         a = rust_series(os.path.join(args.traces, f"{scen}.json"))
         steps = len(a["t"]) - 1

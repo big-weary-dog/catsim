@@ -3,8 +3,8 @@ observation (87), action (34), reward terms, resets and ends, served through the
 learned-walk's `tools/learn/train.py`, so its PPO, eval and play scripts run on the GPU env unchanged
 (`run_learn.py` swaps their `Envs` for this one).
 
-Not ported: goals and courses (`--goals`, `--course`, `--goal-arc`), `--speed-hold`: asking for them is an
-error. `--sweeps` is the ABA solve's and is ignored here. The torque self-check (`C`) is exact by
+Goals and courses (`--goals`, `--course`, `--goal-arc`) and `--speed-hold` are the Rust env's, drawn from this
+env's own generator (so the same seed gives other goals than the Rust env's). `--sweeps` is the ABA solve's and is ignored here. The torque self-check (`C`) is exact by
 construction (the env boxes every torque at its cap), so it reports the worst delivered/cap ratio (≤ 1) and no
 over-cap steps; outside forces are 0 (only `qfrc_applied` at the hinges is ever written).
 
@@ -31,11 +31,15 @@ DECIMATION = 4
 RANGE_RAD = 0.8
 HOLD_DAMPING_S = 0.03
 SWING_S = 0.15
+REACH_M = 0.15
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
-MODEL = os.environ.get("GPU_CAT_MODEL", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                     "..", "..", ".scratch", "gpu", "model.json"))
+SCRATCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".scratch")
+# The exporter's model (`catsim-gpu-export [--body 31] model`): `GPU_CAT_MODEL`, or `GPU_CAT_MODEL31` with
+# `--body 31`, else the scratch copies.
+MODEL = os.environ.get("GPU_CAT_MODEL", os.path.join(SCRATCH, "gpu", "model.json"))
+MODEL31 = os.environ.get("GPU_CAT_MODEL31", os.path.join(SCRATCH, "gpu31", "model.json"))
 
 
 def stride_hz(v):
@@ -89,8 +93,6 @@ class Envs:
 
     def __init__(self, n, threads=0, seed=1, binary=None, extra=()):
         extra = list(extra)
-        for bad in ("--goals", "--course", "--goal-arc", "--speed-hold"):
-            assert bad not in extra, f"gpu_env: {bad} is not ported"
         self.n = n
         self.episode = int(arg(extra, "--episode", 600))
         self.noise = arg(extra, "--noise", 30) / 1000.0
@@ -101,6 +103,10 @@ class Envs:
         self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
         self.speeds = pair(extra, "--speeds")
+        self.speed_hold = pair(extra, "--speed-hold")
+        self.goal_range = pair(extra, "--goals")
+        self.course_len = int(arg(extra, "--course", 0))
+        self.goal_arc = math.radians(arg(extra, "--goal-arc", 360))
         self.dr = "--dr" in extra
         self.dr_mass = arg(extra, "--dr-mass", 0.0)
         self.dr_stiff = arg(extra, "--dr-stiff", 1.0)
@@ -110,7 +116,8 @@ class Envs:
         batch = ["geom_friction", "geom_solref", "body_mass", "body_inertia"]
         # Contact softness: MuJoCo's solref (time constant s, damping ratio), `GPU_CAT_SOLREF` "0.005 1".
         solref = tuple(float(x) for x in os.environ.get("GPU_CAT_SOLREF", "0.005 1").split())
-        cat = sim.Cat(MODEL, n, batch=batch, solref=solref)
+        body31 = int(arg(extra, "--body", 18)) == 31
+        cat = sim.Cat(MODEL31 if body31 else MODEL, n, batch=batch, solref=solref)
         self.cat = cat
         spec = cat.spec
         L = spec["links"]
@@ -132,8 +139,11 @@ class Envs:
             "hinges": [L[i]["name"] for i in cat.hinges],
             "parents": [-1 if l["parent"] is None else l["parent"] for l in L],
             "paws": paws, "coms": [[c - o for c, o in zip(l["com"], l["origin"])] for l in L],
-            "engine": "mujoco_warp",
+            "engine": "mujoco_warp", "body": 31 if body31 else 18,
+            "mirror": [L[i].get("mirror", 1.0) for i in cat.hinges],
+            "trunk": [spec.get("rear", 0), spec.get("front", 1)], "paw_links": [p["link"] for p in spec["paws"]],
         }
+        self.rear, self.front = spec.get("rear", 0), spec.get("front", 1)
         self.stand = cat.stand
         self.k0 = cat.k
         # Paws: link, paw centre and com from the origin (rest axes).
@@ -147,7 +157,7 @@ class Envs:
             b = mjm.geom_bodyid[g]
             if b == 0 or cat.paw_lut[g].item() >= 0:
                 continue
-            link = cat.body_of.index(b)
+            link = next(i for i, l in enumerate(L) if cat.body_of[i] == b and l["mass"] > 0)
             self.np_geoms.append(g)
             self.np_caps.append(mjm.geom_type[g] == 3)
             self.np_carries.append(any(s["paw"] is not None for s in L[link]["shapes"]))
@@ -188,6 +198,13 @@ class Envs:
         self.a_in = z(n, self.na)
         self.out_power, self.out_sat, self.out_worst = z(n), z(n), z(n)
         self.graph = None
+        # Goals: the asked one (x, z; NaN with none), its index, how many reached, and the course's first
+        # max(course, 1) goals as drawn; the asked speed's next draw (control step, `--speed-hold`).
+        self.goal = torch.full((n, 2), math.nan, device=DEV)
+        self.goal_i = torch.zeros(n, dtype=torch.long, device=DEV)
+        self.reached = torch.zeros(n, dtype=torch.long, device=DEV)
+        self.course_xz = torch.full((n, max(self.course_len, 1), 2), math.nan, device=DEV)
+        self.speed_until = torch.full((n,), 2 ** 62, dtype=torch.long, device=DEV)
 
     # --- helpers ---------------------------------------------------------------------------------------
     def _u(self, *shape):
@@ -197,10 +214,10 @@ class Envs:
         c = self.cat
         c.forward()
         self.loads = c.paw_loads()
-        a0, q0 = c.body(0)
-        a1, q1 = c.body(1)
-        v0, _ = c.com_vel(0)
-        v1, w1 = c.com_vel(1)
+        a0, q0 = c.body(self.rear)
+        a1, q1 = c.body(self.front)
+        v0, _ = c.com_vel(self.rear)
+        v1, w1 = c.com_vel(self.front)
         return a0, a1, q1, (v0 + v1) * 0.5, w1
 
     def _reset(self, mask):
@@ -232,6 +249,66 @@ class Envs:
             self.latency[idx] = torch.randint(0, self.dr_latency + 1, (m,), device=DEV, generator=self.gen)
         self.air[idx] = 0
         self.was_down[idx] = True
+        self.speed_until[idx] = self._hold(self.t[idx])
+        self.goal_i[idx] = 0
+        self.reached[idx] = 0
+        self.goal[idx] = math.nan
+        self.course_xz[idx] = math.nan
+        if self.goal_range is not None:
+            a0, _ = c.body(self.rear)
+            a1, _ = c.body(self.front)
+            at = ((a0 + a1) * 0.5)[idx]
+            frm = at[:, [0, 2]]
+            bearing = torch.zeros(m, device=DEV)
+            for i in range(max(self.course_len, 1)):
+                to = self._draw_goal(frm, bearing)
+                self.course_xz[idx, i] = to
+                bearing = torch.atan2(to[:, 0] - frm[:, 0], -(to[:, 1] - frm[:, 1]))
+                frm = to
+            self.goal[idx] = self.course_xz[idx, 0]
+
+    def _hold(self, t):
+        """The control step to draw the asked speed again at: a hold drawn in `--speed-hold` from `t`, or never."""
+        if self.speeds is None or self.speed_hold is None:
+            return torch.full_like(t, 2 ** 62)
+        lo, hi = self.speed_hold
+        s = lo + (hi - lo) * self._u(t.numel())
+        return t + torch.clamp(torch.round(s / self.dt_ctrl), min=1).long()
+
+    def _draw_goal(self, frm, facing):
+        """A goal `--goals` (m, uniform) from `frm` (N × [x, z]), its bearing uniform within the arc of `facing`
+        (bearings from −Z towards +X, rad)."""
+        lo, hi = self.goal_range
+        m = frm.shape[0]
+        d = lo + (hi - lo) * self._u(m)
+        a = facing + self.goal_arc * (self._u(m) - 0.5)
+        return frm + torch.stack([torch.sin(a), -torch.cos(a)], 1) * d.unsqueeze(1)
+
+    def _asked(self, at):
+        """The asked heading on the floor (unit x, z): to the asked goal, else the start's (−Z)."""
+        d = self.goal - at[:, [0, 2]]
+        ln = torch.hypot(d[:, 0], d[:, 1])
+        ok = torch.isfinite(ln) & (ln > 0)
+        d = d / torch.where(ok, ln, torch.ones_like(ln)).unsqueeze(1)
+        return torch.where(ok.unsqueeze(1), d, torch.tensor([0.0, -1.0], device=DEV))
+
+    def _reach(self, at, fwd):
+        """Moves each env on to its next goal if the asked one is reached; whether it was."""
+        dist = torch.hypot(self.goal[:, 0] - at[:, 0], self.goal[:, 1] - at[:, 2])
+        hit = torch.isfinite(dist) & (dist <= REACH_M)
+        if not bool(hit.any()):
+            return hit
+        idx = hit.nonzero().squeeze(-1)
+        self.reached[idx] += 1
+        self.goal_i[idx] += 1
+        if self.course_len == 0:
+            facing = torch.atan2(fwd[idx, 0], -fwd[idx, 2])
+            self.goal[idx] = self._draw_goal(self.goal[idx], facing)
+        else:
+            i = self.goal_i[idx]
+            nxt = self.course_xz[idx, i.clamp(max=self.course_len - 1)]
+            self.goal[idx] = torch.where((i < self.course_len).unsqueeze(1), nxt, torch.full_like(nxt, math.nan))
+        return hit
 
     def _obs(self, st):
         a0, a1, q1, v, w = st
@@ -244,7 +321,8 @@ class Envs:
         p = self.phase * 2 * math.pi
         fwd = a1 - a0
         ln = torch.clamp(torch.hypot(fwd[:, 0], fwd[:, 2]), min=1e-9)
-        dx, dz = 0.0, -1.0
+        d = self._asked(at)
+        dx, dz = d[:, 0], d[:, 1]
         o = torch.cat([
             g, vb, wb * 0.3, ((at[:, 1] - self.cat.stand_height) * 10.0).unsqueeze(1),
             th - self.stand, thd * 0.1, self.loads.clamp(max=2.0),
@@ -303,30 +381,8 @@ class Envs:
         self.out_power /= self.subs
 
     def _capture(self):
-        """`_substeps` as a CUDA graph (torch's capture, MuJoCo Warp launched on torch's stream): one launch
-        per control step in place of hundreds."""
-        side = torch.cuda.Stream()
-        side.wait_stream(torch.cuda.current_stream())
-        saved = [x.clone() for x in self._graph_state()]
-        with torch.cuda.stream(side), wp.ScopedStream(wp.stream_from_torch(side)):
-            for _ in range(2):
-                self._substeps()  # warm-up: loads every kernel and torch's buffers
-        torch.cuda.current_stream().wait_stream(side)
-        g = torch.cuda.CUDAGraph()
-        ws = wp.stream_from_torch(side)
-        with wp.ScopedStream(ws, sync_enter=False, sync_exit=False), \
-                torch.cuda.graph(g, stream=side, capture_error_mode="thread_local"):
-            wp.capture_begin(stream=ws, external=True)  # Warp's allocations join torch's capture
-            self._substeps()
-            wp.capture_end(stream=ws)
-        for x, v in zip(self._graph_state(), saved):
-            x.copy_(v)  # undo the warm-up and capture steps
-        return g
-
-    def _graph_state(self):
-        c = self.cat
-        return [self.active, self.queue, c.qpos, c.qvel, c.qfrc, wp.to_torch(c.d.qacc_warmstart),
-                wp.to_torch(c.d.time)]
+        """`_substeps` as one CUDA graph: one launch per control step in place of hundreds."""
+        return sim.capture(self._substeps, [self.active, self.queue, *self.cat.state()])
 
     def step_t(self, actions):
         """One control step on tensors: returns obs, terms, flags (torch, on the GPU)."""
@@ -350,12 +406,20 @@ class Envs:
         rate = ((a - self.last) ** 2).sum(1)
         self.last = a
         self.t += 1
+        if self.speeds is not None and self.speed_hold is not None:
+            due = self.t >= self.speed_until
+            if bool(due.any()):
+                idx = due.nonzero().squeeze(-1)
+                lo, hi = self.speeds
+                self.v_ask[idx] = lo + (hi - lo) * self._u(idx.numel())
+                self.speed_until[idx] = self._hold(self.t[idx])
         f, off, duty = gait(self.v_ask)
         self.phase = torch.frac(self.phase + f * self.dt_ctrl)
         a0, a1, q1, vel, w1 = st
         at = (a0 + a1) * 0.5
         up = rot(q1, torch.tensor([0.0, 1.0, 0.0], device=DEV).expand_as(at))[:, 1]
-        dx, dz = 0.0, -1.0
+        d = self._asked(at)
+        dx, dz = d[:, 0], d[:, 1]
         vx, vz = dx * vel[:, 0] + dz * vel[:, 2], dx * vel[:, 2] - dz * vel[:, 0]
         height = at[:, 1] / c.stand_height
         loads = self.loads
@@ -382,8 +446,9 @@ class Envs:
         self.was_down = down
         fwd = a1 - a0
         heading = (dx * fwd[:, 0] + dz * fwd[:, 2]) / torch.clamp(torch.hypot(fwd[:, 0], fwd[:, 2]), min=1e-9)
+        reached = self._reach(at, fwd).float() if self.goal_range is not None else torch.zeros_like(vx)
         terms = torch.stack([vx, vz, height, up, power, rate, w1[:, 1], sat, ok, self.v_ask, slip, air, heading,
-                             stance_speed, swing_load, torch.zeros_like(vx), touch.float(),
+                             stance_speed, swing_load, reached, touch.float(),
                              torch.zeros_like(vx)], 1)
         self.checked += self.n * H * self.subs
         self.steps += self.n
@@ -406,6 +471,18 @@ class Envs:
                         self.clearance], dtype=np.float32)
         self.worst, self.checked, self.steps, self.touch_steps, self.clearance = 0.0, 0, 0, 0, math.inf
         return out
+
+    def goals(self):
+        """Each env's asked goal: [x, z, index, reached]; x, z NaN with none."""
+        g = torch.cat([self.goal, self.goal_i.unsqueeze(1).float(), self.reached.unsqueeze(1).float()], 1)
+        return g.cpu().numpy()
+
+    def course(self, length):
+        """Each env's course goals (N × length × [x, z]), NaN where not drawn."""
+        out = torch.full((self.n, length, 2), math.nan, device=DEV)
+        k = min(length, self.course_xz.shape[1])
+        out[:, :k] = self.course_xz[:, :k]
+        return out.cpu().numpy()
 
     def gait(self):
         f, off, duty = gait(self.v_ask)
