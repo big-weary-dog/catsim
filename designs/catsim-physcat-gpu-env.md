@@ -46,13 +46,20 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
   softness from `GPU_CAT_SOLREF`. A control step's 8 substeps run as one captured CUDA graph (torch's
   capture with MuJoCo Warp's launches joined to it); `GPU_CAT_GRAPH=0` runs them eagerly (same results to
   the third decimal).
-- `cat_train.py`: learned-walk's PPO (their network, mirror maps and reward stages, imported) with
-  Constraints as Terminations on the GPU env's constraint measures (below); checkpoints in their format.
+- `cat_train.py`: learned-walk's PPO (their network and mirror maps, imported) with Constraints as
+  Terminations on the GPU env's constraint measures (below); its own reward (learned-walk's terms, every
+  weight in the stage; the defaults are learned-walk's, so their stages give the same reward); checkpoints in
+  their format.
 - `exam_watch.py <run>`: judges a run while it trains: every 20 min it snapshots `last.pt` and runs
   learned-walk's exam on the Rust env (20 cats × 30 s, noise 0.1 rad, 7 pass items and 2 gait items), keeps
   the snapshot passing most items (ties: lower gait error) as `exam-best.pt`, and stops the trainer when the
   exam passes or after 3 snapshots without a gain. `best.pt` (seconds × speed) is blind to gait; use
-  `exam-best.pt`.
+  `exam-best.pt`. Each exam also runs `exam_measures.py`, and its numbers go into `exam.jsonl` and the log line.
+- `exam_measures.py <ckpt>`: what the exam's items do not see, on the same Rust env, cats and noise: the
+  head's rate in space (pitch, yaw, roll about the trunk's heading; median and p90) and its nose-down carriage,
+  step width fore and hind (left to right paw across the heading while both are loaded; reference 32–35 and
+  25–28 mm), swing paw clearance fore and hind, and the share of hinge-steps at their Hill cap. It measures
+  only and does not pass or fail anything.
 - `run_learn.py <train|eval|play> args`: runs learned-walk's own script unchanged, its `Envs` swapped for
   the GPU one (`LEARN_DIR` points at their tools/learn).
 
@@ -227,18 +234,23 @@ walk stage in 90 iterations (2 min); by iteration 150 episodes last 9.8 s of 10 
 
 `cat_train.py` follows Chane-Sane et al., "CaT: Constraints as Terminations for Legged Locomotion" (2024):
 each constraint i gives c_i ≤ 0 when kept; a step's termination chance δ = max_i p_i^max · clip(c_i⁺ /
-c_i^max, 0, 1), c_i^max the running batch maximum (EMA 0.95 per iteration [E]); the reward (made non-negative
+c_i^max, 0, 1), c_i^max a running reference (EMA 0.95 per iteration [E]); the reward (made non-negative
 by `--shift`, then clipped at 0) is scaled by 1 − δ and δ enters GAE as a soft done. Hard constraints have
 p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's soft range).
+
+Deviation from the paper: c_i^max is the batch's 99th percentile over the violating steps, not its maximum
+(since c6). With the maximum, one rare huge violation (a cat tumbling, a clearance of −20 mm) set c^max, and
+every ordinary violation then scaled to a δ near zero. c5's clearance and touch c^max sat 10–50× above their
+typical violations, so those constraints cut almost nothing.
 
 | constraint | limit | kind | source and why |
 |---|---|---|---|
 | touch | no non-paw shape within 1.5 mm of the floor (measure: mm under that line) | soft (hard cut every return short: see below) | learned-walk's criterion "no body on floor"; 1.5 mm is the GPU's line for the ABA's 0.5 mm (g2 above) |
 | load, per paw | stride-averaged load ≥ 0.15 body weights | soft [E] | the standing ABA cat's paws carry 0.23–0.27 each; 0.15 over a stride rules out a leg carried or only tapped down |
 | stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
-| clearance | lowest link without a paw ≥ 5 mm over the floor (measure: mm under) | soft | the exam's own "no body on floor" line (learned-walk's `eval.py`); `touch` is the exam's contact count |
-| head rate in space, pitch yaw roll | ≤ 50, 60, 30 °/s | soft | Zubair et al. 2016 ("Head movement during walking in the cat", Neuroscience 332, PMC4986613; three cats at 0.5–0.65 m/s): maximal head pitch velocity 20–50 °/s; roll oscillates 1.5–3° per stride, so about 30 °/s at the ~3 Hz step [E]; yaw has no number there and steering to goals needs some [E] |
-| head on trunk, pitch yaw roll | within 15°, 15°, 10° of rest | soft | the same paper reports the head in space only: 10–30° nose-down (pitch: half that spread) and roll within 0 ± 10°; yaw [E]. Head-on-trunk is the owner's ask: the cat must not balance by swinging its head |
+| clearance | lowest link without a paw ≥ 5 mm over the floor (measure: mm under); `--clear-mm` sets the line (c6b: 7) | soft | the exam's own "no body on floor" line (learned-walk's `eval.py`); `touch` is the exam's contact count |
+| head rate in space, pitch yaw roll | ≤ 50, 60, 30 °/s | soft | Zubair et al. 2016 ("Head movement during walking in the cat", Neuroscience 332, PMC4986613; three cats at 0.5–0.65 m/s): maximal head pitch velocity 20–50 °/s; roll oscillates 1.5–3° per stride, so about 30 °/s at the ~3 Hz step [E]; yaw has no number there and steering to goals needs some [E]. Since c6 the yaw limit is raised by the turn the goal asks (the heading error over 1 s [E]). The audit found a 0.5 m turn at 0.4 m/s is already 46 °/s of body yaw |
+| head on trunk, pitch yaw roll | pitch −7° to +20° from rest (nose up positive), yaw 15°, roll 10° | soft | the same paper reports the head in space only: 10–30° nose-down, and roll within 0 ± 10°; yaw [E]. At rest the skull points 28° nose-down, the low end of that carriage, so since c6 the pitch band is asymmetric: to 35° nose-down and to 8° nose-down (the paper's spread plus a few degrees [E]; c5 used ±15° about rest). Head-on-trunk is the owner's ask: the cat must not balance by swinging its head |
 | height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
 | pitch | ≤ 10° | soft [E] | as above |
 | roll | ≤ 8° | soft [E] | as above |
@@ -252,6 +264,35 @@ pitch 0.1 %, stance, swing and height 0. On w31a best on the tissue tree: touch 
 0–2.6 %, height 0.7 %, pitch 0.4 %. On c5's exam-best (before the head constraints): head rate over its limit in 75 % (pitch), 78 % (yaw)
 and 99 % (roll) of steps, the head off the trunk's band in 89–100 %: median roll rate about 400 °/s. A standing
 cat holds every head measure inside its limit, so this is the walk swinging the head for balance.
+
+## c6: the audit's reward, from c5 (19 Dec)
+
+The reward audit (`reports/reward-audit/reward-audit.md`) weighed every term against the exam, the gait table
+and what is cat-like. c6's stage, term by term:
+
+| term | c5 | c6 | why |
+|---|---|---|---|
+| alive | 0.5 | 1.5 | upright and height folded in. Both were constants (std 0.006 and 0.016) once the pitch, roll and height constraints held posture. CaT needs a non-negative reward to cut |
+| upright, height | 0.5, 0.5 | 0 | as above: the pitch, roll and height constraints own them |
+| track, pull, vz, heading, reach, act_rate, periodic, style | 1, 1, 1, 2, 30, 0.15, 1, 3 | unchanged | live and not in conflict. pull is the only speed gradient near v\*. periodic's stance half pulls duty up toward the table. style is how the gait table enters (the clock phases change in c7, not here) |
+| power | 0.02 | 0.02 | the only effort term. First measure which hinges sit at the cap (now in `exam_measures`) |
+| yaw_rate | 0.2 | 0 | conflicts with steering to goals, and penalises the thorax's yaw at stride frequency |
+| slip | 1 | 0 | stance_speed and swing_load already cover a planted paw sliding. slip's only distinct effect pays an early lift, one of the terms that held every duty below the table |
+| air | 5 | 0 | pays any duty at or below the table and less above it, so with scatter it pushes duty low. contact_ok pays the table's swing timing both ways |
+| touch | 1 | 0 | the touch and clearance constraints own it, graded |
+| cap | 60 | 0 | dead on the GPU: the env boxes every torque at its cap |
+| track_rel | 0.3 | dropped | a no-op at 0.4 m/s (0.3 × 0.4 is under the 0.25 floor) |
+
+Two runs from c5's exam-best (it 5350), 3 h each, with shift 0.3, 50 critic-only iterations, the noise ramp
+30 → 150 mrad over 3 000 iterations, and pushes of 0.25 m/s every 2–5 s:
+
+- c6a: the reward cut only. The head and clearance constraints are skipped (`--skip head_,neck_,clearance`),
+  so the reward's effect can be read alone.
+- c6b: c6a plus the head constraints, their limits ramped from where c5 holds its head (`--head-from 0.9`),
+  and the clearance constraint with a 7 mm line. The exam's line is 5 mm, and soft p^max 0.25 will not hold a
+  single dip out of 20 cats × 30 s, so training keeps a 2 mm margin, as touch keeps one.
+
+Results go in the hourly log (`exam_watch`); they are summed up here when the runs end.
 
 ## Commands
 
