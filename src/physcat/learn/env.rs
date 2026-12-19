@@ -1,5 +1,7 @@
-//! physcat-learn-env: many headless 18-body ABA cats stepped in parallel for a learned walk, served to a
-//! Python PPO trainer (`tools/learn`) over stdin/stdout as raw little-endian f32 arrays.
+//! physcat-learn-env: many headless ABA cats stepped in parallel for a learned walk, served to a Python PPO
+//! trainer (`tools/learn`) over stdin/stdout as raw little-endian f32 arrays. The cat is the 18-body
+//! (`Tree::cat`) or, with `--body 31`, the 31-body (`Tree::anatomy31_tissue`: a three-axis spine, neck, head and
+//! tail, on the game's compliant paw pads); its observation and action are sized from its tree.
 //!
 //! The policy acts only through muscle-limited joint drives: each hinge gets a PD law (`Command`) whose
 //! equilibrium the policy sets each control step and whose stiffness it scales, and the engine caps the
@@ -15,7 +17,7 @@
 //!   hinge-substeps checked, steps, hinge-substeps over cap while not boxed at it, bodies with an outside force
 //!   applied, substeps whose solve hit its sweep limit, substeps whose muscle re-linearisation hit its limit,
 //!   the largest solve residual (m/s or rad/s), control steps with a body other than a paw on the floor, the lowest a link without a paw came to it (m)].
-//! - `P`: answers every env's bodies (N × 18 × [x y z qx qy qz qw]) for drawing and gait measures.
+//! - `P`: answers every env's bodies (N × links × [x y z qx qy qz qw]) for drawing and gait measures.
 //! - `G`: answers every env's asked goal (N × [x z index reached]; x, z NaN with none).
 //! - `K`: answers every env's course (N × max(course, 1) × [x z]).
 //! - `F` + f32 speed: sets the asked forward speed (m/s) of every env from the next reset.
@@ -28,7 +30,9 @@ use std::io::{BufWriter, Read, Write};
 use avian3d::prelude::{Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
-use catsim::bench::{AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Plant, Settings, ground, strength};
+use catsim::bench::{
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, link_cap,
+};
 
 /// Physics steps per control step: the policy acts at 60 Hz.
 const DECIMATION: usize = 4;
@@ -36,7 +40,7 @@ const DECIMATION: usize = 4;
 const EPISODE: usize = 600;
 /// How far the policy may move a hinge's equilibrium from its standing angle, rad.
 const RANGE_RAD: f64 = 0.8;
-/// The stance hold's stiffness per N·m of the group's mean strength (the scale bench's `HOLD_STIFFNESS`),
+/// The stance hold's stiffness per N·m of the hinge's mean cap (`link_cap`) (the scale bench's `HOLD_STIFFNESS`),
 /// and damping time.
 const HOLD_STIFFNESS: f64 = 7.9;
 const HOLD_DAMPING_S: f64 = 0.03;
@@ -137,8 +141,16 @@ struct Setup {
     lo: Vec<f64>,
     hi: Vec<f64>,
     k: Vec<f64>,
-    /// Hinged segments (all but the root), in action order.
+    /// Hinged links (all but the root), in action order, and their names.
     hinges: Vec<usize>,
+    names: Vec<String>,
+    /// Each hinge's sign under the left-right mirror: a midline hinge turning about a yaw or roll axis turns
+    /// the other way (−1); a pitch hinge and a sided limb hinge (its side's axes mirror the other's) don't.
+    mirror: Vec<f64>,
+    /// The trunk's rear and front links (18-body: its halves; 31-body: pelvis and thorax_2, where `AbaCat31`
+    /// maps the 18-body's halves).
+    rear: usize,
+    front: usize,
     stand_height: f64,
     /// Episode length, control steps.
     episode: usize,
@@ -166,14 +178,15 @@ struct Setup {
     /// With goals: each drawn within this arc (rad, centred) of the cat's facing when it is drawn
     /// (`--goal-arc`, degrees; 360, any direction, by default). A turning curriculum.
     goal_arc: f64,
-    /// Each leg's paw segment, its paw centre and centre of mass from its origin (rest root space).
+    /// Each leg's paw link, its paw centre and centre of mass from its origin (rest root space).
     paws: [(usize, DVec3, DVec3); 4],
 }
 
 impl Setup {
-    fn new() -> Self {
+    /// The cat standing on the floor: `body31` the 31-body, else the 18-body.
+    fn new(body31: bool) -> Self {
         let body = &*BODY;
-        let angles = body.standing_angles();
+        let angles18 = body.standing_angles();
         let bottoms: Vec<f32> = body
             .standing_paws()
             .iter()
@@ -181,9 +194,30 @@ impl Setup {
             .map(|(c, segs)| c.y - body.segments[*segs.last().unwrap()].paw.unwrap().1)
             .collect();
         let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
-        let pose = body.pose(&angles);
+        let pose = body.pose(&angles18);
         let root = (pose[0].0 + Vec3::Y * (DROP_M - lowest), pose[0].1);
-        let mut proto = AbaCat::cat(Settings::default(), root, &angles, vec![ground()]);
+        let segment = |name: &str| body.segments.iter().position(|s| s.name == name);
+        let mut proto = if body31 {
+            // As `AbaCat31` builds it for the game: the limbs at `BODY`'s standing angles by name (each limb
+            // link sits where `BODY`'s does, so the paws stand where the 18-body's do), the axial hinges at
+            // rest, on the game's paw pads.
+            let tree = Tree::anatomy31_tissue();
+            let angles: Vec<f32> = tree
+                .links
+                .iter()
+                .map(|l| segment(&l.name).map_or(0.0, |i| angles18[i]))
+                .collect();
+            let groups = (0..tree.links.len())
+                .map(|i| tree.muscle_group(i))
+                .collect();
+            let settings = Settings {
+                pad: Some(Pad::cat()),
+                ..Settings::default()
+            };
+            AbaCat::new(tree, settings, root, &angles, groups, vec![ground()])
+        } else {
+            AbaCat::cat(Settings::default(), root, &angles18, vec![ground()])
+        };
         // The bench's ground runs 500 m along +X but is only 20 m across Z, the way the cat walks (−Z), so a cat
         // walked off its edge after 10 m. Turn it a quarter about Y so its length runs from z = 20 to −480.
         // Check every substep: run them one by one (see `Setup::substeps`).
@@ -193,27 +227,63 @@ impl Setup {
         let half = floor.at.x;
         floor.rot = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
         floor.at = DVec3::new(0.0, floor.at.y, -half);
-        let hinges: Vec<usize> = (0..body.segments.len())
-            .filter(|&i| body.segments[i].hinge.is_some())
+        let tree = &proto.aba.tree;
+        let n = tree.links.len();
+        let hinges: Vec<usize> = (0..n)
+            .filter(|&i| tree.links[i].parent.is_some() && !tree.links[i].slide)
             .collect();
-        let n = body.segments.len();
         let (mut lo, mut hi, mut k) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
         for &i in &hinges {
-            let h = body.segments[i].hinge.unwrap();
-            lo[i] = f64::from(h.lo);
-            hi[i] = f64::from(h.hi);
-            let s = strength(h.group);
-            k[i] = HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max);
+            lo[i] = tree.links[i].lo;
+            hi[i] = tree.links[i].hi;
+            // Its muscles' caps (`link_cap`: the group's, held to what it carries on the tissue tree's axial
+            // joints, so a tail tip's hold isn't a 2.3 N·m group's).
+            let [down, up] = link_cap(tree, i).expect("every hinge has a group");
+            k[i] = HOLD_STIFFNESS * 0.5 * (down + up);
         }
+        let names: Vec<String> = hinges.iter().map(|&i| tree.links[i].name.clone()).collect();
+        let mirror = hinges
+            .iter()
+            .map(|&i| {
+                let l = &tree.links[i];
+                let sided = l.name.ends_with("_l") || l.name.ends_with("_r");
+                if sided || l.axis.x.abs() >= 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        let link = |name: &str| tree.index(name).unwrap_or_else(|| panic!("no link {name}"));
+        let (rear, front) = if body31 {
+            (link("pelvis"), link("thorax_2"))
+        } else {
+            (0, 1)
+        };
+        let paws = std::array::from_fn(|l| {
+            let s = &body.segments[*body.legs[l].last().unwrap()];
+            let i = link(s.name);
+            let com = if body31 {
+                tree.links[i].com - tree.links[i].origin
+            } else {
+                (s.com - s.origin).as_dvec3()
+            };
+            (i, (s.paw.unwrap().0 - s.origin).as_dvec3(), com)
+        });
+        let stand = proto.aba.q.clone();
         let mut me = Self {
             proto,
             substeps,
             h: 1.0 / PHYSICS_HZ / f64::from(substeps),
-            stand: angles.iter().map(|a| f64::from(*a)).collect(),
+            stand,
             lo,
             hi,
             k,
             hinges,
+            names,
+            mirror,
+            rear,
+            front,
             stand_height: 0.0,
             episode: EPISODE,
             noise: 0.03,
@@ -224,26 +294,26 @@ impl Setup {
             goals: None,
             course: 0,
             goal_arc: std::f64::consts::TAU,
-            paws: std::array::from_fn(|l| {
-                let i = *body.legs[l].last().unwrap();
-                let s = &body.segments[i];
-                (
-                    i,
-                    (s.paw.unwrap().0 - s.origin).as_dvec3(),
-                    (s.com - s.origin).as_dvec3(),
-                )
-            }),
+            paws,
         };
         let mut cat = me.proto.clone();
-        me.stand_height = trunk(&mut cat).0.y;
+        me.stand_height = me.trunk(&mut cat).0.y;
         me
     }
-}
 
-/// The trunk's mean centre of mass and the front-half's rotation.
-fn trunk(cat: &mut AbaCat) -> (DVec3, DQuat) {
-    let s = cat.aba.states();
-    ((s[0].0 + s[1].0) * 0.5, s[1].1)
+    /// Observation and action sizes.
+    fn obs_len(&self) -> usize {
+        19 + 4 * self.hinges.len()
+    }
+    fn act_len(&self) -> usize {
+        2 * self.hinges.len()
+    }
+
+    /// The trunk's mean centre of mass and its front's rotation.
+    fn trunk(&self, cat: &mut AbaCat) -> (DVec3, DQuat) {
+        let s = cat.aba.states();
+        ((s[self.rear].0 + s[self.front].0) * 0.5, s[self.front].1)
+    }
 }
 
 struct Env {
@@ -283,9 +353,6 @@ struct Env {
     clearance: f64,
 }
 
-const OBS: usize = 3 + 3 + 3 + 1 + 17 + 17 + 4 + 2 + 17 + 1 + 2 + 17;
-const ACT: usize = 17 * 2;
-
 impl Env {
     fn reset(&mut self, setup: &Setup, speed: f64) {
         self.cat = setup.proto.clone();
@@ -294,8 +361,8 @@ impl Env {
                 (setup.stand[i] + setup.noise * self.rng.sym()).clamp(setup.lo[i], setup.hi[i]);
         }
         self.t = 0;
-        self.last = vec![0.0; ACT];
-        self.active = vec![0.0; ACT];
+        self.last = vec![0.0; setup.act_len()];
+        self.active = vec![0.0; setup.act_len()];
         self.phase = self.rng.next();
         self.speed = match setup.speeds {
             Some((lo, hi)) => lo + (hi - lo) * self.rng.next(),
@@ -371,12 +438,14 @@ impl Env {
 
     fn obs(&mut self, setup: &Setup, out: &mut [f32]) {
         let s = self.cat.aba.states();
-        let (at, rot) = ((s[0].0 + s[1].0) * 0.5, s[1].1);
+        let (rear, front) = (setup.rear, setup.front);
+        let (at, rot) = ((s[rear].0 + s[front].0) * 0.5, s[front].1);
         let inv = rot.inverse();
         let g = inv * DVec3::NEG_Y;
-        let v = inv * ((s[0].2 + s[1].2) * 0.5);
-        let w = inv * s[1].3;
-        let mut o = Vec::with_capacity(OBS);
+        let v = inv * ((s[rear].2 + s[front].2) * 0.5);
+        let w = inv * s[front].3;
+        let nh = setup.hinges.len();
+        let mut o = Vec::with_capacity(setup.obs_len());
         o.extend([
             g.x,
             g.y,
@@ -399,11 +468,11 @@ impl Env {
         o.extend(loads.iter().map(|l| f64::from(*l).min(2.0)));
         let p = self.phase * std::f64::consts::TAU;
         o.extend([p.sin(), p.cos()]);
-        o.extend(self.last.iter().take(17));
+        o.extend(self.last.iter().take(nh));
         o.push(self.speed);
         // The asked heading (−Z, the start's) from the trunk's: sin and cos of the turn back to it, the
         // steering command, so the policy can see a drift it has to undo.
-        let fwd = s[1].0 - s[0].0;
+        let fwd = s[front].0 - s[rear].0;
         let len = fwd.x.hypot(fwd.z).max(1e-9);
         let d = self.asked(at);
         o.extend([
@@ -412,8 +481,8 @@ impl Env {
         ]);
         // The last action's stiffness half (its equilibrium half is above): `act_rate` and the activation lag
         // act on all of it, so the policy must see it (the audit of 18 Dec).
-        o.extend(self.last.iter().skip(17));
-        debug_assert_eq!(o.len(), OBS);
+        o.extend(self.last.iter().skip(nh));
+        debug_assert_eq!(o.len(), setup.obs_len());
         for (d, x) in out.iter_mut().zip(o) {
             *d = x as f32;
         }
@@ -466,10 +535,11 @@ impl Env {
         self.phase = (self.phase + freq * DECIMATION as f64 / PHYSICS_HZ).fract();
 
         let s = self.cat.aba.states();
-        let at = (s[0].0 + s[1].0) * 0.5;
-        let rot = s[1].1;
+        let (rear, front) = (setup.rear, setup.front);
+        let at = (s[rear].0 + s[front].0) * 0.5;
+        let rot = s[front].1;
         let up = (rot * DVec3::Y).y;
-        let vel = (s[0].2 + s[1].2) * 0.5;
+        let vel = (s[rear].2 + s[front].2) * 0.5;
         // Along and across the asked heading (at the start, and with no goals, −Z: vx = −v.z, vz = v.x).
         let d = self.asked(at);
         let (vx, vz) = (d.x * vel.x + d.y * vel.z, d.x * vel.z - d.y * vel.x);
@@ -514,7 +584,7 @@ impl Env {
             }
             self.was_down[leg] = down;
         }
-        let fwd = s[1].0 - s[0].0;
+        let fwd = s[front].0 - s[rear].0;
         let heading = (d.x * fwd.x + d.y * fwd.z) / fwd.x.hypot(fwd.z).max(1e-9);
         let reached = f64::from(u8::from(self.reach(setup, at, fwd)));
         for (d, x) in terms.iter_mut().zip([
@@ -524,7 +594,7 @@ impl Env {
             up,
             power,
             rate,
-            s[1].3.y,
+            s[front].3.y,
             saturated,
             ok,
             self.speed,
@@ -558,7 +628,7 @@ impl Env {
         let mut cmds: Vec<Option<Command>> = vec![None; self.cat.aba.n()];
         for (j, &i) in setup.hinges.iter().enumerate() {
             let eq = (setup.stand[i] + RANGE_RAD * a[j]).clamp(setup.lo[i], setup.hi[i]);
-            let k = setup.k[i] * (1.0 + 0.75 * a[17 + j]);
+            let k = setup.k[i] * (1.0 + 0.75 * a[setup.hinges.len() + j]);
             cmds[i] = Some(Command {
                 k: k as f32,
                 c: (k * HOLD_DAMPING_S) as f32,
@@ -651,7 +721,12 @@ fn main() {
         std::env::var("PHYSCAT_CAPS").map_or(true, |c| c == "hill"),
         "physcat-learn-env trains against the Hill caps: unset PHYSCAT_CAPS"
     );
-    let mut setup = Setup::new();
+    let body31 = match arg(&args, "--body", 18) {
+        18 => false,
+        31 => true,
+        b => panic!("--body is 18 or 31, not {b}"),
+    };
+    let mut setup = Setup::new(body31);
     setup.episode = arg(&args, "--episode", EPISODE);
     setup.noise = arg(&args, "--noise", 30) as f64 / 1000.0;
     setup.tau = arg(&args, "--tau-ms", 0) as f64 / 1000.0;
@@ -671,15 +746,18 @@ fn main() {
     // a policy depends on the solve stopping short of convergence.
     let sweeps = arg(&args, "--sweeps", setup.proto.aba.settings.iterations);
     setup.proto.aba.settings.iterations = sweeps;
-    assert_eq!(setup.hinges.len(), 17, "the 18-body cat has 17 hinges");
+    if !body31 {
+        assert_eq!(setup.hinges.len(), 17, "the 18-body cat has 17 hinges");
+    }
+    let (obs_len, act_len) = (setup.obs_len(), setup.act_len());
     let mut speed = 0.4;
     let mut envs: Vec<Env> = (0..n)
         .map(|e| Env {
             cat: setup.proto.clone(),
             rng: Rng(0x9E37_79B9_7F4A_7C15 ^ (seed * 1_000_003 + e as u64 + 1)),
             t: 0,
-            last: vec![0.0; ACT],
-            active: vec![0.0; ACT],
+            last: vec![0.0; act_len],
+            active: vec![0.0; act_len],
             goals: Vec::new(),
             goal: 0,
             reached: 0,
@@ -703,14 +781,14 @@ fn main() {
         .collect();
     let mut steps = 0u64;
     let k = TERMS.len();
-    let mut obs = vec![0f32; n * OBS];
+    let mut obs = vec![0f32; n * obs_len];
     let mut terms = vec![0f32; n * k];
     let mut flags = vec![0f32; n * 2];
 
     if args.iter().any(|a| a == "--bench") {
         let t0 = std::time::Instant::now();
         let reps = arg(&args, "--reps", 200);
-        let zero = vec![0f32; n * ACT];
+        let zero = vec![0f32; n * act_len];
         envs.iter_mut().for_each(|e| e.reset(&setup, speed));
         for _ in 0..reps {
             par_step(
@@ -733,27 +811,24 @@ fn main() {
 
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());
-    let names: Vec<String> = setup
-        .hinges
+    // For drawing: each link's parent, its centre of mass and paw sphere from its origin (rest root space,
+    // turned by its rotation); the paws are `BODY`'s, whose limb links both trees share.
+    let tree = &setup.proto.aba.tree;
+    let parents: Vec<i64> = tree
+        .links
         .iter()
-        .map(|&i| BODY.segments[i].name.to_string())
+        .map(|l| l.parent.map_or(-1, |p| p as i64))
         .collect();
-    // For drawing: each segment's parent, its centre of mass and paw sphere from its origin (rest root
-    // space, turned by its rotation).
-    let parents: Vec<i64> = BODY
-        .segments
+    let coms: Vec<[f32; 3]> = tree
+        .links
         .iter()
-        .map(|s| s.parent.map_or(-1, |p| p as i64))
+        .map(|l| (l.com - l.origin).as_vec3().to_array())
         .collect();
-    let coms: Vec<[f32; 3]> = BODY
-        .segments
+    let paws: Vec<Option<[f32; 4]>> = tree
+        .links
         .iter()
-        .map(|s| (s.com - s.origin).to_array())
-        .collect();
-    let paws: Vec<Option<[f32; 4]>> = BODY
-        .segments
-        .iter()
-        .map(|s| {
+        .map(|l| {
+            let s = &BODY.segments[BODY.segments.iter().position(|s| s.name == l.name)?];
             s.paw.map(|(c, r)| {
                 let d = c - s.origin;
                 [d.x, d.y, d.z, r]
@@ -763,21 +838,23 @@ fn main() {
     writeln!(
         out,
         "{}",
-        serde_json::json!({"obs": OBS, "act": ACT, "terms": TERMS, "envs": n, "hinges": names,
-            "dt": DECIMATION as f64 / PHYSICS_HZ, "episode": setup.episode, "bodies": BODY.segments.len(),
+        serde_json::json!({"obs": obs_len, "act": act_len, "terms": TERMS, "envs": n,
+            "hinges": setup.names, "mirror": setup.mirror, "body": if body31 { 31 } else { 18 },
+            "dt": DECIMATION as f64 / PHYSICS_HZ, "episode": setup.episode, "bodies": tree.links.len(),
             "parents": parents, "coms": coms, "paws": paws,
-            "names": BODY.segments.iter().map(|s| s.name).collect::<Vec<_>>()})
+            "trunk": [setup.rear, setup.front], "paw_links": setup.paws.map(|p| p.0),
+            "names": tree.links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>()})
     )
     .unwrap();
     out.flush().unwrap();
     let mut input = std::io::stdin().lock();
     let mut cmd = [0u8; 1];
-    let mut buf = vec![0u8; n * ACT * 4];
-    let mut acts = vec![0f32; n * ACT];
+    let mut buf = vec![0u8; n * act_len * 4];
+    let mut acts = vec![0f32; n * act_len];
     while input.read_exact(&mut cmd).is_ok() {
         match cmd[0] {
             b'R' => {
-                for (e, o) in envs.iter_mut().zip(obs.chunks_mut(OBS)) {
+                for (e, o) in envs.iter_mut().zip(obs.chunks_mut(obs_len)) {
                     e.reset(&setup, speed);
                     e.obs(&setup, o);
                 }
@@ -906,20 +983,21 @@ fn par_step(
     speed: f64,
 ) {
     let k = TERMS.len();
+    let (no, na) = (setup.obs_len(), setup.act_len());
     let per = envs.len().div_ceil(threads);
     std::thread::scope(|scope| {
         for ((((e, a), o), t), f) in envs
             .chunks_mut(per)
-            .zip(acts.chunks(per * ACT))
-            .zip(obs.chunks_mut(per * OBS))
+            .zip(acts.chunks(per * na))
+            .zip(obs.chunks_mut(per * no))
             .zip(terms.chunks_mut(per * k))
             .zip(flags.chunks_mut(per * 2))
         {
             scope.spawn(move || {
                 for ((((env, a), o), t), f) in e
                     .iter_mut()
-                    .zip(a.chunks(ACT))
-                    .zip(o.chunks_mut(OBS))
+                    .zip(a.chunks(na))
+                    .zip(o.chunks_mut(no))
                     .zip(t.chunks_mut(k))
                     .zip(f.chunks_mut(2))
                 {
@@ -938,7 +1016,34 @@ fn par_step(
 
 #[cfg(test)]
 mod tests {
-    use super::gait;
+    use super::{Setup, gait};
+
+    /// The 31-body's env drives every hinge of its tree (the 16 limb hinges and the 42 spine, neck, head
+    /// and tail ones), finds its trunk and its four paws in leg order, and mirrors only the midline yaw and
+    /// roll hinges; the 18-body's is as it was (17 hinges, its halves the trunk, nothing mirrored).
+    #[test]
+    fn both_bodies_set_up_from_their_trees() {
+        let s18 = Setup::new(false);
+        assert_eq!(
+            (s18.hinges.len(), s18.obs_len(), s18.act_len()),
+            (17, 87, 34)
+        );
+        assert_eq!((s18.rear, s18.front), (0, 1));
+        assert!(s18.mirror.iter().all(|m| *m == 1.0));
+        let s31 = Setup::new(true);
+        let tree = &s31.proto.aba.tree;
+        assert_eq!(s31.hinges.len(), 58);
+        assert_eq!((s31.obs_len(), s31.act_len()), (251, 116));
+        assert_eq!(tree.links[s31.rear].name, "pelvis");
+        assert_eq!(tree.links[s31.front].name, "thorax_2");
+        let paws = s31.paws.map(|p| tree.links[p.0].name.as_str());
+        assert_eq!(paws, ["forearm_l", "forearm_r", "tarsus_l", "tarsus_r"]);
+        for (name, m) in s31.names.iter().zip(&s31.mirror) {
+            let flips = name.ends_with(".yaw")
+                || !(name.contains('.') || name.ends_with("_l") || name.ends_with("_r"));
+            assert_eq!(*m == -1.0, flips, "{name}");
+        }
+    }
 
     /// The walk hands over to the trot without a jump in stride frequency or duty, and every gait's
     /// frequency and duty stay inside the table's ranges for it.
