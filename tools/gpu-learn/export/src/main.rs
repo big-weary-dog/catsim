@@ -22,7 +22,7 @@ use std::f64::consts::TAU;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
-    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, link_cap,
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Stance, Tree, ground, link_cap,
 };
 use serde_json::{Value, json};
 
@@ -64,12 +64,15 @@ struct Cat {
 
 impl Cat {
     /// Standing, the lowest paw 2 cm over the floor: `body31` the 31-body cat (its limbs at `BODY`'s
-    /// standing angles by name, its axial joints at rest, on the game's paw pads), else the 18-body.
+    /// quiet-stance angles by name, its axial joints at rest, on the game's paw pads), else the 18-body.
     fn new(body31: bool) -> Self {
         let body = &*BODY;
-        let angles18 = body.standing_angles();
+        // The 31-body stands at the quiet stance (Stapley et al. 2002), the 18-body at the tilt track it
+        // was tuned on (`Stance`).
+        let stance = if body31 { Stance::Quiet } else { Stance::Tilt };
+        let angles18 = body.standing_angles_at(stance);
         let lowest = body
-            .standing_paws()
+            .standing_paws_at(stance)
             .iter()
             .zip(&body.legs)
             .map(|(c, segs)| c.y - body.segments[*segs.last().unwrap()].paw.unwrap().1)

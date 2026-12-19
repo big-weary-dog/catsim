@@ -387,7 +387,7 @@ fn track_miss(run: &Run, limb: &str) -> Option<String> {
         .collect();
     let legs = if limb == "fore" { [0, 1] } else { [2, 3] };
     let track = paw_track(&rows, legs);
-    let want = CatReference::get().value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
+    let want = CatReference::get().value(&format!("body.paw_track_width_tilt_m.{limb}")) as f32;
     eprintln!("{limb} track {track:.4} m (reference {want})");
     ((track - want).abs() > TRACK_PIN_M)
         .then(|| format!("{limb} paw track {track} m, reference {want} m"))

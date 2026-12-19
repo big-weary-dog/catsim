@@ -80,7 +80,8 @@ About 65 sources were consulted, listed in § 10 under short keys such as *DayJa
 | Hip-joint height | 24 cm | 22–25 | D/M | DayJayne2007: 75% of hindlimb length. Maas2010: 22.2 cm at contact |
 | Shoulder joint to hip joint | **32 cm** | 31–33 (domestic) | M | DayJayne2007 |
 | Fore paw to hind paw, quiet stance | 27 cm | 25–30 | M | MacphersonYe1998, TingMacpherson2004 |
-| Paw spacing, standing | fore 8 cm, hind 15 cm | – | M | Deliagina2006 |
+| Paw spacing, quiet stance (left to right) | fore 8 cm, hind 8 cm | – | M | Stapley2002 (n = 2, force plates at each cat's preferred stance) |
+| Paw spacing under ±15° roll tilts | fore 8 cm, hind 15 cm | – | M | Deliagina2006 ("during tilting": widened against the tilt, not quiet stance) |
 | Head–body length (snout to tail base) | 46 cm | 43–56 | E/M | 55.8 ± 1.5 cm measured stretched on 4.5 kg toms [MadrigalValverde2025]; 46 cm standing is the usual reference |
 | Tail | 28 cm | 25–30 | E | Cd1–Cd15 measures 27.4 ± 4.6 cm [MadrigalValverde2025], so the whole tail is about 0.55–0.65 × head–body length |
 | Skull length | **8.9 cm** | 8.5–9.4 | M | Ramos2021 (CT, n = 37); width 4.3 cm |
@@ -808,6 +809,7 @@ Short keys match `cat-reference.json` → `sources`, which holds the full citati
 - Lascelles BDX et al. 2012, *BMC Vet Res* 8:10.
 - Graf W et al. 1995, *J Anat* 186:55. Head–neck.
 - Deliagina TG et al. 2006, *J Physiol* 573:211.
+- Stapley PJ, Ting LH, Hulliger M, Macpherson JM 2002, *J Neurosci* 22:5803 (PMC6757909).
 - Ting LH, Macpherson JM 2004, *J Neurophysiol* 92:808.
 - Boczek-Funcke A et al. 1996, *Eur J Neurosci* 8:261. Scapula, X-ray.
 - English AW 1978, *J Morphol* 156:279 and *J Exp Biol* 76:105.

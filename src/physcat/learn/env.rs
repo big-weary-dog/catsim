@@ -31,7 +31,7 @@ use avian3d::prelude::{Collider, Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
-    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, link_cap,
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Stance, Tree, ground, link_cap,
 };
 
 /// Physics steps per control step: the policy acts at 60 Hz.
@@ -192,9 +192,12 @@ impl Setup {
     /// The cat standing on the floor: `body31` the 31-body, else the 18-body.
     fn new(body31: bool) -> Self {
         let body = &*BODY;
-        let angles18 = body.standing_angles();
+        // The 31-body stands at the quiet stance (Stapley et al. 2002), the 18-body at the tilt track it
+        // was tuned on (`Stance`).
+        let stance = if body31 { Stance::Quiet } else { Stance::Tilt };
+        let angles18 = body.standing_angles_at(stance);
         let bottoms: Vec<f32> = body
-            .standing_paws()
+            .standing_paws_at(stance)
             .iter()
             .zip(&body.legs)
             .map(|(c, segs)| c.y - body.segments[*segs.last().unwrap()].paw.unwrap().1)
@@ -204,8 +207,8 @@ impl Setup {
         let root = (pose[0].0 + Vec3::Y * (DROP_M - lowest), pose[0].1);
         let segment = |name: &str| body.segments.iter().position(|s| s.name == name);
         let mut proto = if body31 {
-            // As `AbaCat31` builds it for the game: the limbs at `BODY`'s standing angles by name (each limb
-            // link sits where `BODY`'s does, so the paws stand where the 18-body's do), the axial hinges at
+            // As `AbaCat31` builds it for the game, but at the quiet stance: the limbs at `BODY`'s standing
+            // angles by name (each limb link sits where `BODY`'s does), the axial hinges at
             // rest, on the game's paw pads.
             let tree = Tree::anatomy31_tissue();
             let angles: Vec<f32> = tree

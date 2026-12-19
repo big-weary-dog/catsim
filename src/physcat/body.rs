@@ -87,6 +87,27 @@ pub struct Body {
     pub total_mass: f32,
 }
 
+/// The paw track a standing body is built at (the reference's two measured stances).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stance {
+    /// Quiet standing at the cat's preferred stance: 8 cm across at both girdles
+    /// (`body.paw_track_width_stance_m`, Stapley et al. 2002). The 31-body learning cat stands here.
+    Quiet,
+    /// The stance cats take against ±15° roll tilts: 8 cm fore, 15 cm hind (`body.paw_track_width_tilt_m`,
+    /// Deliagina et al. 2006). The 18-body (and the game's 31-body, which runs its get-up) stays here:
+    /// its controller, gates, landing, get-up and jump were tuned on it.
+    Tilt,
+}
+
+impl Stance {
+    fn track_key(self) -> &'static str {
+        match self {
+            Stance::Quiet => "body.paw_track_width_stance_m",
+            Stance::Tilt => "body.paw_track_width_tilt_m",
+        }
+    }
+}
+
 pub const REAR: usize = 0;
 pub const FRONT: usize = 1;
 
@@ -106,20 +127,26 @@ impl Body {
         self.segments.iter().map(|s| s.com * s.mass).sum::<Vec3>() / self.total_mass
     }
 
-    /// Each hinge's angle in the standing posture, by segment: ab/adduction turns the whole limb at its
-    /// girdle (its own geometry unchanged, dossier §1.4) to the reference stance track width
-    /// (`paw_track_width_stance_m`, Deliagina 2006); the turn lifts the paw, so the leg's pitch hinges then
-    /// re-extend it until its pad is back on the ground plane under its girdle (`girdle`), as a standing cat's
-    /// legs are.
+    /// Each hinge's angle in the 18-body's standing posture: `standing_angles_at(Stance::Tilt)`, the track
+    /// its controller, gates, landing, get-up and jump were tuned on.
     pub fn standing_angles(&self) -> Vec<f32> {
+        self.standing_angles_at(Stance::Tilt)
+    }
+
+    /// Each hinge's angle standing at `stance`'s track, by segment: ab/adduction turns the whole limb at its
+    /// girdle (its own geometry unchanged, dossier §1.4) to the reference track width; the turn lifts the
+    /// paw, so the leg's pitch hinges then re-extend it until its pad is back on the ground plane under its
+    /// girdle (`girdle`), as a standing cat's legs are.
+    pub fn standing_angles_at(&self, stance: Stance) -> Vec<f32> {
         let reference = CatReference::get();
         let mut angles = vec![0.0; self.segments.len()];
         for (leg, segs) in self.legs.iter().enumerate() {
             let (_, limb, side) = LEGS[leg];
-            let track = reference.value(match limb {
-                Limb::Fore => "body.paw_track_width_stance_m.fore",
-                Limb::Hind => "body.paw_track_width_stance_m.hind",
-            }) as f32;
+            let limb = match limb {
+                Limb::Fore => "fore",
+                Limb::Hind => "hind",
+            };
+            let track = reference.value(&format!("{}.{limb}", stance.track_key())) as f32;
             let out = match side {
                 Side::Left => -1.0,
                 Side::Right => 1.0,
@@ -146,6 +173,16 @@ impl Body {
             self.re_extend(leg, &mut angles);
         }
         angles
+    }
+
+    /// Each leg's paw centre standing at `stance`'s track.
+    pub fn standing_paws_at(&self, stance: Stance) -> [Vec3; 4] {
+        let pose = self.pose(&self.standing_angles_at(stance));
+        std::array::from_fn(|leg| {
+            let i = *self.legs[leg].last().expect("a leg");
+            let (c, _) = self.segments[i].paw.expect("paw");
+            pose[i].0 + pose[i].1 * (c - self.segments[i].origin)
+        })
     }
 
     /// Moves `leg`'s pitch hinges (least-norm Gauss–Newton in height and along the body) until its pad is
@@ -219,14 +256,9 @@ impl Body {
         }
     }
 
-    /// Each leg's paw centre in the standing posture.
+    /// Each leg's paw centre in the 18-body's standing posture (`Stance::Tilt`).
     pub fn standing_paws(&self) -> [Vec3; 4] {
-        let pose = self.pose(&self.standing_angles());
-        std::array::from_fn(|leg| {
-            let i = *self.legs[leg].last().expect("a leg");
-            let (c, _) = self.segments[i].paw.expect("paw");
-            pose[i].0 + pose[i].1 * (c - self.segments[i].origin)
-        })
+        self.standing_paws_at(Stance::Tilt)
     }
 
     /// Each leg's share of body weight standing still at rest, from the centre of mass between the hips
@@ -684,6 +716,37 @@ mod tests {
                 bottom.abs() <= 2e-4,
                 "leg {leg}: paw bottom {bottom} m off the ground"
             );
+        }
+    }
+
+    #[test]
+    fn each_stance_stands_at_its_reference_track() {
+        // The pads (where the prints are) across each pair, both stances, against the reference, on the
+        // ground. (A hind paw sphere's centre sits 1.5 mm outboard of its pad.)
+        let body = &*BODY;
+        let reference = CatReference::get();
+        for stance in [Stance::Quiet, Stance::Tilt] {
+            let pose = body.pose(&body.standing_angles_at(stance));
+            let pads: Vec<Vec3> = body
+                .legs
+                .iter()
+                .map(|segs| {
+                    let i = *segs.last().unwrap();
+                    let s = &body.segments[i];
+                    pose[i].0 + pose[i].1 * (s.pad.unwrap() - s.origin)
+                })
+                .collect();
+            for (limb, pair) in [("fore", [0, 1]), ("hind", [2, 3])] {
+                let track = (pads[pair[0]].x - pads[pair[1]].x).abs();
+                let want = reference.value(&format!("{}.{limb}", stance.track_key())) as f32;
+                assert!(
+                    (track - want).abs() < 1e-3,
+                    "{stance:?} {limb}: {track} m, reference {want} m"
+                );
+            }
+            for (leg, pad) in pads.iter().enumerate() {
+                assert!(pad.y.abs() <= 1e-5, "{stance:?} leg {leg} off the ground");
+            }
         }
     }
 
