@@ -1527,7 +1527,7 @@ const DUTY_NARROW: f32 = 0.71;
 
 /// A swing paw's offset across the heading from its girdle, m: `standing`, its standing paw's (the body's
 /// standing posture, whose track G1 pins to the reference's standing track on force plates,
-/// `body.paw_track_width_stance_m`, Deliagina et al. 2006 [M]), at a duty at or above `DUTY_WIDE`;
+/// `body.paw_track_width_tilt_m`, Deliagina et al. 2006 [M], the 18-body's stance), at a duty at or above `DUTY_WIDE`;
 /// `sign`·`b`, Hof's constant offset at the walk's measured half step width to its own side
 /// (`step_half_width`), at or below `DUTY_NARROW`; linear between.
 fn lateral_offset(standing: f32, sign: f32, b: f32, duty: f32) -> f32 {

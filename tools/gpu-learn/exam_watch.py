@@ -6,7 +6,7 @@ items and the 2 gait items) runs on it. Each verdict goes to `<run>/exam.jsonl` 
 snapshot passing the most items, ties broken by the lower gait error (the worst leg's footfall-phase error
 plus the worst leg's duty error against the gait table, strides), is kept as `exam-best.pt`. Each exam also
 runs `exam_measures.py` on the same snapshot (head rate and carriage, step width, swing clearance, share at the
-cap); its numbers go into the record and the line. A watcher restarted on a run picks up `exam-best` from
+cap); its numbers go into the record and the line, with the exam's mean final heading and sideways offset. A watcher restarted on a run picks up `exam-best` from
 `exam.jsonl`.
 
 With `--nose LO HI` the head's median nose-down carriage in space (`exam_measures`, degrees) counts as one more
@@ -146,7 +146,8 @@ def main():
                     full, failed = False, failed + ["nose"]
                 rec = {"it": last_it, "items": items, "gait_error": round(err, 3), "passes": full, "failed": failed,
                        "falls": s["falls"], "speed": s["mean_speed"], "duty": s["duty"],
-                       "touchdown_phase": s["touchdown_phase"], "measures": m}
+                       "touchdown_phase": s["touchdown_phase"], "measures": m,
+                       "heading_deg": s.get("mean_final_heading_deg"), "sideways_m": s.get("mean_abs_sideways_m")}
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -169,6 +170,7 @@ def main():
                                 f"{', failed ' + ' '.join(rec['failed']) if rec['failed'] else ''}"
                                 f"{(', nose in band' if nose_ok(m, a) else '') if a.nose else ''}"
                                 f"{measures_line(rec['measures'])}"
+                                f", final heading {rec['heading_deg']}°, sideways {rec['sideways_m']} m"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
                     else:

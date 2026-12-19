@@ -25,6 +25,7 @@
   "Pollard2015": "Pollard RE et al. (2015) Japanese Bobtail: vertebral morphology. J Feline Med Surg 17:719-726",
   "deSouza2020": "de Souza Junior P et al. (2020) Clavicle in carnivorans: a forgotten bone. Anat Rec 303:1831",
   "Graf1995": "Graf W, de Waele C, Vidal PP (1995) Functional anatomy of the head-neck movement system of quadrupedal and bipedal mammals. J Anat 186:55-74",
+  "Stapley2002": "Stapley PJ, Ting LH, Hulliger M, Macpherson JM (2002) Automatic postural responses are delayed by pyridoxine-induced somatosensory loss. J Neurosci 22:5803. PMC6757909",
   "Deliagina2006": "Deliagina TG et al. (2006) Interlimb postural coordination in the standing cat. J Physiol 573:211. PMC1779703",
   "TingMacpherson2004": "Ting LH, Macpherson JM (2004) Ratio of shear to load ground-reaction force may underlie the directional tuning of the automatic postural response to rotation and translation. J Neurophysiol 92:808",
   "BoczekFuncke1996": "Boczek-Funcke A, Kuhtz-Buschbeck JP, Illert M (1996) Kinematic analysis of the cat shoulder girdle during treadmill locomotion: an X-ray study. Eur J Neurosci 8:261-272",
@@ -183,6 +184,24 @@
     "value": 0.08,
     "conf": "M",
     "src": [
+     "Stapley2002"
+    ],
+    "note": "quiet stance at each cat's preferred stance distance on four force plates, n = 2; Deliagina2006 found the same 8 cm for the forelimbs during roll tilts"
+   },
+   "hind": {
+    "value": 0.08,
+    "conf": "M",
+    "src": [
+     "Stapley2002"
+    ],
+    "note": "quiet stance: 8 cm mediolateral for both girdles (n = 2). Deliagina2006's 15 cm hind is the tilt stance (paw_track_width_tilt_m), not quiet stance; walking track is narrower still, see gaits.walk.step_width_m"
+   }
+  },
+  "paw_track_width_tilt_m": {
+   "fore": {
+    "value": 0.08,
+    "conf": "M",
+    "src": [
      "Deliagina2006"
     ]
    },
@@ -192,7 +211,7 @@
     "src": [
      "Deliagina2006"
     ],
-    "note": "standing on force plates; walking track is much narrower, see gaits.walk.step_width_m"
+    "note": "during +-15 deg, 1 s roll tilts of the platform: 'during tilting the cat positioned its limbs so that the distance between the feet was about 8 cm for the forelimbs and about 15 cm for the hindlimbs'. A stance widened against the tilt, not quiet stance (paw_track_width_stance_m); the 18-body physcat stands on it, as tuned"
    }
   },
   "head_body_length_m": {

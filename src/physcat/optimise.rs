@@ -336,7 +336,7 @@ fn score(scene: &Scene, run: &Run) -> (Score, Terms) {
         // Paw track (G1's pin) and load split (item 8's band), over the same window.
         let reference = CatReference::get();
         for (limb, legs) in [("fore", [0, 1]), ("hind", [2, 3])] {
-            let want = reference.value(&format!("body.paw_track_width_stance_m.{limb}")) as f32;
+            let want = reference.value(&format!("body.paw_track_width_tilt_m.{limb}")) as f32;
             v.add(
                 "track",
                 ((paw_track(&rows, legs) - want).abs() / TRACK_PIN_M - 1.0).max(0.0),
