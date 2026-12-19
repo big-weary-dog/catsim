@@ -236,6 +236,7 @@ p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's s
 | touch | no non-paw shape within 1.5 mm of the floor (measure: mm under that line) | soft (hard cut every return short: see below) | learned-walk's criterion "no body on floor"; 1.5 mm is the GPU's line for the ABA's 0.5 mm (g2 above) |
 | load, per paw | stride-averaged load ≥ 0.15 body weights | soft [E] | the standing ABA cat's paws carry 0.23–0.27 each; 0.15 over a stride rules out a leg carried or only tapped down |
 | stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
+| clearance | lowest link without a paw ≥ 5 mm over the floor (measure: mm under) | soft | the exam's own "no body on floor" line (learned-walk's `eval.py`); `touch` is the exam's contact count |
 | height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
 | pitch | ≤ 10° | soft [E] | as above |
 | roll | ≤ 8° | soft [E] | as above |

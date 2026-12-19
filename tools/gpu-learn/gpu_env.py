@@ -15,10 +15,15 @@ Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - contact stiffness: solref time constant × U(1/s, s), `--dr-stiff s`;
 - action latency: the action applied 0 to `--dr-latency n` physics substeps late (480 Hz), per world.
 
-Constraints (`Envs.cons`, n × 16, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
+Pushes (`--push v s_min s_max`, any run): every U(s_min, s_max) s each world's root gets a horizontal velocity
+change of U(0, v) m/s in a random direction. The start noise (`noise`, rad) can be changed between steps; it
+applies at the next reset.
+
+Constraints (`Envs.cons`, n × 17, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
 a non-paw shape under the touch line (by how many mm); each paw's stride-averaged load under `LOAD_MIN`; each
 paw's stance and swing over `PHASE_MAX_STRIDES` stride periods; trunk height, pitch and roll outside their
-bands. No torque constraint: every torque is already boxed at its Hill cap, and a muscle at its cap is normal
+bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm). No torque
+constraint: every torque is already boxed at its Hill cap, and a muscle at its cap is normal
 use. Measured before resets, so a world's last step counts.
 """
 
@@ -41,15 +46,17 @@ SWING_S = 0.15
 REACH_M = 0.15
 # The constraint measures (`Envs.cons`, one column each, satisfied at ≤ 0) for Constraints as Terminations
 # (`cat_train.py`): non-paw floor contact; per paw (LF RF LH RH) its load averaged over a stride under its
-# floor, its stance and its swing over their longest; the trunk's height, pitch and roll outside their bands.
+# floor, its stance and its swing over their longest; the trunk's height, pitch and roll outside their bands;
+# the lowest link without a paw under the exam's 5 mm line.
 LEGS = ["LF", "RF", "LH", "RH"]
 CONS = (["touch"] + [f"load_{l}" for l in LEGS] + [f"stance_{l}" for l in LEGS] + [f"swing_{l}" for l in LEGS]
-        + ["height", "pitch", "roll"])
+        + ["height", "pitch", "roll", "clearance"])
 LOAD_MIN = 0.15            # body weights, each paw, averaged over a stride [E]
 PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride periods
 HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
 PITCH_MAX = math.radians(10.0)  # [E]
 ROLL_MAX = math.radians(8.0)    # [E]
+CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a paw (learned-walk's eval.py)
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
@@ -129,6 +136,11 @@ class Envs:
         self.dr_mass = arg(extra, "--dr-mass", 0.0)
         self.dr_stiff = arg(extra, "--dr-stiff", 1.0)
         self.dr_latency = int(arg(extra, "--dr-latency", 0))
+        if "--push" in extra:
+            i = extra.index("--push")
+            self.push = tuple(float(x) for x in extra[i + 1:i + 4])
+        else:
+            self.push = None
         self.gen = torch.Generator(device=DEV)
         self.gen.manual_seed(int(seed) * 7919 + 17)
         batch = ["geom_friction", "geom_solref", "body_mass", "body_inertia"]
@@ -197,6 +209,7 @@ class Envs:
         self.inertia_t = wp.to_torch(cat.m.body_inertia)
         z = lambda *s: torch.zeros(*s, device=DEV)
         self.t = torch.zeros(n, dtype=torch.long, device=DEV)
+        self.push_at = torch.full((n,), 2 ** 62, dtype=torch.long, device=DEV)
         self.last = z(n, self.na)
         self.active = z(n, self.na)
         self.phase = z(n)
@@ -273,6 +286,7 @@ class Envs:
         self.load_avg[idx] = 0.25
         self.was_down[idx] = True
         self.speed_until[idx] = self._hold(self.t[idx])
+        self.push_at[idx] = self._next_push(self.t[idx])
         self.goal_i[idx] = 0
         self.reached[idx] = 0
         self.goal[idx] = math.nan
@@ -407,12 +421,34 @@ class Envs:
         """`_substeps` as one CUDA graph: one launch per control step in place of hundreds."""
         return sim.capture(self._substeps, [self.active, self.queue, *self.cat.state()])
 
+    def _next_push(self, t):
+        if self.push is None:
+            return torch.full_like(t, 2 ** 62)
+        _, lo, hi = self.push
+        return t + ((lo + (hi - lo) * self._u(t.numel())) / self.dt_ctrl).long().clamp(min=1)
+
+    def _shove(self):
+        """Pushes due now: a horizontal velocity change at the root (its free joint's world-frame dofs 0 and 2)."""
+        if self.push is None:
+            return
+        due = self.t >= self.push_at
+        if not bool(due.any()):
+            return
+        idx = due.nonzero().squeeze(-1)
+        m = idx.numel()
+        dv = self.push[0] * self._u(m)
+        ang = 2 * math.pi * self._u(m)
+        self.cat.qvel[idx, 0] += dv * torch.cos(ang)
+        self.cat.qvel[idx, 2] += dv * torch.sin(ang)
+        self.push_at[idx] = self._next_push(self.t[idx])
+
     def step_t(self, actions):
         """One control step on tensors: returns obs, terms, flags (torch, on the GPU)."""
         c = self.cat
         a = torch.as_tensor(actions, device=DEV, dtype=torch.float32).clamp(-1, 1)
         H = self.H
         self.a_in.copy_(a)
+        self._shove()
         if self.graph is None and os.environ.get("GPU_CAT_GRAPH", "1") == "1":
             self.graph = self._capture()
         if self.graph is not None:
@@ -481,6 +517,7 @@ class Envs:
             torch.maximum(HEIGHT_BAND[0] - height, height - HEIGHT_BAND[1]).unsqueeze(1),
             (pitch.abs() - PITCH_MAX).unsqueeze(1),
             (roll.abs() - ROLL_MAX).unsqueeze(1),
+            ((CLEAR_MIN - clear) * 1000.0).unsqueeze(1),
         ], 1)
         self.stance_t = stance_t
         self.air = torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl)

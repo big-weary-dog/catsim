@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--p-soft", type=float, nargs=2, default=(0.05, 0.25), help="soft p^max ramp: start end")
     ap.add_argument("--ramp-iters", type=int, default=1500)
     ap.add_argument("--hard", default="", help="comma-separated constraints with p^max = 1 (default: none)")
+    ap.add_argument("--noise-ramp", type=float, nargs=2, default=None, metavar=("FROM", "TO"),
+                    help="start noise per hinge, mrad, ramped over --ramp-iters (the exam starts at 100)")
     ap.add_argument("--critic-iters", type=int, default=0,
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
     a = ap.parse_args()
@@ -102,6 +104,9 @@ def main():
             break
         k = it - start_it
         p_soft = a.p_soft[0] + (a.p_soft[1] - a.p_soft[0]) * min(1.0, k / max(1, a.ramp_iters))
+        if a.noise_ramp:
+            n0, n1 = a.noise_ramp
+            envs.noise = (n0 + (n1 - n0) * min(1.0, k / max(1, a.ramp_iters))) / 1000.0
         p_max = torch.where(hard, torch.ones(K, device=dev), torch.full((K,), p_soft, device=dev))
         B_obs = torch.zeros(T, n, envs.no, device=dev)
         B_act = torch.zeros(T, n, envs.na, device=dev)
