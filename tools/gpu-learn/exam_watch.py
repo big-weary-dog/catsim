@@ -114,7 +114,8 @@ def main():
                 with open(a.log, "a") as f:
                     if "items" in rec:
                         f.write(f"- exam {os.path.basename(os.path.normpath(a.run))} it {rec['it']}: {rec['items']}/9 "
-                                f"items, gait error {rec['gait_error']}, falls {rec['falls']}, {rec['speed']} m/s"
+                                f"items, gait error {rec['gait_error']}, falls {rec['falls']}, {rec['speed']} m/s, duty "
+                                f"{' '.join(f'{l} {v:.2f}' for l, v in rec['duty'].items())}"
                                 f"{', failed ' + ' '.join(rec['failed']) if rec['failed'] else ''}"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
