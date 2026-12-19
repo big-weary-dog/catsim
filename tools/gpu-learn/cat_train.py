@@ -20,6 +20,16 @@ frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's t
 
     python cat_train.py --out <dir> --resume <ckpt> --stage '<json>' --env-args "..." [--hours h]
 
+The walk prior's arm (`--prior <clips.npz>`, `prior.py`): the reward is 0.35 · task + 0.65 · style + 1.5, task
+the mean of the speed match (`track`) and the heading to the goal ((1 + cos) / 2), style the AMP
+discriminator's. Without `--resume` it starts from scratch on learned-walk's stand stage (their reward at speed
+0) until episodes last 0.8 of their length (their 8 s of 10), saves `stand.pt` and the stand's windows (`stand_style` in the log scores them with
+the discriminator of the time), then trains the `--stage` given. `--cut-clock` holds the gait clock's two
+inputs' weights at 0 (actor and critic), so the policy cannot read the clock on either engine. `--limits P R`
+adds two soft constraints: the power (W) and action rate (the env's terms) over P and R. `--max-steps` ends the
+run; `--min-style S` stops it at `--style-check` steps when the mean style reward is not S above the stand's,
+and `--min-speed` at `--speed-check` steps when the walk's speed is under that share of the asked one.
+
 Writes `train.jsonl` (learned-walk's record plus `cat`: per constraint the share of steps violating it, its
 c^max and p^max, and the mean δ), `last.pt` and `best.pt` in learned-walk's checkpoint format (their eval
 and play scripts read them).
@@ -38,6 +48,7 @@ from torch import nn
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gpu_env  # noqa: E402
+import prior  # noqa: E402
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
@@ -80,6 +91,15 @@ def reward(terms, names, stage):
         - w["touch"] * t["body_touch"]
     )
 
+def prior_reward(terms, names, style):
+    """The prior arm's reward: 0.35 · task + 0.65 · style + alive 1.5 (the design's mix, fixed)."""
+    t = {n: terms[:, i] for i, n in enumerate(names)}
+    track = torch.exp(-((t["vx"] - t["speed_ask"]) / 0.25) ** 2)
+    task = 0.5 * (track + 0.5 * (1.0 + t["heading"]))
+    return 0.35 * task + 0.65 * style + 1.5
+
+
+STAND = {"name": "stand", "speed": 0.0, "style": 0.0}
 REF_Q = 0.99  # c^max's batch quantile among the violating steps
 EMA = 0.95  # c^max's decay per iteration [E: the paper gives no value in its main text]
 
@@ -91,7 +111,7 @@ def main():
     ap.add_argument("--horizon", type=int, default=32)
     ap.add_argument("--hours", type=float, default=2.0)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--resume", required=True)
+    ap.add_argument("--resume", default="", help="checkpoint to start from (none: from scratch, the stand first)")
     ap.add_argument("--stage", default="", help="JSON stage (the reward weights); else the checkpoint's")
     ap.add_argument("--episode", type=float, default=30.0, help="episode length, s")
     ap.add_argument("--env-args", default="")
@@ -109,6 +129,14 @@ def main():
                          "looser than the cited limit) and tighten it to the cited one over --ramp-iters")
     ap.add_argument("--head-p", type=float, default=1.0,
                     help="the head and neck constraints' p^max as a share of the soft one (six of them bind at once)")
+    ap.add_argument("--prior", default="", help="the walk prior's clip windows (.npz): the prior arm")
+    ap.add_argument("--cut-clock", action="store_true", help="the gait clock's inputs weigh nothing")
+    ap.add_argument("--limits", type=float, nargs=2, default=None, metavar=("POWER", "RATE"))
+    ap.add_argument("--max-steps", type=float, default=float("inf"))
+    ap.add_argument("--min-style", type=float, default=None)
+    ap.add_argument("--style-check", type=float, default=0.5e9)
+    ap.add_argument("--min-speed", type=float, default=None)
+    ap.add_argument("--speed-check", type=float, default=1.0e9)
     ap.add_argument("--critic-iters", type=int, default=0,
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
     a = ap.parse_args()
@@ -118,7 +146,9 @@ def main():
     envs = gpu_env.Envs(a.envs, seed=a.seed,
                         extra=("--episode", str(round(a.episode * 60)), *a.env_args.split()))
     info = envs.info
-    names, cons = info["terms"], info["constraints"]
+    names, cons = info["terms"], list(info["constraints"])
+    if a.limits:
+        cons += ["power", "act_rate"]
     hard_names = {h for h in a.hard.split(",") if h}
     assert hard_names <= set(cons), hard_names - set(cons)
     hard = torch.tensor([c in hard_names for c in cons], device=dev)
@@ -128,13 +158,35 @@ def main():
     speed_at = 10 + 2 * nh + 4 + 2 + nh
     dt = info["dt"]
     net = ActorCritic(envs.no, envs.na).to(dev)
-    ck = torch.load(a.resume, map_location=dev, weights_only=False)
-    load_net(net, ck["net"])
-    net.norm.count.clamp_(max=a.norm_count)
+    clock = [10 + 2 * nh + 4, 10 + 2 * nh + 5]
+
+    def cut_clock():
+        if a.cut_clock:
+            with torch.no_grad():
+                net.actor[0].weight[:, clock] = 0.0
+                net.critic[0].weight[:, clock] = 0.0
+
+    ck = torch.load(a.resume, map_location=dev, weights_only=False) if a.resume else {}
+    if ck:
+        load_net(net, ck["net"])
+        net.norm.count.clamp_(max=a.norm_count)
+    cut_clock()
     stage = json.loads(a.stage) if a.stage else ck["stage"]
+    walk_stage = stage
+    if not ck:
+        stage = dict(STAND)
     start_it = ck.get("it", 0)
     opt = torch.optim.Adam(net.parameters(), lr=1e-4)
     lr = 1e-4
+    amp = prior.Amp(envs, a.prior, seed=a.seed) if a.prior else None
+    if amp is not None and "amp" in ck:
+        amp.load_state_dict(ck["amp"])
+    stand_w = ck.get("stand_windows")
+    stand_w = stand_w.to(dev) if stand_w is not None else None
+    env_steps = ck.get("env_steps", 0)
+    speeds = envs.speeds
+    if stage["name"] == "stand":
+        envs.speeds = None
     envs.speed(stage["speed"])
     obs = envs.reset_t() if hasattr(envs, "reset_t") else torch.tensor(envs.reset(), device=dev)
     n, T, K = a.envs, a.horizon, len(cons)
@@ -151,8 +203,9 @@ def main():
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start, env_time = time.time(), 0.0
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
+    style_sum, ratio_sum, amp_stats, stop = 0.0, 0.0, {}, None
     for it in range(start_it, 10**9):
-        if time.time() - t_start > a.hours * 3600:
+        if time.time() - t_start > a.hours * 3600 or env_steps >= a.max_steps or stop:
             break
         k = it - start_it
         p_soft = a.p_soft[0] + (a.p_soft[1] - a.p_soft[0]) * min(1.0, k / max(1, a.ramp_iters))
@@ -168,6 +221,7 @@ def main():
         B_mu = torch.zeros(T, n, envs.na, device=dev)
         B_con = torch.zeros(T, n, K, device=dev)
         B_r, B_to = torch.zeros(T, n, device=dev), torch.zeros(T, n, device=dev)
+        B_w = torch.zeros(T, n, amp.dim, device=dev) if amp is not None else None
         with torch.no_grad():
             for s in range(T):
                 d = net.dist(obs)
@@ -177,8 +231,22 @@ def main():
                 t0 = time.time()
                 o2, terms, flags = envs.step_t(act.clamp(-1, 1))
                 env_time += time.time() - t0
-                B_con[s] = envs.cons
-                r = reward(terms, names, stage) * dt * 10.0
+                con = envs.cons
+                if a.limits:
+                    lim = torch.stack([terms[:, names.index("power")] - a.limits[0],
+                                       terms[:, names.index("act_rate")] - a.limits[1]], 1)
+                    con = torch.cat([con, lim], 1)
+                B_con[s] = con
+                if amp is not None:
+                    B_w[s] = amp.step((flags[:, 0] + flags[:, 1]) > 0)
+                if amp is not None and stage["name"] != "stand":
+                    sty = amp.style(B_w[s])
+                    style_sum += float(sty.mean()) / T
+                    v = terms[:, names.index("speed_ask")]
+                    ratio_sum += float((terms[:, names.index("vx")] / v.clamp(min=0.05)).mean()) / T
+                    r = prior_reward(terms, names, sty) * dt * 10.0
+                else:
+                    r = reward(terms, names, stage) * dt * 10.0
                 B_r[s] = r
                 B_to[s] = flags[:, 1]
                 B_done[s] = (flags[:, 0] + flags[:, 1]).clamp(max=1)
@@ -220,6 +288,9 @@ def main():
             viol += (B_con > 0).float().mean((0, 1))
             delta_sum += float(delta.mean())
             steps += 1
+        env_steps += T * n
+        if amp is not None and stage["name"] != "stand":
+            amp_stats = amp.update(B_w)
         adv = torch.zeros_like(B_rew)
         gae = torch.zeros(n, device=dev)
         for s in reversed(range(T)):
@@ -258,6 +329,7 @@ def main():
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
+                cut_clock()
                 with torch.no_grad():
                     sd = net.log_std.exp()
                     kl = (torch.log(sd / old_std) + (old_std**2 + (fmu[idx] - d.mean) ** 2) / (2 * sd**2)
@@ -273,6 +345,18 @@ def main():
             L, S = np.array(done_lens[-2000:]), np.array(done_speeds[-2000:])
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])
             score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
+            if stage["name"] == "stand" and amp is not None and L.mean() > 0.8 * envs.episode and it - start_it > 50:
+                # The stand is done: keep it and its windows (the style check's floor), then the walk.
+                torch.save({"net": net.state_dict(), "stage": stage, "it": it, "info": info},
+                           os.path.join(a.out, "stand.pt"))
+                w = B_w.reshape(-1, amp.dim)
+                stand_w = w[torch.randperm(w.shape[0], device=dev)[:20000]].clone()
+                stage = walk_stage
+                envs.speeds = speeds
+                envs.speed(stage["speed"])
+                obs = torch.as_tensor(envs.reset(), device=dev)
+                amp.reset(torch.ones(n, dtype=torch.bool, device=dev))
+                done_lens, done_rets, done_speeds, done_falls = [], [], [], []
             chk = envs.check()
             rec = {
                 "it": it, "time_h": (time.time() - t_start) / 3600, "stage": stage["name"],
@@ -282,6 +366,10 @@ def main():
                 "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
                 "env_share": env_time / (time.time() - t_start), "worst_tau_over_cap": float(chk[0]),
                 "body_touch_steps": int(chk[9]),
+                "env_steps": env_steps,
+                "amp": None if amp is None or stage["name"] == "stand" else {
+                    **amp_stats, "style": round(style_sum / 10, 4), "speed_ratio": round(ratio_sum / 10, 3),
+                    "stand_style": None if stand_w is None else round(float(amp.style(stand_w).mean()), 4)},
                 "cat": {
                     "p_soft": p_soft, "head_lim": [round(float(x), 3) for x in envs.head_lim],
                     "delta": delta_sum / steps, "reward_clipped": clipped / steps,
@@ -291,10 +379,28 @@ def main():
             }
             viol.zero_()
             delta_sum, clipped, steps = 0.0, 0.0, 0
+            if rec["amp"] is not None:
+                m = rec["amp"]  # each check once, when its step count is reached
+                if a.min_style is not None and env_steps >= a.style_check and m["stand_style"] is not None:
+                    rec["style_check"] = m["style"] - m["stand_style"]
+                    if m["style"] < m["stand_style"] + a.min_style:
+                        stop = f"style {m['style']} under the stand's {m['stand_style']} + {a.min_style}"
+                    a.style_check = float("inf")
+                if a.min_speed is not None and env_steps >= a.speed_check:
+                    rec["speed_check"] = m["speed_ratio"]
+                    if m["speed_ratio"] < a.min_speed:
+                        stop = f"speed {m['speed_ratio']} of the asked, under {a.min_speed}"
+                    a.speed_check = float("inf")
+                if stop:
+                    rec["stopped"] = stop
+            style_sum = ratio_sum = 0.0
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)
-            ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": info}
+            ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": info, "env_steps": env_steps}
+            if amp is not None:
+                ck["amp"] = amp.state_dict()
+                ck["stand_windows"] = stand_w
             torch.save(ck, os.path.join(a.out, "last.pt"))
             if score > best_score:
                 best_score = score
