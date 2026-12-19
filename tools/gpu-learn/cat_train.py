@@ -11,7 +11,9 @@ scaled by 1 − δ, and δ is a soft done in the advantage (GAE): it cuts the re
 Hard constraints (`--hard`, none by default) have p^max = 1; soft ones ramp from 0.05 to 0.25 over
 `--ramp-iters` (the paper's schedule). A warm start already breaks some constraints often (the 31-body walk
 brushes the floor in 9–15 % of steps), and a hard one there cuts every return short; so all are soft unless
-asked. `--critic-iters` trains only the critic at first, since a resumed critic has not seen the shifted,
+asked. `--head-from q` ramps the head's limits themselves: each starts at the q quantile of where the policy holds its
+head in the first rollout and tightens to the cited limit over `--ramp-iters`, so δ stays small while a
+head-swinging walk learns to hold it still. `--critic-iters` trains only the critic at first, since a resumed critic has not seen the shifted,
 scaled reward; the observation normaliser is frozen then too (the first, spawn-heavy rollouts would move the
 frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's trainer.
 
@@ -61,6 +63,9 @@ def main():
     ap.add_argument("--hard", default="", help="comma-separated constraints with p^max = 1 (default: none)")
     ap.add_argument("--noise-ramp", type=float, nargs=2, default=None, metavar=("FROM", "TO"),
                     help="start noise per hinge, mrad, ramped over --ramp-iters (the exam starts at 100)")
+    ap.add_argument("--head-from", type=float, default=None, metavar="Q",
+                    help="start each head limit at this quantile of the first rollout's head measures (when "
+                         "looser than the cited limit) and tighten it to the cited one over --ramp-iters")
     ap.add_argument("--critic-iters", type=int, default=0,
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
     a = ap.parse_args()
@@ -91,6 +96,9 @@ def main():
     n, T, K = a.envs, a.horizon, len(cons)
     gamma, lam = stage.get("gamma", 0.99), 0.95
     c_max = None
+    head_cols = [i for i, c in enumerate(cons) if c.startswith(("head_", "neck_"))]
+    head_end = envs.head_lim.clone()
+    head_start = None
     ep_len = torch.zeros(n, device=dev)
     ep_ret = torch.zeros(n, device=dev)
     ep_dist = torch.zeros(n, device=dev)
@@ -141,6 +149,12 @@ def main():
                     ep_len[e] = ep_ret[e] = ep_dist[e] = 0
                 obs = o2
             last_val = net.value(obs)
+            if a.head_from is not None:
+                if head_start is None:  # the measures themselves: the constraint plus the limit it was read at
+                    m = (B_con[..., head_cols] + envs.head_lim).reshape(-1, len(head_cols))
+                    head_start = torch.maximum(torch.quantile(m[torch.randperm(m.shape[0], device=dev)[:100000]],
+                                                              a.head_from, dim=0), head_end)
+                envs.head_lim = head_start + (head_end - head_start) * min(1.0, (k + 1) / max(1, a.ramp_iters))
             # CaT: the constraints' termination probability per step, from c^max over this batch.
             c_pos = B_con.clamp(min=0)
             batch_max = c_pos.reshape(-1, K).max(0).values
@@ -216,7 +230,8 @@ def main():
                 "env_share": env_time / (time.time() - t_start), "worst_tau_over_cap": float(chk[0]),
                 "body_touch_steps": int(chk[9]),
                 "cat": {
-                    "p_soft": p_soft, "delta": delta_sum / steps, "reward_clipped": clipped / steps,
+                    "p_soft": p_soft, "head_lim": [round(float(x), 3) for x in envs.head_lim],
+                    "delta": delta_sum / steps, "reward_clipped": clipped / steps,
                     "violation": {c: round(float(x), 4) for c, x in zip(cons, viol / steps)},
                     "c_max": {c: round(float(x), 4) for c, x in zip(cons, c_max)},
                 },

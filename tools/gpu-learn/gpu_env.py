@@ -193,6 +193,8 @@ class Envs:
         }
         self.rear, self.front = spec.get("rear", 0), spec.get("front", 1)
         self.head = next((i for i, l in enumerate(L) if l["name"] == "head"), None)
+        # The head's limits now (`HEAD_RATE_MAX` then `NECK_MAX`); a trainer may loosen them and ramp them in.
+        self.head_lim = torch.tensor(HEAD_RATE_MAX + NECK_MAX, device=DEV)
         self.stand = cat.stand
         self.k0 = cat.k
         # Paws: link, paw centre and com from the origin (rest axes).
@@ -538,8 +540,7 @@ class Envs:
             qr = torch.where(qr[:, :1] < 0, -qr, qr)
             vn = qr[:, 1:].norm(dim=1, keepdim=True)
             rv = 2.0 * torch.atan2(vn, qr[:, :1]) * qr[:, 1:] / vn.clamp(min=1e-9)  # x pitch, y yaw, z roll
-            head_c = torch.cat([head_rate - torch.tensor(HEAD_RATE_MAX, device=DEV),
-                                rv.abs() - torch.tensor(NECK_MAX, device=DEV)], 1)
+            head_c = torch.cat([head_rate, rv.abs()], 1) - self.head_lim
         else:
             head_c = torch.full((self.n, 6), -1.0, device=DEV)
         self.cons = torch.cat([
