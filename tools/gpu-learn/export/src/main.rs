@@ -219,7 +219,6 @@ fn model(body31: bool, out: &str) {
                 down.push(d);
                 up.push(u);
             }
-            link["cap"] = json!(link_cap(&cat.aba.tree, i).expect("a driven joint has caps"));
             link["group"] = json!(format!("{group:?}"));
             link["k"] = json!(me.k[i]);
             link["caps"] = json!({"theta0": theta0, "theta_step": step,

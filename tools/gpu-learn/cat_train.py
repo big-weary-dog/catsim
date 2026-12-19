@@ -8,8 +8,12 @@ satisfied) give a termination probability
 
 c_i^max the running (EMA) batch maximum of c_i⁺. The reward, made non-negative (+ `--shift`, then ≥ 0), is
 scaled by 1 − δ, and δ is a soft done in the advantage (GAE): it cuts the return without resetting the env.
-Hard constraints have p^max = 1; soft ones ramp from 0.05 to 0.25 over `--ramp-iters` (the paper's
-schedule). Falls and time-outs end episodes as in learned-walk's trainer.
+Hard constraints (`--hard`, none by default) have p^max = 1; soft ones ramp from 0.05 to 0.25 over
+`--ramp-iters` (the paper's schedule). A warm start already breaks some constraints often (the 31-body walk
+brushes the floor in 9–15 % of steps), and a hard one there cuts every return short; so all are soft unless
+asked. `--critic-iters` trains only the critic at first, since a resumed critic has not seen the shifted,
+scaled reward; the observation normaliser is frozen then too (the first, spawn-heavy rollouts would move the
+frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's trainer.
 
     python cat_train.py --out <dir> --resume <ckpt> --stage '<json>' --env-args "..." [--hours h]
 
@@ -36,7 +40,6 @@ from run_learn import learn_dir  # noqa: E402
 sys.path.insert(1, learn_dir())
 from train import ActorCritic, load_net, mirror_maps, reward  # noqa: E402
 
-HARD = {"touch"}
 EMA = 0.95  # c^max's decay per iteration [E: the paper gives no value in its main text]
 
 
@@ -55,6 +58,9 @@ def main():
     ap.add_argument("--shift", type=float, default=0.0, help="added to the reward before it is clipped at 0")
     ap.add_argument("--p-soft", type=float, nargs=2, default=(0.05, 0.25), help="soft p^max ramp: start end")
     ap.add_argument("--ramp-iters", type=int, default=1500)
+    ap.add_argument("--hard", default="", help="comma-separated constraints with p^max = 1 (default: none)")
+    ap.add_argument("--critic-iters", type=int, default=0,
+                    help="first iterations train the critic only (a resumed critic meets a new reward)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     dev = torch.device("cuda")
@@ -63,7 +69,9 @@ def main():
                         extra=("--episode", str(round(a.episode * 60)), *a.env_args.split()))
     info = envs.info
     names, cons = info["terms"], info["constraints"]
-    hard = torch.tensor([c in HARD for c in cons], device=dev)
+    hard_names = {h for h in a.hard.split(",") if h}
+    assert hard_names <= set(cons), hard_names - set(cons)
+    hard = torch.tensor([c in hard_names for c in cons], device=dev)
     mo, ma = mirror_maps(info, dev)
     nh = len(info["hinges"])
     speed_at = 10 + 2 * nh + 4 + 2 + nh
@@ -167,7 +175,9 @@ def main():
                 v_clip = fv[idx] + (v - fv[idx]).clamp(-0.2, 0.2)
                 vl = torch.max((v - fr[idx]) ** 2, (v_clip - fr[idx]) ** 2).mean()
                 loss = pg + vl - 0.003 * d.entropy().sum(-1).mean()
-                if stage.get("mirror", 0.0) > 0:
+                if k < a.critic_iters:
+                    loss = vl
+                elif stage.get("mirror", 0.0) > 0:
                     mu_m = net.dist(fo[idx][:, mo[0]] * mo[1]).mean[:, ma[0]] * ma[1]
                     sym = (fo[idx][:, speed_at] < 2.0).float()
                     err = ((mu_m - d.mean) ** 2).sum(-1)
@@ -184,8 +194,9 @@ def main():
                     lr = max(1e-5, lr / 1.5) if kl > 0.02 else min(1e-3, lr * 1.5) if 0 < kl < 0.005 else lr
                     for g in opt.param_groups:
                         g["lr"] = lr
-        with torch.no_grad():
-            net.norm.update(fo)
+        if k >= a.critic_iters:  # the inputs stay put while the critic catches up
+            with torch.no_grad():
+                net.norm.update(fo)
         if it % 10 == 0 and done_lens:
             L, S = np.array(done_lens[-2000:]), np.array(done_speeds[-2000:])
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])

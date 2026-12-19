@@ -228,20 +228,20 @@ p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's s
 
 | constraint | limit | kind | source and why |
 |---|---|---|---|
-| touch | no non-paw shape within 1.5 mm of the floor | hard | learned-walk's criterion "no body on floor"; 1.5 mm is the GPU's line for the ABA's 0.5 mm (g2 above) |
+| touch | no non-paw shape within 1.5 mm of the floor (measure: mm under that line) | soft (hard cut every return short: see below) | learned-walk's criterion "no body on floor"; 1.5 mm is the GPU's line for the ABA's 0.5 mm (g2 above) |
 | load, per paw | stride-averaged load ≥ 0.15 body weights | soft [E] | the standing ABA cat's paws carry 0.23–0.27 each; 0.15 over a stride rules out a leg carried or only tapped down |
 | stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
 | height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
 | pitch | ≤ 10° | soft [E] | as above |
 | roll | ≤ 8° | soft [E] | as above |
-| torque | delivered ≤ isometric cap (`link_cap`) | soft | the Hill caps box the drive; this keeps the policy off the box instead of living on it |
 
-The gait criteria (duty, footfall phases) stay out of the constraints: they are the judge's.
+The gait criteria (duty, footfall phases) stay out of the constraints: they are the judge's. Torque is not one:
+the env boxes every torque at its Hill cap (so "delivered ≤ 1.02 × cap" can never be broken), and against the
+isometric cap a lengthening or saturated muscle (58 % of w31a's steps) is normal use, which would dominate δ.
 
 On w31b's policy (tree without tissue), the share of steps violating: touch 7.5 %, roll 6.3 %, loads 0.2–0.4 %,
-pitch 0.1 %, stance, swing and height 0, torque 26 % (at most 1.47× the cap; the PD's demand would be
-97.5 %, so the measure is the delivered torque). On w31a best on the tissue tree: touch 9.3 %, roll 7.3 %,
-loads 0–2.6 %, height 0.7 %, pitch 0.4 %, torque 58 %.
+pitch 0.1 %, stance, swing and height 0. On w31a best on the tissue tree: touch 9.3 %, roll 7.3 %, loads
+0–2.6 %, height 0.7 %, pitch 0.4 %.
 
 ## Commands
 
