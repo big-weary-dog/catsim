@@ -54,6 +54,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint")
     ap.add_argument("--envs", type=int, default=20)
+    ap.add_argument("--threads", type=int, default=4, help="env threads: a judge runs on a few cores")
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--out", default="")
@@ -66,7 +67,7 @@ def main():
     ck = torch.load(a.checkpoint, map_location=dev)
     dt = 4 / 240.0
     steps = int(round(a.seconds / dt))
-    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps), *a.env_args.split()))
+    envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps), *a.env_args.split()))
     assert abs(envs.info["dt"] - dt) < 1e-9
     info = envs.info
     names = info["terms"]
@@ -78,7 +79,9 @@ def main():
     # The gait the clock asks for at this speed: stride Hz, touchdown phases and duties (LEGS order).
     table = envs.gait()[0]
     envs.check()
-    paw_segs = [i for i, p in enumerate(info["paws"]) if p]
+    # The paw loads follow trunk (10), hinge angles and rates (2 per hinge) in the observation.
+    load_at = 10 + 2 * len(info["hinges"])
+    paw_segs = info.get("paw_links") or [i for i, p in enumerate(info["paws"]) if p]
     offs = [np.array(info["paws"][i][:3]) for i in paw_segs]
     n = a.envs
     alive = np.ones(n, bool)
@@ -100,7 +103,7 @@ def main():
         heights.append(
             np.array([[(pose[e, i, :3] + rotate(pose[e, i, 3:], offs[k]))[1] for k, i in enumerate(paw_segs)] for e in range(n)])
         )
-        loads.append(o[:, 44:48])
+        loads.append(o[:, load_at : load_at + 4])
         slips.append(terms[:, names.index("slip")])
         headings.append(terms[:, names.index("heading")])
         obs = torch.tensor(o, device=dev)

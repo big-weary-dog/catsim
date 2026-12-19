@@ -139,18 +139,21 @@ def mlp(i, o, h=(512, 256, 128)):
 def mirror_maps(info, dev):
     """The left-right mirror (x → −x) of an observation and an action, as (index, sign) pairs: obs_m =
     obs[:, i] * sign. Hinges swap side by name (`_l` ↔ `_r`): the body mirrors its ab/adduction axes per
-    side, so no hinge angle changes sign. In the trunk frame gravity's and velocity's x flip, the angular
+    side, so no limb hinge angle changes sign; a midline yaw or roll hinge's does (the env's `mirror` signs;
+    the 18-body's one midline hinge is a pitch). In the trunk frame gravity's and velocity's x flip, the angular
     velocity's y and z (a pseudovector); paws swap LF ↔ RF, LH ↔ RH; swapping sides is half a stride on the
     clock (offsets LH 0, LF ¼, RH ½, RF ¾), so its sin and cos flip; the heading's sin flips."""
     names = info["hinges"]
     swap = lambda n: n[:-2] + {"_l": "_r", "_r": "_l"}[n[-2:]] if n[-2:] in ("_l", "_r") else n
     hp = [names.index(swap(n)) for n in names]
     nh = len(names)
+    ms = info.get("mirror", [1.0] * nh)
+    hs = [ms[j] for j in hp]
     idx = list(range(10))
     sign = [-1, 1, 1, -1, 1, 1, 1, -1, -1, 1]
     for base in (10, 10 + nh):
         idx += [base + j for j in hp]
-        sign += [1] * nh
+        sign += hs
     b = 10 + 2 * nh
     idx += [b + j for j in (1, 0, 3, 2)]
     sign += [1] * 4
@@ -158,7 +161,7 @@ def mirror_maps(info, dev):
     sign += [-1, -1]
     b += 6
     idx += [b + j for j in hp]
-    sign += [1] * nh
+    sign += hs
     b += nh
     idx += [b, b + 1, b + 2]
     sign += [1, -1, 1]
@@ -169,7 +172,8 @@ def mirror_maps(info, dev):
     ai = hp + [nh + j for j in hp]
     assert len(ai) == info["act"]
     t = lambda x: torch.tensor(x, device=dev)
-    return (t(idx), t(sign).float()), (t(ai), torch.ones(len(ai), device=dev))
+    # The equilibrium half turns with its hinge; the stiffness half is a magnitude and doesn't.
+    return (t(idx), t(sign).float()), (t(ai), t(hs + [1.0] * nh).float())
 
 
 def load_net(net, sd):
@@ -280,12 +284,12 @@ def main():
         ck = torch.load(a.resume, map_location=dev)
         load_net(net, ck["net"])
         stage = ck["stage"]
-        if a.stage:
-            stage = json.loads(a.stage)
         start_it = ck.get("it", 0)
         # A resumed normaliser's count (tens of millions) would barely move on a new stage's inputs (a new
         # speed range, goals): weigh what it has seen as at most `--norm-count` samples (the audit of 18 Dec).
         net.norm.count.clamp_(max=a.norm_count)
+    if a.stage:
+        stage = json.loads(a.stage)
     envs.speed(stage["speed"])
     obs = torch.tensor(envs.reset(), device=dev)
 
