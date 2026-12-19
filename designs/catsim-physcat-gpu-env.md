@@ -48,6 +48,11 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
   the third decimal).
 - `cat_train.py`: learned-walk's PPO (their network, mirror maps and reward stages, imported) with
   Constraints as Terminations on the GPU env's constraint measures (below); checkpoints in their format.
+- `exam_watch.py <run>`: judges a run while it trains: every 20 min it snapshots `last.pt` and runs
+  learned-walk's exam on the Rust env (20 cats × 30 s, noise 0.1 rad, 7 pass items and 2 gait items), keeps
+  the snapshot passing most items (ties: lower gait error) as `exam-best.pt`, and stops the trainer when the
+  exam passes or after 3 snapshots without a gain. `best.pt` (seconds × speed) is blind to gait; use
+  `exam-best.pt`.
 - `run_learn.py <train|eval|play> args`: runs learned-walk's own script unchanged, its `Envs` swapped for
   the GPU one (`LEARN_DIR` points at their tools/learn).
 
