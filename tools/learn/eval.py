@@ -54,6 +54,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint")
     ap.add_argument("--envs", type=int, default=20)
+    ap.add_argument("--threads", type=int, default=4, help="env threads: a judge runs on a few cores")
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=101)
     ap.add_argument("--out", default="")
@@ -66,7 +67,7 @@ def main():
     ck = torch.load(a.checkpoint, map_location=dev)
     dt = 4 / 240.0
     steps = int(round(a.seconds / dt))
-    envs = Envs(a.envs, 16, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps), *a.env_args.split()))
+    envs = Envs(a.envs, a.threads, a.seed, extra=("--episode", str(steps + 10), "--noise", str(a.noise), "--sweeps", str(a.sweeps), *a.env_args.split()))
     assert abs(envs.info["dt"] - dt) < 1e-9
     info = envs.info
     names = info["terms"]

@@ -28,6 +28,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint")
     ap.add_argument("--envs", type=int, default=20)
+    ap.add_argument("--threads", type=int, default=4, help="env threads: a judge runs on a few cores")
     ap.add_argument("--seconds", type=float, default=90.0)
     ap.add_argument("--seed", type=int, default=202)
     ap.add_argument("--speed", type=float, default=0.4)
@@ -49,7 +50,7 @@ def main():
         ids = [i for i in range(n) if lengths[i] == L]
         envs = Envs(
             len(ids),
-            16,
+            a.threads,
             a.seed + L,
             extra=("--episode", str(steps + 10), "--goals", "500", "5000", "--course", str(L), *a.env_args.split()),
         )
