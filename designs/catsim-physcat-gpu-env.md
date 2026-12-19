@@ -237,6 +237,8 @@ p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's s
 | load, per paw | stride-averaged load ≥ 0.15 body weights | soft [E] | the standing ABA cat's paws carry 0.23–0.27 each; 0.15 over a stride rules out a leg carried or only tapped down |
 | stance, swing, per paw | each phase ≤ 1.5 stride periods | soft | a leg must cycle: no stance held or swing hung for longer than a stride and a half |
 | clearance | lowest link without a paw ≥ 5 mm over the floor (measure: mm under) | soft | the exam's own "no body on floor" line (learned-walk's `eval.py`); `touch` is the exam's contact count |
+| head rate in space, pitch yaw roll | ≤ 50, 60, 30 °/s | soft | Zubair et al. 2016 ("Head movement during walking in the cat", Neuroscience 332, PMC4986613; three cats at 0.5–0.65 m/s): maximal head pitch velocity 20–50 °/s; roll oscillates 1.5–3° per stride, so about 30 °/s at the ~3 Hz step [E]; yaw has no number there and steering to goals needs some [E] |
+| head on trunk, pitch yaw roll | within 15°, 15°, 10° of rest | soft | the same paper reports the head in space only: 10–30° nose-down (pitch: half that spread) and roll within 0 ± 10°; yaw [E]. Head-on-trunk is the owner's ask: the cat must not balance by swinging its head |
 | height | trunk 0.85–1.10 × standing height | soft [E] | no cat data in the repo or sources; bounds a crouch or vault |
 | pitch | ≤ 10° | soft [E] | as above |
 | roll | ≤ 8° | soft [E] | as above |
@@ -247,7 +249,9 @@ isometric cap a lengthening or saturated muscle (58 % of w31a's steps) is normal
 
 On w31b's policy (tree without tissue), the share of steps violating: touch 7.5 %, roll 6.3 %, loads 0.2–0.4 %,
 pitch 0.1 %, stance, swing and height 0. On w31a best on the tissue tree: touch 9.3 %, roll 7.3 %, loads
-0–2.6 %, height 0.7 %, pitch 0.4 %.
+0–2.6 %, height 0.7 %, pitch 0.4 %. On c5's exam-best (before the head constraints): head rate over its limit in 75 % (pitch), 78 % (yaw)
+and 99 % (roll) of steps, the head off the trunk's band in 89–100 %: median roll rate about 400 °/s. A standing
+cat holds every head measure inside its limit, so this is the walk swinging the head for balance.
 
 ## Commands
 

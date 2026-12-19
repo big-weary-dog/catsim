@@ -19,10 +19,12 @@ Pushes (`--push v s_min s_max`, any run): every U(s_min, s_max) s each world's r
 change of U(0, v) m/s in a random direction. The start noise (`noise`, rad) can be changed between steps; it
 applies at the next reset.
 
-Constraints (`Envs.cons`, n × 17, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
+Constraints (`Envs.cons`, n × 23, each ≤ 0 when kept; read by `cat_train.py`, `info["constraints"]` names them):
 a non-paw shape under the touch line (by how many mm); each paw's stride-averaged load under `LOAD_MIN`; each
 paw's stance and swing over `PHASE_MAX_STRIDES` stride periods; trunk height, pitch and roll outside their
-bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm). No torque
+bands; the lowest link without a paw (hocks, elbows, trunk, head, tail) under `CLEAR_MIN` (mm); the head's
+angular rate in space (pitch, yaw, roll in the trunk's heading frame) over `HEAD_RATE_MAX` and its angle on the
+front trunk link from rest over `NECK_MAX` (the 31-body only; always kept on the 18-body). No torque
 constraint: every torque is already boxed at its Hill cap, and a muscle at its cap is normal
 use. Measured before resets, so a world's last step counts.
 """
@@ -47,16 +49,25 @@ REACH_M = 0.15
 # The constraint measures (`Envs.cons`, one column each, satisfied at ≤ 0) for Constraints as Terminations
 # (`cat_train.py`): non-paw floor contact; per paw (LF RF LH RH) its load averaged over a stride under its
 # floor, its stance and its swing over their longest; the trunk's height, pitch and roll outside their bands;
-# the lowest link without a paw under the exam's 5 mm line.
+# the lowest link without a paw under the exam's 5 mm line; the head's rate in space and its angle on the trunk,
+# each axis over its limit.
 LEGS = ["LF", "RF", "LH", "RH"]
 CONS = (["touch"] + [f"load_{l}" for l in LEGS] + [f"stance_{l}" for l in LEGS] + [f"swing_{l}" for l in LEGS]
-        + ["height", "pitch", "roll", "clearance"])
+        + ["height", "pitch", "roll", "clearance"]
+        + [f"head_rate_{a}" for a in ("pitch", "yaw", "roll")] + [f"neck_{a}" for a in ("pitch", "yaw", "roll")])
 LOAD_MIN = 0.15            # body weights, each paw, averaged over a stride [E]
 PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride periods
 HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
 PITCH_MAX = math.radians(10.0)  # [E]
 ROLL_MAX = math.radians(8.0)    # [E]
 CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a paw (learned-walk's eval.py)
+# The head held steady (Zubair et al. 2016, "Head movement during walking in the cat", Neuroscience 332, cats at
+# 0.5–0.65 m/s): its angular rate in space, pitch yaw roll, rad/s: pitch's maximal 20–50 °/s; roll from its
+# 1.5–3° oscillation at the ~3 Hz step [E]; yaw has no number there, and steering needs it [E].
+HEAD_RATE_MAX = tuple(math.radians(x) for x in (50.0, 60.0, 30.0))
+# The head on the trunk (front trunk link), from rest, pitch yaw roll, rad: the paper reports the head in space
+# only (10–30° nose-down, roll 0 ± 10°), so pitch takes that spread's half and roll its band [E]; yaw [E].
+NECK_MAX = tuple(math.radians(x) for x in (15.0, 15.0, 10.0))
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
@@ -107,6 +118,13 @@ def pair(extra, name):
 
 def rot(q, v):
     return sim.qmul_vec(q, v)
+
+
+def qmul(a, b):
+    """Quaternion products a ⊗ b (w, x, y, z)."""
+    aw, av, bw, bv = a[..., :1], a[..., 1:], b[..., :1], b[..., 1:]
+    return torch.cat([aw * bw - (av * bv).sum(-1, keepdim=True),
+                      aw * bv + bw * av + torch.cross(av, bv, dim=-1)], -1)
 
 
 def qinv(q):
@@ -174,6 +192,7 @@ class Envs:
             "trunk": [spec.get("rear", 0), spec.get("front", 1)], "paw_links": [p["link"] for p in spec["paws"]],
         }
         self.rear, self.front = spec.get("rear", 0), spec.get("front", 1)
+        self.head = next((i for i, l in enumerate(L) if l["name"] == "head"), None)
         self.stand = cat.stand
         self.k0 = cat.k
         # Paws: link, paw centre and com from the origin (rest axes).
@@ -509,6 +528,20 @@ class Envs:
         pitch = torch.atan2(fwd_t[:, 1], torch.hypot(fwd_t[:, 0], fwd_t[:, 2]))
         side = rot(q1, torch.tensor([1.0, 0.0, 0.0], device=DEV).expand_as(at))
         roll = torch.asin(side[:, 1].clamp(-1, 1))
+        if self.head is not None:
+            _, qh = c.body(self.head)
+            _, wh = c.com_vel(self.head)
+            hf = torch.nn.functional.normalize(fwd_t * torch.tensor([1.0, 0.0, 1.0], device=DEV), dim=1)
+            hs = torch.stack([-hf[:, 2], torch.zeros_like(hf[:, 0]), hf[:, 0]], 1)  # horizontal, across
+            head_rate = torch.stack([(wh * hs).sum(1), wh[:, 1], (wh * hf).sum(1)], 1).abs()
+            qr = qmul(qinv(q1), qh)  # the head in the front trunk link's frame; identity at rest
+            qr = torch.where(qr[:, :1] < 0, -qr, qr)
+            vn = qr[:, 1:].norm(dim=1, keepdim=True)
+            rv = 2.0 * torch.atan2(vn, qr[:, :1]) * qr[:, 1:] / vn.clamp(min=1e-9)  # x pitch, y yaw, z roll
+            head_c = torch.cat([head_rate - torch.tensor(HEAD_RATE_MAX, device=DEV),
+                                rv.abs() - torch.tensor(NECK_MAX, device=DEV)], 1)
+        else:
+            head_c = torch.full((self.n, 6), -1.0, device=DEV)
         self.cons = torch.cat([
             depth.unsqueeze(1) * 1000.0,  # mm
             LOAD_MIN - self.load_avg,
@@ -518,6 +551,7 @@ class Envs:
             (pitch.abs() - PITCH_MAX).unsqueeze(1),
             (roll.abs() - ROLL_MAX).unsqueeze(1),
             ((CLEAR_MIN - clear) * 1000.0).unsqueeze(1),
+            head_c,
         ], 1)
         self.stance_t = stance_t
         self.air = torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl)
