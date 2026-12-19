@@ -408,6 +408,12 @@ pub struct MuscleRow {
     pub v_hat: f64,
 }
 
+/// The most passes that put the capped drives' motor rows in their boxes after the sweeps
+/// (`Aba::constrain`): a pass moves the rates of the motors coupled to the ones it boxes, so it repeats
+/// until none is left over its box [E: in the golden scenes 94% of the substeps with a motor needed no
+/// second pass and 6% one to four; a 31-body cat whose sweeps stop far from converged can use all 50].
+const BOX_PASSES: usize = 50;
+
 /// The most times a substep's solve re-runs for its muscle rows' re-linearisation.
 const RELINEARISE_MAX: usize = 3;
 
@@ -2587,20 +2593,31 @@ impl Aba {
             }
             // The block step held its motors at their bounds linearised in the rate, and the stop test
             // allows a bound's excess up to the tolerance as a rate: each motor is put in its box at the
-            // rate it reaches, as a sweep puts it.
-            for r in 0..m {
-                if let Kind::Motor { caps, gamma, .. } = kinds[r] {
-                    let rate = vel_at(r, lambda, x) - gamma * lambda[r];
-                    let rigid = diag[r] - gamma;
-                    let l = caps.clamp(
-                        curve(r),
-                        lambda[r],
-                        lambda[r],
-                        rate,
-                        rigid,
-                        1e-2 * cfg.converged / diag[r],
-                    );
-                    set(r, l, lambda, x);
+            // rate it reaches, as a sweep puts it. Putting one in its box moves the rates of the motors
+            // coupled to it, already put in theirs (a light chain's, as the 31-body tail and spine are, by
+            // many rad/s when the sweeps stopped short): the pass is repeated, on the motors left over
+            // their box by more than its tolerance, until none is. A pass only shrinks impulses towards 0,
+            // so the passes converge; `BOX_PASSES` bounds them.
+            for pass in 0..BOX_PASSES {
+                let mut over = false;
+                for r in 0..m {
+                    if let Kind::Motor { caps, gamma, .. } = kinds[r] {
+                        let rate = vel_at(r, lambda, x) - gamma * lambda[r];
+                        let tol = 1e-2 * cfg.converged / diag[r];
+                        if pass > 0 {
+                            let (lo, hi) = caps.bounds(curve(r), rate);
+                            if lambda[r] <= hi + tol && lambda[r] >= lo - tol {
+                                continue;
+                            }
+                        }
+                        let rigid = diag[r] - gamma;
+                        let l = caps.clamp(curve(r), lambda[r], lambda[r], rate, rigid, tol);
+                        over |= pass > 0 && l != lambda[r];
+                        set(r, l, lambda, x);
+                    }
+                }
+                if pass > 0 && !over {
+                    break;
                 }
             }
             moved_by(lambda, x);
@@ -3541,7 +3558,6 @@ mod tests {
         spin: f64,
     ) -> (Vec<String>, usize, f64) {
         use super::super::harness::{HOLD_DAMPING_S, stance};
-        use crate::physcat::body::BODY;
         let settings = Settings {
             substeps: 1,
             caps,
@@ -3549,13 +3565,7 @@ mod tests {
         };
         let mut aba = stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
         let n = aba.n();
-        let groups: Vec<Option<Group>> = (0..n)
-            .map(|i| {
-                let name = &aba.tree.links[i].name;
-                let segment = BODY.segments.iter().find(|s| s.name == *name);
-                segment.and_then(|s| s.hinge).map(|h| h.group)
-            })
-            .collect();
+        let groups: Vec<Option<Group>> = (0..n).map(|i| aba.tree.muscle_group(i)).collect();
         aba.root_vel = Motion {
             w: aba.root_rot * DVec3::X * 6.0,
             v: DVec3::ZERO,

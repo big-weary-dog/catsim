@@ -273,7 +273,9 @@ fn run(mut scene: Scene, substeps: usize) -> Vec<u64> {
     marks
 }
 
-/// The hashes the engine gave before its speed work (main at c170a17), by scene.
+/// The hashes by scene: the engine's before its speed work (main at c170a17), re-recorded when the capped
+/// motors' boxing became repeated until none is left over its cap (the 18-body cat's trajectories moved
+/// wherever one had been).
 const GOLDEN: &[(&str, &[u64])] = &[
     (
         "stand18",
@@ -287,63 +289,63 @@ const GOLDEN: &[(&str, &[u64])] = &[
     (
         "walk18",
         &[
-            0x74b88f6370d56668,
-            0x18d0577bf58910d,
-            0xbc5205b7d0da9ee8,
-            0x34b0738f018e398d,
-            0xc7064c50899d468c,
-            0x9dc8a1b15ef89e62,
-            0x25676089e152ba83,
-            0x508a10b15bd49934,
-            0xc832fdbcf7af6dc9,
-            0x4b5b7a2e39a32072,
+            0xb85d44dadbd79f41,
+            0x79fda927cec7d43c,
+            0x55a70c0e3675ae03,
+            0x58052264734758ee,
+            0x46ab388f972471c3,
+            0x420db69a1510613c,
+            0x9ed9e36424ae2b81,
+            0x28ec11c787f3c3c3,
+            0xf51aa481d360a1d8,
+            0x2dfe7b43830fc2a4,
         ],
     ),
     (
         "walk18b",
         &[
-            0x8d0bb5900aa17b1b,
-            0xcb9c77f3fe65058,
-            0xde6910421927769e,
-            0x503a693f8a4c91bc,
-            0x41f3d40656079a4f,
-            0x91c4e6464f1f5bf3,
-            0x997ff272851167af,
-            0x30251a876ce2c3a7,
-            0x1db89ec565df7fbc,
-            0x7fbe2bc1a57d3302,
+            0x3bcf9fc00c468269,
+            0x101507e7cb11fa99,
+            0x62e12b09f10493c2,
+            0xa62d914ce71b4abf,
+            0x97d6690286a6a343,
+            0xbd11d12740e49014,
+            0x7c6d22e2148f8921,
+            0x77683e21dda3916b,
+            0x4547539eb2ecb22b,
+            0xe9288cb5def96b6,
         ],
     ),
     (
         "fall18",
         &[
-            0x6e077b875a13e698,
-            0x1d3ea3da51cd78cc,
-            0x79bf76ff18bd6a2e,
-            0xbceae193ab786f82,
-            0xeca90b1e95a8da7,
-            0x8478a4bfa498730b,
+            0x5adb4f81f36dec80,
+            0xa09de718d10e0c5d,
+            0xbdc254bcc6c8ddb4,
+            0xff837218ce93b30f,
+            0x84eccd8e3ade049f,
+            0xfd3a295590ebf6e3,
         ],
     ),
     (
         "back18",
         &[
-            0x20ac8f4d619cee1f,
-            0xe6c5dbb2c1eb6462,
-            0xa6c09bc5fba59606,
-            0x37b3e56d076dea76,
+            0x8b162c3f4dcbeada,
+            0xa2538f985e307054,
+            0x22ef2b294cda2be8,
+            0x8238294a5f40b584,
         ],
     ),
     (
         "ankles18",
         &[
-            0x26bae0f49c22b875,
-            0xf00f300c5399192e,
-            0x116598c70086786c,
-            0xabb0e5738c739a3c,
+            0x1eadc6e7c036dfad,
+            0xda9a74d54a52254e,
+            0x1a30583efc06ebef,
+            0x5d29bed51c96e32d,
         ],
     ),
-    ("fall31", &[0x2329b2831a6e5123, 0x74f3466b411f7987]),
+    ("fall31", &[0x91ade3f03c9abaa7, 0x11ff9c7a65b8bde1]),
 ];
 
 /// Every golden scene's trajectory is the recorded one to the bit. With `PHYSCAT_GOLDEN_PRINT` set it
