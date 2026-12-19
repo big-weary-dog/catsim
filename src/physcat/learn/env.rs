@@ -31,7 +31,7 @@ use avian3d::prelude::{Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
-    AbaCat, BODY, Command, DROP_M, Group, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, strength,
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, strength,
 };
 
 /// Physics steps per control step: the policy acts at 60 Hz.
@@ -207,13 +207,8 @@ impl Setup {
                 .iter()
                 .map(|l| segment(&l.name).map_or(0.0, |i| angles18[i]))
                 .collect();
-            let groups = tree
-                .links
-                .iter()
-                .map(|l| match segment(&l.name) {
-                    Some(i) => body.segments[i].hinge.map(|h| h.group),
-                    None => l.parent.map(|_| axial_group(l.axis)),
-                })
+            let groups = (0..tree.links.len())
+                .map(|i| tree.muscle_group(i))
                 .collect();
             let settings = Settings {
                 pad: Some(Pad::cat()),
@@ -316,16 +311,6 @@ impl Setup {
     fn trunk(&self, cat: &mut AbaCat) -> (DVec3, DQuat) {
         let s = cat.aba.states();
         ((s[self.rear].0 + s[self.front].0) * 0.5, s[self.front].1)
-    }
-}
-
-/// An axial hinge's muscle group: pitch (its axis along x) the lumbar's, yaw and roll the bilateral
-/// axial muscles'.
-fn axial_group(axis: DVec3) -> Group {
-    if axis.x.abs() >= 0.5 {
-        Group::Lumbar
-    } else {
-        Group::AxialRollYaw
     }
 }
 
