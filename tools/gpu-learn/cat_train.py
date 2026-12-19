@@ -107,6 +107,8 @@ def main():
     ap.add_argument("--head-from", type=float, default=None, metavar="Q",
                     help="start each head limit at this quantile of the first rollout's head measures (when "
                          "looser than the cited limit) and tighten it to the cited one over --ramp-iters")
+    ap.add_argument("--head-p", type=float, default=1.0,
+                    help="the head and neck constraints' p^max as a share of the soft one (six of them bind at once)")
     ap.add_argument("--critic-iters", type=int, default=0,
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
     a = ap.parse_args()
@@ -159,6 +161,7 @@ def main():
             envs.noise = (n0 + (n1 - n0) * min(1.0, k / max(1, a.ramp_iters))) / 1000.0
         p_max = torch.where(hard, torch.ones(K, device=dev), torch.full((K,), p_soft, device=dev))
         p_max = torch.where(skip, torch.zeros_like(p_max), p_max)
+        p_max[head_cols] *= a.head_p
         B_obs = torch.zeros(T, n, envs.no, device=dev)
         B_act = torch.zeros(T, n, envs.na, device=dev)
         B_logp, B_val, B_rew, B_done = (torch.zeros(T, n, device=dev) for _ in range(4))
