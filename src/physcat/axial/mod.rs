@@ -220,11 +220,7 @@ impl Axial {
                     link,
                     region,
                     axis,
-                    group: if axis == Axis::Pitch {
-                        Group::Lumbar
-                    } else {
-                        Group::AxialRollYaw
-                    },
+                    group: tree.muscle_group(link).expect("an axial hinge's group"),
                     k_passive,
                     c_passive: 2.0 * zeta * (k_passive * inertia).sqrt(),
                     inertia,
