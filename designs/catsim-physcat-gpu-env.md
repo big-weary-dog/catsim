@@ -297,9 +297,12 @@ Results so far (exam: 20 cats × 30 s, noise 0.1 rad, the Rust env):
 - c6a's exam-best is it 5730: 8/9 items, gait error 0.121, 0 falls, 0.367 m/s. It fails only
   no_body_on_floor. Its head still flails (roll p90 765 °/s). Its watcher stopped it at it 6690 after three
   exams without a gain.
-- c6b's exam-best is it 6320: 7/9, gait error 0.103, with head rates 4–8× lower than c6a's. It fails no_falls
-  and no_body_on_floor, and carries its nose 61–63° down while its head limits are still loose.
-- Every fall and every floor touch in c6b's exam is one event: a cat steering to its goals walks off the side
+- c6b passes the whole exam at it 7290: 9/9 items, gait error 0.029, 0 falls, 0.377 m/s, duty
+  .77/.75/.69/.69 (LF RF LH RH). Its head rate p90 is 61/92/76 °/s pitch/yaw/roll (c5: 476/343/705). Its nose
+  is still carried 49° down in space, and its step width is 122 mm fore and 133 mm hind (reference 32–35 and
+  25–28; the model's rest stance is itself 80 and 150). Its watcher stopped it on the pass. Before the pass,
+  c6b's exams at it 6320–6980 failed only no_falls and no_body_on_floor.
+- Every fall and floor touch traced in c6b's earlier exams (it 6320, 6980) came from the same event: a cat steering to its goals walks off the side
   of the exam's floor. Learned-walk's env turns the bench ground (20 m × 500 m) so that its length runs along
   the start heading, so the floor ends at x = ±10 m. Both of c6b's falls are at |x| = 10.08 m, the left fore
   paw stepping past the edge. While walking on the floor, no link without a paw comes within 5 mm of it.
