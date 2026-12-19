@@ -1,6 +1,7 @@
 """Waypoint courses: each of N cats follows its own course of 4–6 goals, each 0.5–5 m from the last in any
 direction (behind too). The env asks the heading to the next goal (the waypoint follower) and moves on once
-the cat's trunk is within 0.15 m of it.
+the cat's trunk is within 0.15 m of it. Every course stays on the env's floor (a 100 m square about the
+start): it ends within 30 m, and the env draws each goal at least 2 m inside the floor's edge.
 
     tools/learn/.venv/bin/python tools/learn/course.py <checkpoint.pt> [--envs 20] [--seconds 90]
         [--out .scratch/course] [--env-args '--tau-ms 20']
