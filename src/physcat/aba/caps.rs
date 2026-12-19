@@ -9,7 +9,8 @@
 //!   and rate; the cap is their net torque that way (none if it pulls the other way). A unit crossing two
 //!   of the leg's joints shortens at both joints' rates where the plant's are given
 //!   (`CapModel::caps_moving`; `muscle::cap` holds the other joint still), the other joint at its rest
-//!   angle. The scapula, ab/adduction and axial hinges have no Hill units and take `muscle::lumped_cap`.
+//!   angle. The scapula, ab/adduction and axial hinges have no Hill units and take `muscle::lumped_cap`,
+//!   scaled on a joint whose caps are held to what it carries (`link_cap`).
 //! - `MuscleCaps`: every hinge on `muscle::lumped_cap`, each group's lumped strength with no force–length
 //!   term: a comparison, not what physcat runs.
 
@@ -294,6 +295,36 @@ pub(super) fn hill_hinge(seg: usize) -> Option<HillHinge> {
     })
 }
 
+/// An axial joint's muscles can pull at most this many times the gravity moment of what it carries, held
+/// horizontal (`link_cap`) [E: no cat N·m or PCSA for the neck, head or tail muscles was found (Cuff et al.
+/// 2016 J Anat 229, Wickland, Baker & Peterson 1991, Walker, Vierck & Ritz 1998 give no readable values); a
+/// cat holds its head and tail up against gravity and whips them, and 4× leaves room to lift and swing].
+pub const CARRY_CAP_FACTOR: f64 = 4.0;
+
+/// Gravity for `link_cap`'s moment, m/s² (the solver's default `Settings::gravity`).
+const GRAVITY: f64 = 9.81;
+
+/// Link `i`'s muscles' isometric caps, down then up (N·m): its muscle group's (`Tree::muscle_group`,
+/// `muscle::strength`'s τmax each way), and on a joint whose caps are held to what it carries
+/// (`Link::carry_cap`: `Tree::anatomy31_tissue`'s axial joints) at most `CARRY_CAP_FACTOR` × the gravity
+/// moment of what it carries held horizontal (its carried mass × g × the carried centre of mass's distance
+/// from the joint's axis, at rest). This is what keeps a 13 g tail tip from a 2.3 N·m cap. `None` for a link
+/// with no group. `HillCaps` scales a lumped cap by this over the group's τmax, the way it pulls; the learned
+/// env's hold stiffness reads it.
+pub fn link_cap(tree: &Tree, i: usize) -> Option<[f64; 2]> {
+    let s = muscle::strength(tree.muscle_group(i)?);
+    let group = [s.minus.tau_max, s.plus.tau_max].map(f64::from);
+    let l = &tree.links[i];
+    if !l.carry_cap {
+        return Some(group);
+    }
+    let (mass, com) = tree.carried_mass(i);
+    let r = com - l.origin;
+    let lever = (r - l.axis * r.dot(l.axis)).length();
+    let most = CARRY_CAP_FACTOR * mass * GRAVITY * lever;
+    Some(group.map(|g| g.min(most)))
+}
+
 /// `group`'s Hill caps at full activation, down then up (N·m, ≥ 0), at `theta` from rest and rate
 /// `theta_dot`; `None` for a group with no Hill units. `muscle::cap` reads this.
 pub fn hill_cap(group: Group, theta: f64, theta_dot: f64) -> Option<[f64; 2]> {
@@ -311,6 +342,9 @@ pub struct HillCaps {
     hinges: Vec<Option<(usize, Leg)>>,
     /// By link: true for non-limb axial roll/yaw hinges (bilateral muscles: `Group::AxialRollYaw`).
     axial_roll_yaw: Vec<bool>,
+    /// By link: its lumped caps' share of its group's, down then up (`link_cap`); 1 but where the joint's
+    /// caps are held to what it carries.
+    share: Vec<[f64; 2]>,
 }
 
 /// A leg's hinges by Hill joint: the tree's link turning it and its slope.
@@ -433,9 +467,20 @@ impl HillCaps {
         let axial_roll_yaw = (0..tree.links.len())
             .map(|i| tree.muscle_group(i) == Some(Group::AxialRollYaw))
             .collect();
+        let share = (0..tree.links.len())
+            .map(|i| match (link_cap(tree, i), tree.muscle_group(i)) {
+                (Some(cap), Some(g)) if tree.links[i].carry_cap => {
+                    let s = muscle::strength(g);
+                    let group = [s.minus.tau_max, s.plus.tau_max].map(f64::from);
+                    [cap[0] / group[0], cap[1] / group[1]]
+                }
+                _ => [1.0; 2],
+            })
+            .collect();
         Self {
             hinges,
             axial_roll_yaw,
+            share,
         }
     }
 }
@@ -749,7 +794,11 @@ impl CapModel for HillCaps {
             } else {
                 group
             };
-            return MuscleCaps.caps(link, group, theta, theta_dot, activation);
+            let caps = MuscleCaps.caps(link, group, theta, theta_dot, activation);
+            return match self.share.get(link) {
+                Some(&[down, up]) => [caps[0] * down, caps[1] * up],
+                None => caps,
+            };
         };
         let (_, hinge, tables) = &GROUPS[*k];
         let others = leg_rates(leg, rates);
@@ -1138,6 +1187,54 @@ mod tests {
             }
         }
         assert!(checked >= 40, "{checked}");
+    }
+
+    /// Each hinge's own caps (`link_cap`): on `anatomy31` and the 18-body cat its group's τmax; on
+    /// `anatomy31_tissue` an axial joint's at most `CARRY_CAP_FACTOR` × its carried weight's moment held
+    /// horizontal, so the tail's fall along it to the tip's few hundredths of a N·m, and the Hill caps scale
+    /// its lumped caps by that share at every rate.
+    #[test]
+    fn axial_caps_follow_what_they_carry() {
+        let group = |g: Group| {
+            let s = muscle::strength(g);
+            [s.minus.tau_max, s.plus.tau_max].map(f64::from)
+        };
+        for tree in [Tree::cat(), Tree::anatomy31()] {
+            for i in 0..tree.links.len() {
+                assert_eq!(link_cap(&tree, i), tree.muscle_group(i).map(group));
+            }
+        }
+        let tree = Tree::anatomy31_tissue();
+        let hill = HillCaps::new(&tree);
+        let bare = HillCaps::new(&Tree::anatomy31());
+        let mut tail = Vec::new();
+        for (i, l) in tree.links.iter().enumerate() {
+            let Some(g) = tree.muscle_group(i) else {
+                continue;
+            };
+            let cap = link_cap(&tree, i).unwrap();
+            let full = group(g);
+            assert!(cap[0] <= full[0] && cap[1] <= full[1], "{}", l.name);
+            assert_eq!(l.carry_cap, l.passive != super::super::model::Passive::NONE);
+            if !l.carry_cap {
+                assert_eq!(cap, full, "{}", l.name);
+            }
+            for w in [-3.0, 0.0, 2.0] {
+                let [d, u] = hill.caps(i, g, 0.1, w, 1.0);
+                let [bd, bu] = bare.caps(i, g, 0.1, w, 1.0);
+                assert!((d - bd * cap[0] / full[0]).abs() < 1e-12, "{}", l.name);
+                assert!((u - bu * cap[1] / full[1]).abs() < 1e-12, "{}", l.name);
+            }
+            if l.name.starts_with("tail_") && l.name.ends_with(".pitch") {
+                tail.push(cap[1]);
+            }
+            if l.carry_cap {
+                println!("{:>16}: {:.3} / {:.3} N·m", l.name, cap[0], cap[1]);
+            }
+        }
+        assert_eq!(tail.len(), 6);
+        assert!(tail.windows(2).all(|w| w[1] < w[0]), "{tail:?}");
+        assert!(tail[0] < 1.0 && tail[5] < 0.05, "{tail:?}");
     }
 
     /// The joint rate past which no Hill unit crossing `hinge` can shorten, with the leg at rest: each

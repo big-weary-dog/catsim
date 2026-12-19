@@ -1,6 +1,6 @@
 //! physcat-learn-env: many headless ABA cats stepped in parallel for a learned walk, served to a Python PPO
 //! trainer (`tools/learn`) over stdin/stdout as raw little-endian f32 arrays. The cat is the 18-body
-//! (`Tree::cat`) or, with `--body 31`, the 31-body (`Tree::anatomy31`: a three-axis spine, neck, head and
+//! (`Tree::cat`) or, with `--body 31`, the 31-body (`Tree::anatomy31_tissue`: a three-axis spine, neck, head and
 //! tail, on the game's compliant paw pads); its observation and action are sized from its tree.
 //!
 //! The policy acts only through muscle-limited joint drives: each hinge gets a PD law (`Command`) whose
@@ -31,7 +31,7 @@ use avian3d::prelude::{Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
-    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, strength,
+    AbaCat, BODY, Command, DROP_M, PHYSICS_HZ, Pad, Plant, Settings, Tree, ground, link_cap,
 };
 
 /// Physics steps per control step: the policy acts at 60 Hz.
@@ -40,7 +40,7 @@ const DECIMATION: usize = 4;
 const EPISODE: usize = 600;
 /// How far the policy may move a hinge's equilibrium from its standing angle, rad.
 const RANGE_RAD: f64 = 0.8;
-/// The stance hold's stiffness per N·m of the group's mean strength (the scale bench's `HOLD_STIFFNESS`),
+/// The stance hold's stiffness per N·m of the hinge's mean cap (`link_cap`) (the scale bench's `HOLD_STIFFNESS`),
 /// and damping time.
 const HOLD_STIFFNESS: f64 = 7.9;
 const HOLD_DAMPING_S: f64 = 0.03;
@@ -201,7 +201,7 @@ impl Setup {
             // As `AbaCat31` builds it for the game: the limbs at `BODY`'s standing angles by name (each limb
             // link sits where `BODY`'s does, so the paws stand where the 18-body's do), the axial hinges at
             // rest, on the game's paw pads.
-            let tree = Tree::anatomy31();
+            let tree = Tree::anatomy31_tissue();
             let angles: Vec<f32> = tree
                 .links
                 .iter()
@@ -236,8 +236,10 @@ impl Setup {
         for &i in &hinges {
             lo[i] = tree.links[i].lo;
             hi[i] = tree.links[i].hi;
-            let s = strength(proto.groups[i].expect("every hinge has a group"));
-            k[i] = HOLD_STIFFNESS * 0.5 * f64::from(s.plus.tau_max + s.minus.tau_max);
+            // Its muscles' caps (`link_cap`: the group's, held to what it carries on the tissue tree's axial
+            // joints, so a tail tip's hold isn't a 2.3 N·m group's).
+            let [down, up] = link_cap(tree, i).expect("every hinge has a group");
+            k[i] = HOLD_STIFFNESS * 0.5 * (down + up);
         }
         let names: Vec<String> = hinges.iter().map(|&i| tree.links[i].name.clone()).collect();
         let mirror = hinges

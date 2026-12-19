@@ -48,6 +48,32 @@ pub struct Link {
     pub shapes: Vec<Shape>,
     /// Whether the joint slides along `axis` (a prismatic joint), not turns about it.
     pub slide: bool,
+    /// The joint's own passive mechanics, which no muscle cap limits.
+    pub passive: Passive,
+    /// Whether its muscles' caps are held to what the joint carries (`caps::link_cap`): the axial joints
+    /// of `Tree::anatomy31_tissue`.
+    pub carry_cap: bool,
+}
+
+/// A joint's passive mechanics: the spring and damper of its soft tissue about the rest pose (its angle
+/// 0), τ = −k·θ − c·θ̇, acting implicitly as a drive does; and its armature, an inertia on the joint's
+/// own coordinate (kg·m², or kg on a slide) that keeps the articulated-body pivot D = Sᵀ·Iᴬ·S + armature
+/// away from 0 where a massless link of a multi-axis joint has its axis aligned with a later one's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Passive {
+    /// N·m/rad.
+    pub k: f64,
+    /// N·m·s/rad.
+    pub c: f64,
+    pub armature: f64,
+}
+
+impl Passive {
+    pub const NONE: Self = Self {
+        k: 0.0,
+        c: 0.0,
+        armature: 0.0,
+    };
 }
 
 impl Link {
@@ -76,6 +102,14 @@ fn dm3(m: Mat3) -> DMat3 {
 pub const SLING_TRAVEL_M: f64 = 0.03;
 /// How far a slung scapula may yaw and roll each way from rest, rad [E].
 pub const SLING_TURN_RAD: f64 = 0.17;
+
+/// An axial joint's armature, as a share of the inertia it carries at rest (`Passive::armature`) [E]. It
+/// keeps the pivot of each massless link of a 3-axis joint at least this share of what it turns, whatever
+/// the later axes' angles (at 90° of yaw a pitch axis lies along the roll axis and its pivot is otherwise
+/// 0), and speeds the solve: on the 31-body cat under random capped targets 0, 0.03, 0.1 and 0.3 left
+/// 9.0%, 4.1%, 2.4% and 2.1% of substeps at the sweep limit, at 380, 314, 267 and 249 µs a substep.
+/// 0.1 is the knee; it slows each joint's own response to a torque by under 10%.
+pub const AXIAL_ARMATURE_SHARE: f64 = 0.1;
 
 /// The trunk halves' capsule radius and span, as physcat's harness collides them (`physcat::TRUNK_RADIUS_M`
 /// and `physcat::trunk_span`), in f64.
@@ -305,6 +339,51 @@ impl Tree {
         self.links.iter().position(|l| l.name == name)
     }
 
+    /// The inertia link `i`'s joint turns at rest, kg·m²: every body below it in the tree about its axis
+    /// through its origin.
+    pub fn carried_inertia(&self, i: usize) -> f64 {
+        let l = &self.links[i];
+        let a = l.axis;
+        self.carried(i)
+            .map(|b| {
+                let r = (b.com - l.origin).cross(a);
+                a.dot(b.inertia * a) + b.mass * r.length_squared()
+            })
+            .sum()
+    }
+
+    /// The mass link `i`'s joint carries, kg, and its centre of mass at rest: every body below it in the
+    /// tree.
+    pub fn carried_mass(&self, i: usize) -> (f64, DVec3) {
+        let (m, moment) = self.carried(i).fold((0.0, DVec3::ZERO), |(m, c), b| {
+            (m + b.mass, c + b.com * b.mass)
+        });
+        (
+            m,
+            if m > 0.0 {
+                moment / m
+            } else {
+                self.links[i].origin
+            },
+        )
+    }
+
+    /// Link `i` and every link below it in the tree.
+    fn carried(&self, i: usize) -> impl Iterator<Item = &Link> {
+        let mut below = vec![false; self.links.len()];
+        below[i] = true;
+        self.links
+            .iter()
+            .enumerate()
+            .skip(i)
+            .filter_map(move |(j, l)| {
+                if j > i {
+                    below[j] = l.parent.is_some_and(|p| below[p]);
+                }
+                below[j].then_some(l)
+            })
+    }
+
     /// The muscle group driving link `i`'s joint: the one owner of that mapping, for the cap models, the
     /// controllers and the learned env. A limb hinge is its `BODY` segment's group; an axial joint of the
     /// 31-body cat (`<segment>.pitch`, `<segment>.yaw`, then the segment's own link for its last axis) is
@@ -499,6 +578,8 @@ impl Tree {
                     limb_shapes(i, &radii)
                 },
                 slide: false,
+                passive: Passive::NONE,
+                carry_cap: false,
             })
             .collect();
         Self { links }
@@ -509,8 +590,19 @@ impl Tree {
     /// segments lie along the rest spine's bones by length, as the table's lump test lays them; each limb
     /// segment sits where `BODY`'s body of the same name does, with its hinge (`joint_rom`'s ranges, the
     /// table's `included` angles being the same source in another convention).
+    ///
+    /// Its joints have no passive tissue (`Passive::NONE`): the hand-tuned 31-body controllers (axial,
+    /// getup, righting, landing, jump) were tuned on it and give the spine's tissue through their own laws.
     pub fn anatomy31() -> Self {
-        Self::build31(false)
+        Self::build31(false, false)
+    }
+
+    /// The 31-body cat of `anatomy31` with its axial joints' own tissue, for the learned skills: each
+    /// axial hinge's passive spring (the table's stiffness, N·m/rad) and damper (the table's damping ratio,
+    /// 0.5 where it gives none, on the inertia the hinge carries), its armature (`AXIAL_ARMATURE_SHARE` of
+    /// that inertia), and its muscles' caps held to what it carries (`carry_cap`, `caps::link_cap`).
+    pub fn anatomy31_tissue() -> Self {
+        Self::build31(false, true)
     }
 
     /// The 31-body cat with each scapula slung, not hinged: its joint to the thorax is three slides
@@ -518,10 +610,10 @@ impl Tree {
     /// massless links named `scapula_<side>.<axis>`, for the sling muscles (soft rows) to hold. The thoracic
     /// sling: the forelimb has no bony joint to the trunk (the synsarcosis).
     pub fn anatomy31_slung() -> Self {
-        Self::build31(true)
+        Self::build31(true, false)
     }
 
-    fn build31(sling: bool) -> Self {
+    fn build31(sling: bool, with_tissue: bool) -> Self {
         let table = Table::get();
         let kg = table.reference_mass_kg;
         let radii = Radii::get();
@@ -547,6 +639,8 @@ impl Tree {
             }
         }
         let mut links: Vec<Link> = Vec::new();
+        // By link: an axial joint's passive stiffness, N·m/rad, and damping ratio, from the table.
+        let mut tissue: Vec<Option<(f64, f64)>> = Vec::new();
         // Each table segment's link (the last of its joint's chain).
         let mut link_of = vec![usize::MAX; table.segments.len()];
         for (i, s) in table.segments.iter().enumerate() {
@@ -633,6 +727,13 @@ impl Tree {
             let count = axes.len();
             for (k, (axis_name, axis, lo, hi, slide)) in axes.into_iter().enumerate() {
                 let last = k + 1 == count;
+                tissue.push(
+                    s.dofs
+                        .iter()
+                        .find(|d| d.name == axis_name && !s.region.ends_with("limb"))
+                        .and_then(|d| d.stiffness_nm_per_rad)
+                        .map(|k| (k, s.damping_ratio.unwrap_or(0.5))),
+                );
                 links.push(Link {
                     name: if last {
                         s.id.clone()
@@ -653,6 +754,8 @@ impl Tree {
                     hi,
                     shapes: if last { shapes.clone() } else { Vec::new() },
                     slide,
+                    passive: Passive::NONE,
+                    carry_cap: false,
                 });
                 parent = Some(links.len() - 1);
             }
@@ -669,11 +772,28 @@ impl Tree {
                     hi: 0.0,
                     shapes,
                     slide: false,
+                    passive: Passive::NONE,
+                    carry_cap: false,
                 });
+                tissue.push(None);
             }
             link_of[i] = links.len() - 1;
         }
-        Self { links }
+        let mut tree = Self { links };
+        if !with_tissue {
+            return tree;
+        }
+        for (i, t) in tissue.into_iter().enumerate() {
+            let Some((k, zeta)) = t else { continue };
+            let carried = tree.carried_inertia(i);
+            tree.links[i].passive = Passive {
+                k,
+                c: 2.0 * zeta * (k * carried).sqrt(),
+                armature: AXIAL_ARMATURE_SHARE * carried,
+            };
+            tree.links[i].carry_cap = true;
+        }
+        tree
     }
 }
 

@@ -13,7 +13,8 @@ Hill caps. The pass criterion is in `designs/catsim-physcat-learned-walk.md` (fl
 `physcat-learn-env` (`src/physcat/learn/env.rs`) steps many headless cats in parallel and talks to Python
 over stdin/stdout; it prints a JSON header (body tree, observation and action sizes, reward terms) first.
 Its options (asked speeds, in-episode speed changes, goals, friction, activation lag) are parsed in its `main`.
-`--body 31` steps the 31-body cat (three-axis spine, neck, head and tail, on the game's paw pads) instead
+`--body 31` steps the 31-body cat (three-axis spine, neck, head and tail with their own passive tissue, on
+the game's paw pads) instead
 of the 18-body; the observation and action are sized from the body's tree, so a policy is for one body. The tools use this checkout's copy in `.scratch/bin` first, because the
 shared build folder holds one release binary for every checkout.
 
