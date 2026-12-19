@@ -1,6 +1,7 @@
 """Runs a trained policy on one cat (its mean action, no noise) and draws a side-view clip.
 
     tools/learn/.venv/bin/python tools/learn/play.py <checkpoint.pt> --out <dir> [--seconds 10] [--seed 7]
+        [--speed v] [--env-args '--body 31 --tau-ms 20'] [--device cpu]
 
 Writes <dir>/<name>.gif (20 fps), <dir>/<name>-sheet.png (a frame every 0.5 s) and prints a JSON summary:
 seconds before a fall (or the full run), distance, mean forward speed, and the torque/cap self-check.
@@ -124,16 +125,19 @@ def main():
     ap.add_argument("--name", default="clip")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--speed", type=float, default=None, help="asked speed, m/s (default: the checkpoint's)")
+    ap.add_argument("--env-args", default="", help="more env options, e.g. '--body 31 --tau-ms 20'")
+    ap.add_argument("--device", default="cuda", help="where the policy runs (cpu leaves the GPU alone)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    dev = torch.device("cuda")
+    dev = torch.device(a.device)
     ck = torch.load(a.checkpoint, map_location=dev)
-    envs = Envs(1, 1, a.seed)
+    envs = Envs(1, 1, a.seed, extra=a.env_args.split())
     info = envs.info
     net = ActorCritic(envs.no, envs.na).to(dev)
     load_net(net, ck["net"])
     net.eval()
-    envs.speed(ck["stage"]["speed"])
+    envs.speed(a.speed if a.speed is not None else ck["stage"]["speed"])
     obs = torch.tensor(envs.reset(), device=dev)
     envs.check()
     dt = info["dt"]

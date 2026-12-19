@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use bevy::math::DVec3;
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
 use super::ankles::Ankles;
@@ -222,8 +222,12 @@ pub fn stance(tree: Tree, settings: Settings, obstacles: Vec<Obstacle>, offset: 
 /// else the nearest axial body link to its rest place (the 31-body cat's spine, neck, head and tail, each
 /// link spanning its origin to twice its centre of mass). Toe tips sit at their paw sphere's lowest point.
 pub fn tree_bones(aba: &mut Aba) -> (Bones, Transform) {
-    let states = aba.states();
-    let tree = &aba.tree;
+    let states: Vec<(DVec3, DQuat)> = aba.states().into_iter().map(|(p, r, ..)| (p, r)).collect();
+    bones_on(&aba.tree, &states)
+}
+
+/// `tree_bones` on each of `tree`'s links' origin and rotation (world), as a recorded pose gives them.
+pub fn bones_on(tree: &Tree, states: &[(DVec3, DQuat)]) -> (Bones, Transform) {
     let rest = rest_root_space();
     let named: Vec<&str> = BODY.segments.iter().map(|s| s.name).collect();
     let axial: Vec<usize> = (0..tree.links.len())
