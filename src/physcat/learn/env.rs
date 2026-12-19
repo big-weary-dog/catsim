@@ -27,7 +27,7 @@
 
 use std::io::{BufWriter, Read, Write};
 
-use avian3d::prelude::{Friction, SimpleCollider};
+use avian3d::prelude::{Collider, Friction, SimpleCollider};
 use bevy::math::{DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 use catsim::bench::{
@@ -108,6 +108,12 @@ const TERMS: [&str; 18] = [
 
 /// A goal counts as reached within this distance of the trunk's centre, m (on the floor plane).
 const REACH_M: f64 = 0.15;
+
+/// The floor: a square this wide, m, centred on the start. A 30 s exam walks about 12 m and a course of 6
+/// goals 5 m apart ends within 30 m, so both stay well inside its ±50 m.
+const FLOOR_M: f64 = 100.0;
+/// Goals are drawn at least this far inside the floor's edge, m.
+const GOAL_INSET_M: f64 = 2.0;
 
 /// The swing a touchdown is rewarded beyond. The reward stops at the walk's own swing ((1 − duty)/f: 0.22 s
 /// fore, 0.28 s hind at 0.4 m/s), so a longer swing (a trot's, a held paw) earns no more than the walk's.
@@ -218,15 +224,16 @@ impl Setup {
         } else {
             AbaCat::cat(Settings::default(), root, &angles18, vec![ground()])
         };
-        // The bench's ground runs 500 m along +X but is only 20 m across Z, the way the cat walks (−Z), so a cat
-        // walked off its edge after 10 m. Turn it a quarter about Y so its length runs from z = 20 to −480.
+        // The bench's ground is a 500 m × 20 m strip; a cat steering to goals walks off its side. Make it a
+        // `FLOOR_M` square about the start, as deep and with the same friction.
         // Check every substep: run them one by one (see `Setup::substeps`).
         let substeps = proto.aba.settings.substeps;
         proto.aba.settings.substeps = 1;
         let floor = &mut proto.aba.obstacles[0];
-        let half = floor.at.x;
-        floor.rot = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
-        floor.at = DVec3::new(0.0, floor.at.y, -half);
+        let depth = -2.0 * floor.at.y;
+        floor.collider = Collider::cuboid(FLOOR_M as f32, depth as f32, FLOOR_M as f32);
+        floor.at = DVec3::new(0.0, floor.at.y, 0.0);
+        floor.rot = DQuat::IDENTITY;
         let tree = &proto.aba.tree;
         let n = tree.links.len();
         let hinges: Vec<usize> = (0..n)
@@ -400,13 +407,26 @@ impl Env {
     }
 
     /// A goal `range` (m, uniform) from `from`, its bearing uniform within `arc` of `facing` (bearings
-    /// from −Z towards +X, rad), appended to the course.
+    /// from −Z towards +X, rad), appended to the course. Drawn again while it lies within `GOAL_INSET_M`
+    /// of the floor's edge (or past it).
     fn draw_goal(&mut self, from: DVec2, range: (f64, f64), facing: f64, arc: f64) -> DVec2 {
-        let d = range.0 + (range.1 - range.0) * self.rng.next();
-        let a = facing + arc * (self.rng.next() - 0.5);
-        let g = from + DVec2::new(a.sin(), -a.cos()) * d;
-        self.goals.push(g);
-        g
+        let inside = FLOOR_M / 2.0 - GOAL_INSET_M;
+        for tries in 0.. {
+            // Facing the edge with a narrow arc, every bearing may leave the floor: widen it to all.
+            let arc = if tries < 64 {
+                arc
+            } else {
+                std::f64::consts::TAU
+            };
+            let d = range.0 + (range.1 - range.0) * self.rng.next();
+            let a = facing + arc * (self.rng.next() - 0.5);
+            let g = from + DVec2::new(a.sin(), -a.cos()) * d;
+            if g.abs().max_element() <= inside {
+                self.goals.push(g);
+                return g;
+            }
+        }
+        unreachable!("an endless range")
     }
 
     /// The asked heading on the floor (unit x, z): to the asked goal, else the start's (−Z).
@@ -1016,7 +1036,30 @@ fn par_step(
 
 #[cfg(test)]
 mod tests {
-    use super::{Setup, gait};
+    use super::{FLOOR_M, Setup, gait};
+    use bevy::math::DVec3;
+
+    /// The floor is a `FLOOR_M` square about the start, its top at y = 0 out to its edge in every direction.
+    #[test]
+    fn floor_is_a_square_about_the_start() {
+        let floor = &Setup::new(true).proto.aba.obstacles[0];
+        let h = FLOOR_M / 2.0;
+        for (x, z) in [
+            (1.0, 0.0),
+            (0.0, 1.0),
+            (-1.0, 0.0),
+            (0.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, -1.0),
+        ] {
+            let top = floor.top_below(DVec3::new(x * (h - 1.0), 0.0, z * (h - 1.0)), 1.0);
+            assert!(top.is_some_and(|y| y.abs() < 1e-3), "({x}, {z}): {top:?}");
+            assert_eq!(
+                floor.top_below(DVec3::new(x * (h + 1.0), 0.0, z * (h + 1.0)), 1.0),
+                None
+            );
+        }
+    }
 
     /// The 31-body's env drives every hinge of its tree (the 16 limb hinges and the 42 spine, neck, head
     /// and tail ones), finds its trunk and its four paws in leg order, and mirrors only the midline yaw and

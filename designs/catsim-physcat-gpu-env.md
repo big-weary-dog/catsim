@@ -304,7 +304,8 @@ Results so far (exam: 20 cats × 30 s, noise 0.1 rad, the Rust env):
   c6b's exams at it 6320–6980 failed only no_falls and no_body_on_floor.
 - Every fall and floor touch traced in c6b's earlier exams (it 6320, 6980) came from the same event: a cat steering to its goals walks off the side
   of the exam's floor. Learned-walk's env turns the bench ground (20 m × 500 m) so that its length runs along
-  the start heading, so the floor ends at x = ±10 m. Both of c6b's falls are at |x| = 10.08 m, the left fore
+  the start heading, so the floor ended at x = ±10 m (since then it is a 100 m square about the start, and
+  goals are drawn at least 2 m inside it). Both of c6b's falls are at |x| = 10.08 m, the left fore
   paw stepping past the edge. While walking on the floor, no link without a paw comes within 5 mm of it.
 - c6c, from c6b's exam-best: the head's carriage measured in space (table above), its limits ramped from the
   policy's 99th percentile over 1 500 iterations, and the head constraints at half the soft p^max (six of them
