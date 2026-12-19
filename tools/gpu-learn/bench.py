@@ -12,7 +12,6 @@ import argparse
 import time
 
 import torch
-import warp as wp
 
 import sim
 

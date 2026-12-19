@@ -83,7 +83,9 @@ impl Cat {
                 .iter()
                 .map(|l| segment(&l.name).map_or(0.0, |i| angles18[i]))
                 .collect();
-            let groups = (0..tree.links.len()).map(|i| tree.muscle_group(i)).collect();
+            let groups = (0..tree.links.len())
+                .map(|i| tree.muscle_group(i))
+                .collect();
             let settings = Settings {
                 pad: Some(Pad::cat()),
                 ..Settings::default()
@@ -131,7 +133,11 @@ impl Cat {
     fn mirror(&self, i: usize) -> f64 {
         let l = &self.aba.aba.tree.links[i];
         let sided = l.name.ends_with("_l") || l.name.ends_with("_r");
-        if sided || l.axis.x.abs() >= 0.5 { 1.0 } else { -1.0 }
+        if sided || l.axis.x.abs() >= 0.5 {
+            1.0
+        } else {
+            -1.0
+        }
     }
 }
 
