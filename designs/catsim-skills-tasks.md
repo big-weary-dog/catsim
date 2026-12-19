@@ -9,6 +9,10 @@ how skills compose, the GPU schedule, and the worker split.
 tail). Nothing trains on the 18-body cat. The 18-body cat is kept only as a regression check:** g2 and r17
 must still pass learned-walk's criterion on the ABA after any shared change.
 
+**Owner decision (18 Dec, later): all training runs on the GPU env (MuJoCo Warp). None runs on the CPU Rust
+env. The Rust ABA engine is the judge only.** The Rust env server stays in three roles: the judge, the
+source of traces for the parity gate, and the game's obs code. It never feeds PPO.
+
 This is a design only. Nothing here is built yet.
 
 Read for this: M6.md; `designs/catsim-physcat-learned-walk.md` (hub) and `designs/catsim-physcat-gpu-env.md`;
@@ -30,14 +34,14 @@ the reference file's own confidence tags.
    "canary").
 2. **There is no 31-body GPU env yet, so it is the critical path.** The gpu-env design's 31-body plan (steps
    1–6) is not built. Its MJCF builder already folds massless axis links into multi-joint bodies. What is still
-   missing: the exporter's `--tree`, the Hunt–Crossley paw pad, the loop-closing springs, and equivalence and
-   replay. Until that lands, no learned skill can train on the GPU. The GPU then sits idle except for PPO
-   updates of CPU runs (§4).
-3. **The 31-body learning env exists on the CPU.** `feat/learned-walk-body31` adds `--body 31` to the env
-   server: 58 hinges (16 limb, 42 spine, neck, head and tail), observation 251, action 116, the game's
-   compliant paws (`Pad::cat`). The CPU ABA is about 3× slower per step on this tree (physics audit: 0.89 against
-   0.28 ms per frame loaded). That gives about 4k control steps/s on 16 threads [D], against 12.3k for the
-   18-body cat.
+   missing: the exporter's `--tree`, the Hunt–Crossley paw pad, the loop-closing springs, and equivalence.
+   Until that lands, nothing trains at all: the CPU env is the judge only (owner's rule), so the GPU
+   sits idle (§4).
+3. **The 31-body judge exists on the CPU.** `feat/learned-walk-body31` adds `--body 31` to the env server:
+   58 hinges (16 limb, 42 spine, neck, head and tail), observation 251, action 116, the game's compliant paws
+   (`Pad::cat`). Under the owner's rule this is the judge, not a trainer. It is about 3× slower per step than
+   the 18-body cat (physics audit: 0.89 against 0.28 ms per frame loaded). That is fine for evals: 20 cats ×
+   30 s in about 15 s on 8 threads, unloaded.
 4. **The hand-built skills run on the 31-body cat** (`Tree::anatomy31`, Hill caps). This covers righting
    (`righting/mod.rs:336`), landing (`landing/scenes.rs:158`), get-up and jump. Every learned skill is judged on
    the same tree with the same judges. "Beats the hand-built gate" is therefore a like-for-like comparison from
@@ -68,7 +72,7 @@ the reference file's own confidence tags.
        spec JSON (constants, layout,      │ used directly                │ used directly
        terrain raster, criterion)         ▼                              ▼
                 │              physcat-learn-env --task <t> --body 31   game (part 6): same obs code
-                ▼              (CPU env + JUDGE on the ABA)              feeds the exported policy
+                ▼              (JUDGE only, on the ABA; no PPO)           feeds the exported policy
    tools/gpu-learn/tasks/<t>.py                  ▲
    (torch batched MIRROR; reads every            │ outcome records
     constant from the spec, none written in)     │
@@ -82,8 +86,8 @@ the reference file's own confidence tags.
 
 ### Why Rust owns the task
 
-The task must run in three places: the GPU env (training), the ABA env (judging and CPU training) and the
-game (part 6). The game is Rust and so is the judge. If Rust owns the definition, two of the three share code
+The task must run in three places: the GPU env (the only trainer), the ABA env (the judge) and the game
+(part 6). The game is Rust and so is the judge. If Rust owns the definition, two of the three share code
 outright, and the GPU side holds the only other implementation. The GPU side has to be batched torch anyway.
 That leaves exactly two implementations of the formulas, which is the minimum. Two rules keep them from
 drifting apart:
@@ -109,10 +113,10 @@ drifting apart:
 | each task | `src/physcat/learn/task/{walk,gaits,push,getup,fall,jump,parkour}.rs` | env server |
 | terrain: tile generator (boxes from a seed and a difficulty), ABA obstacles, height raster (1 cm) and height-map sampler | `src/physcat/learn/terrain.rs` | tasks, exporter, game |
 | spec JSON writer | `src/physcat/learn/spec.rs` | env header, exporter |
-| env server (generic over `--task`; `--body 31`, 18 for regression only; DR, action filter, honesty checks every substep) | `src/physcat/learn/env.rs` | train, eval |
+| env server (generic over `--task`; `--body 31`, 18 for regression only; action filter, honesty checks every substep; judge and `--trace` only, never a PPO backend) | `src/physcat/learn/env.rs` | eval, parity gate |
 | honesty checks: torque ≤ 1.02 × Hill cap on every substep, 0 outside forces except a task's declared disturbances, sweep-count rerun | `env.rs` (as now) | every eval |
 | the hand-built judges, reused as-is so the bar is the same code (`fall::failures`, `landing::scenes::failures`, `getup::scenes::failures_within`, `jump::measure::Landing::violation`, G1's scene) | their own files; the recovery and jump workers split each skill loop so a policy can drive it (§5) | the task's `outcome()` |
-| PPO, curriculum steps, mirror loss | `tools/learn/train.py` (one trainer, both backends) | all |
+| PPO, curriculum steps, mirror loss | `tools/learn/train.py` (one trainer; its backend is the GPU env only, the Rust `Envs` stays for eval) | all |
 | reward weights and curriculum per task | `tools/learn/stages/<t>/*.json` | train |
 | judge driver: `eval.py --task <t> <ckpt>`. Runs the Rust env, collects `Outcome`s, applies the spec's `Criterion`, writes `pass.json`. Replaces the walk-only pass logic in `eval.py` and `course.py`. | `tools/learn/eval.py` | everyone; the only pass verdict |
 | GPU physics for the 31-body tree (MJCF of multi-joint bodies and slides, Hill-capped PD, pads, loop springs, CUDA graph) | `tools/gpu-learn/{mjcf,sim}.py`, `export/` | GPU tasks |
@@ -168,7 +172,7 @@ The common pass core applies to every task: **20 seeds, the deterministic policy
 and the same verdict at 120 sweeps as at 30.** The GPU settings carry over from g2: 4 096 worlds, DR on mass
 ±10 %, contact stiffness ×½–×2 (here also pad stiffness), latency 0–4 substeps and friction 0.6–1.2, the 20 ms
 action filter, and the floor-touch margin. The margin was 1.5 mm on the 18-body cat; it is re-measured on the
-31-body port's walking replay.
+31-body walk (§2e).
 
 A **canary** is a mandatory check that the GPU training transfers to the ABA. After the first 30 minutes of
 any GPU run, the checkpoint is judged on the ABA (the task's eval on 5 seeds). If the GPU's success rate and
@@ -177,33 +181,42 @@ spent.
 
 ### (e) First: the 31-body base (walk, port, action map)
 
-Every other task warm-starts from a 31-body walk. The GPU port is proven by replaying one. So this comes
-first and is listed first.
+Every other task warm-starts from a 31-body walk, and all training is on the GPU (owner's rule). So the
+31-body GPU env comes first, then a GPU-trained walk judged on the ABA. With no CPU-trained 31-body policy to
+replay, the GPU-trained walk is itself the port's transfer proof.
 
-- **The walk on the CPU (starts today).** learned-walk-body31's env trains a 31-body walk on the CPU ABA,
-  using the GPU only for PPO updates. The pass is learned-walk's criterion (20 × 30 s, 0 falls, speed ≥ 0.75 ×
-  asked, heading within 20°, every leg stepping, no body but paws and tail on the floor, caps). The warm start
-  is r17's limb weights mapped by hinge name, with zero output weights on the 42 axial hinges, which start at
-  their stance hold. At about 4k steps/s, r10's 21 M steps (r10 being the 18-body walk's first pass) take
-  1.5 h. The budget is 3–6 h CPU with the wider action, and no GPU time.
-- **Action map: decided by an A/B in this first proof.** The 116-wide action (58 hinges × equilibrium and
-  stiffness) is 3.4× the 18-body's.
+- **The GPU port** (gpu-env plan steps 1–5):
+  - exporter `--tree anatomy31`, with groups and spawn as `Live::on31`;
+  - MJCF of multi-joint bodies and slides (already built);
+  - loop springs as torch point forces;
+  - pads in solref direct form, matched to `Pad::cat` at standing load.
+
+  **Equivalence, ABA against GPU, same start and commands:** stand, stand plus half the open-loop torque,
+  open-loop torque, and a 0.3 m upright drop under the stance hold. The drop is new: it tests the pad fit on
+  impact by comparing paw peak loads and compression, which a stand cannot. **Pass:**
+  - stand COM gap ≤ 3 mm and hinge RMS ≤ 0.5° (the 18-body cat got 1.4 mm and 0.21°);
+  - paw contact agreement ≥ 95 %;
+  - the drop's peak paw load within 20 % [E];
+  - the 18-body equivalence unchanged.
+- **The walk, on the GPU.** The warm start is g2's limb weights mapped by hinge name, the GPU-trained 18-body
+  walk that passes on the ABA. The 42 axial hinges get zero output weights and start at their stance hold, so
+  the first policy is g2 with a held spine. It trains with g2's settings: DR, the 20 ms filter, and the
+  floor-touch margin re-measured for this tree. **Pass:** learned-walk's criterion on the 31-body ABA (20 × 30 s,
+  0 falls, speed ≥ 0.75 × asked, heading within 20°, every leg stepping, no body but paws and tail on the floor,
+  caps, 120 sweeps), plus its gait-table targets as g2 met them.
+- **Action map: decided by an A/B run side by side in the walk's first proof.** The 116-wide action (58 hinges
+  × equilibrium and stiffness) is 3.4× the 18-body's.
   - **(A)** Full per-hinge.
   - **(B)** Axial synergies: each of the spine, neck and tail chains is driven by 3 commands (pitch, yaw,
     roll), spread over its hinges in fixed shares proportional to the stance hold's stiffness. Limbs stay per
     hinge. That gives an action of 16 × 2 + 4 chains × 3 × 2 = 56.
 
-  Each runs 3 h on the CPU. Keep (A) unless (B) passes and (A) does not in the same budget. The map lives in
-  `obs.rs`, so the game and the GPU mirror read the same one.
-- **The GPU port** (gpu-env plan steps 1–5): exporter `--tree anatomy31` with groups and spawn as `Live::on31`;
-  MJCF of multi-joint bodies and slides (built); loop springs as torch point forces; pads in solref direct
-  form matched to `Pad::cat` at standing load; then equivalence (stand, open-loop torque) and the CPU walk
-  replayed on both engines. **Pass:** the CPU walk passes on the GPU env with the same gait (phases within
-  0.03, duty within 0.05, speed within 5 %). The pad paw-load gap is reported, and the 18-body equivalence
-  stays unchanged.
-- **Smallest GPU proof:** the CPU walk fine-tuned 1 h on the GPU with DR, judged on the ABA. It must still pass
-  with gait no worse. This is g1/g2 again, on the 31-body cat.
-- **Hours:** port, 6–12 h of worker time with the GPU nearly idle; then 1 GPU-h.
+  Each gets 1.5 GPU-h in its own slot. Keep (A) unless (B) passes on the ABA and (A) does not in the same
+  budget. The map lives in `obs.rs`, so the game, the judge and the GPU mirror read the same one.
+- **Smallest proof:** the walk's ABA pass after the A/B (above). The canary at 30 min is the first sign the port
+  transfers.
+- **Hours:** port, 6–12 h of worker time with the GPU idle; then 3 GPU-h (A/B in 2 slots, then the winner on to
+  its pass).
 
 ### (a) Gaits: trot, half-bound, rotary gallop, transitions (M6 part 2)
 
@@ -293,9 +306,13 @@ point values.
   and back, 1.4–1.5 s belly, 0.58 s shove-forward). The two measured-only failures must also pass:
   `ShoveSideways` (head into the ground) and twisted-chest postures.
 - **Risk.** This is the regime where MuJoCo and the ABA differ most: sliding bodies, chaos, now with a tail
-  and spine on the floor. The canary matters most here. If it fails, the fallback is the CPU ABA env. At about
-  4k steps/s on the 31-body cat, 2 G steps would take about 6 days, so the fallback must narrow the reset (gated
-  poses first) and is raised before it is taken.
+  and spine on the floor. The canary matters most here. There is no CPU fallback (owner's rule). If the
+  canary fails, the fix is in the GPU env, in this order:
+  - widen the contact DR (solref, friction, pad stiffness) until the ABA sits inside the trained range;
+  - fit the body capsules' contact to the ABA's on a lying-and-sliding equivalence scene (added to `equiv.py`);
+  - train with a margin on the measures the judge reads (the touch-line trick that fixed g1's floor contact).
+
+  If none of these closes the gap, it is raised.
 - **First proof.** Side-lying (left and right) only, 1 h GPU, canary, then the ABA on 20 seeds against the
   side-pose baselines (about 2.9 s).
 - **GPU-steps:** 2 G.
@@ -470,11 +487,11 @@ when runs share the GPU. A "G" is 10⁹ control steps.
 
 | # | task | GPU-steps | GPU wall-h at 80k total | can start | depends on |
 |---|---|---|---|---|---|
-| A | 31-body walk on the CPU (§2e) + action-map A/B | 0 (CPU; GPU only for PPO) | 0 | **today** | learned-walk-body31 merged or used from its branch |
+| A | merge `feat/learned-walk-body31` (the 31-body judge: `--body 31` eval) | 0 | 0 | **today** (code) | – |
 | B | task-core: Task trait, spec, parity gate, walk ported; 18-body g2/r17 regression passes | 0 | 0 | **today** (code) | – |
-| C | 31-body GPU port: exporter `--tree`, pads, springs, equivalence, walk replay | 0 | 0 | **today** (code); the MJCF stand needs body31's tree work merged | body31 (#144 merged; passive spine stiffness) |
+| C | 31-body GPU port: exporter `--tree`, pads, springs, equivalence incl. the drop | 0 | 0 | **today** (code); the MJCF stand needs body31's tree work merged | body31 (#144 merged; passive spine stiffness) |
 | 0 | step-0 capacity bench | – | 0.5 | when C writes the MJCF | C |
-| 1 | GPU walk fine-tune, judged on the ABA (§2e proof) | 0.3 G | 1 | after A, C | A, C |
+| 1 | 31-body walk from g2's limbs, action-map A/B in 2 slots, judged on the ABA (§2e) | 0.9 G | 3 | after A, C | A, C |
 | 2 | trot (a, first proof) | 1 G | 3.5 | after 1 | 1 |
 | 3 | fall: drops 0.3–0.7 m, then righting at 1.0 m (b3 first proof) | 1 G | 3.5 | after 1 + B | 1, B |
 | 4 | get-up, side poses (b2 first proof) | 0.3 G | 1 | after 1 + B | 1, B |
@@ -488,18 +505,20 @@ when runs share the GPU. A "G" is 10⁹ control steps.
 | 12 | mixed courses (d) + composition eval (§3) | 3 G | 10 | after 10, 11, 6, 7 | all |
 | 13 | in-game: `policy.rs` + selector, off-screen scenes | 0 | 0 | after 12 | 12 |
 
-Totals: about 25 G steps, or **about 87 GPU wall-hours at 80k steps/s in total, about 115 h with 30 % for
+Totals: about 26 G steps, or **about 90 GPU wall-hours at 80k steps/s in total, about 117 h with 30 % for
 reruns: about 5 days** of continuous GPU time. Concurrency does not shorten that if the GPU is compute-bound;
 it only orders the work. At 150k it is about 2.5 days. The critical path is the GPU port (C) → GPU walk (1) →
 trot (2) → ledges (9) → wall kick (11) → courses (12).
 
-**Can start today:** A, B and C are all code or CPU work. **The GPU is idle for training until C reaches its
-walk replay** (an estimated 6–12 h of worker time). That is the cost of the owner's change. To shorten it:
+**Can start today:** A, B and C, all code. **Nothing trains until C passes its equivalence** (an estimated
+6–12 h of worker time). With all training on the GPU and none on the CPU, nothing can fill that gap. To
+shorten it:
 - C is staffed first;
 - step 0 runs on the bare MJCF before pads and springs;
-- the CPU walk (A) produces the policy the replay needs, so the two meet.
+- row 1 is staged (stage files, g2's limb-weight map) while C is built, so it starts the hour C passes.
 
-The 18-body env is not trained. Its regression evals are CPU only.
+No training on the 18-body cat, and none on the CPU anywhere. The ABA runs evals (judge), parity traces and
+the 18-body regression only.
 
 Slot rule: no slot idles once C lands. When a run waits on a judge or a code change, the slot takes the next
 row whose dependencies are met. A run past 1.5× its estimate without its eval improving across two canaries is
@@ -513,8 +532,8 @@ Today's live claims: learned-walk owns `src/physcat/learn` and `tools/learn`. gp
 
 | worker | claims | GPU slot | when |
 |---|---|---|---|
-| **gpu31** (gpu-physics continuing is the natural fit) | `tools/gpu-learn/{export,mjcf.py,sim.py,bench.py}`, `designs/catsim-physcat-gpu-env.md` | step 0, then the replay | **today, first priority** (row C, 0) |
-| **walk31** (learned-walk continuing) | merges `feat/learned-walk-body31`; then stage files `tools/learn/stages/walk31/` and the action-map A/B (the map lands in `obs.rs` through task-core) | CPU; then slot 1 for row 1 | **today** (row A) |
+| **gpu31** (gpu-physics continuing is the natural fit) | `tools/gpu-learn/{export,mjcf.py,sim.py,bench.py}`, `designs/catsim-physcat-gpu-env.md` | step 0, then equivalence runs | **today, first priority** (row C, 0) |
+| **walk31** (learned-walk continuing) | merges `feat/learned-walk-body31` (the judge); then stage files `tools/learn/stages/walk31/`, g2's limb-weight map, and the action-map A/B (the map lands in `obs.rs` through task-core) | slots 1 and 2 for row 1 (A/B), then hands them on | **today** (row A; row 1 staged while C is built) |
 | **task-core** | `src/physcat/learn/{mod.rs,env.rs,obs.rs,spec.rs,task/mod.rs,task/walk.rs}`, `tools/learn/{train.py,eval.py,course.py}`, `tools/gpu-learn/{gpu_env.py,equiv.py,tasks/__init__.py,tasks/walk.py}`; the exporter's `task` mode by a raise to gpu31 | none | today, after walk31's branch merges (row B) |
 | **gaits** | `src/physcat/learn/task/{gaits,push}.rs`, `tools/gpu-learn/tasks/{gaits,push}.py`, `tools/learn/stages/{gaits,push}/` | 1 | after row 1: rows 2, 5, 8 |
 | **recovery** | `src/physcat/learn/task/{getup,fall}.rs`, `tools/gpu-learn/tasks/{getup,fall}.py`, `tools/learn/stages/{getup,fall}/`, `tools/learn/handoffs/`; to make the hand-built judges callable with a policy: `src/physcat/righting/{mod.rs,fall.rs}`, `src/physcat/landing/scenes.rs`, `src/physcat/getup/scenes.rs` | 2 | after row 1 + task-core: rows 3, 4, 6, 7; composition eval |
@@ -537,9 +556,11 @@ Rules that keep them apart:
 
 - **The 31-body GPU port is unbuilt and gates every GPU hour.** The pads (no MuJoCo equal to Hunt–Crossley)
   and the loop-closing springs are the risky part. If the pad fit leaves a large paw-load gap, the pad force
-  moves to torch (gpu-env plan step 4). That adds days, not hours.
-- **Transfer outside walking is unproven** (§0.1). The canaries catch it within 30 minutes per run. The CPU
-  fallback is now 3× slower than on the 18-body cat (about 4k steps/s), so it covers narrowed tasks only.
+  moves to torch (gpu-env plan step 4). That adds days, not hours. With no CPU training, a slipped port
+  stops all skill work; nothing else can fill the gap.
+- **Transfer outside walking is unproven** (§0.1). The canaries catch it within 30 minutes per run. There is
+  no CPU fallback: a transfer gap is fixed in the GPU env (contact DR, a lying-and-sliding equivalence scene,
+  judge-side margins; §2b2) or raised.
 - **Throughput is an estimate.** The 80k planning figure could be off by 2× either way until step 0 runs.
 - **The 116-wide action may learn slowly.** The A/B in §2e decides the action map before the GPU line
   starts, and the axial-synergy map (56 wide) is the fallback.
@@ -558,6 +579,6 @@ Rules that keep them apart:
    - accept the plant's bars, scaled as §2c's table;
    - ask the muscle-data owner to revisit the [E] hind extensors (`jump/REPORT.md`'s next step 1).
    The plan proceeds on the first option until told otherwise.
-2. **GPU idle until the 31-body port lands** (about 6–12 h of worker time). The owner's change accepts this.
-   The plan stages the port so the GPU starts at the first replayable walk.
+2. **Nothing trains until the 31-body port lands** (about 6–12 h of worker time). The owner's two rules
+   (31-body only, GPU only) accept this. The plan stages the port, and row 1 is ready the hour it passes.
 3. **CUDA MPS** on the desktop, only if step 0 shows the time-slicing loses more than 30 %.
