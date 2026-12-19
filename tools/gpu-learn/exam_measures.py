@@ -11,7 +11,14 @@ through their `train.Envs`), read every control step from the link poses (`Envs.
   (`assets/reference/cat-reference.json`, gaits.walk);
 - swing paw clearance: each swing's highest paw lift over that paw's loaded height, median and 95th percentile,
   fore and hind (mm);
-- the share of hinge-steps at their Hill cap (the env's `saturated` term).
+- the share of hinge-steps at their Hill cap (the env's `saturated` term);
+- three walk checks from the literature, measured, not trained on (`literature`, each with `in_band`): the
+  footfall sequence LH, LF, RH, RF (`gaits.walk.sequence`), the LF and RH touchdown phases in an LH stride
+  both inside `checks` walk_LF_phase and walk_RH_phase, and the pelvis's vertical peak-to-peak in a stride (its
+  origin, the hip; each LH stride's range after removing the stride's straight trend, median) against
+  walk_com_bob_pp;
+- the back's shape, not counted: the walk prior's sagittal angles (`tools/motion-data/features.py`) of the trunk
+  line and the five spine segments, mean and 5–95 % range, degrees, against walk_spine_pitch_pp (5°).
 
     python exam_measures.py <ckpt> --env-args "..." [--model <exporter model.json>]
 
@@ -31,7 +38,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
+from eval import footfall_phase  # noqa: E402
 from train import ActorCritic, Envs, load_net  # noqa: E402
+
+import prior  # noqa: E402
+from prior import features  # noqa: E402
+
+REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "reference", "cat-reference.json")
 
 DOWN = 0.05  # body weights: a paw loaded (the env's own line)
 
@@ -82,8 +95,16 @@ def main():
     base = np.full((n, 4), np.nan)  # each paw's loaded height
     top = np.full((n, 4), -np.inf)  # this swing's highest
     was = np.ones((n, 4), bool)
-    for _ in range(steps):
+    t_fall = np.full(n, a.seconds)
+    downs, pelvis, backs = [], [], []
+    pts = prior.PlantPoints(model, list(range(len(model["links"]))), "cpu")
+    back = [features.NAMES.index(x) for x in ["trunk_pitch"] + [f"spine_{i}" for i in range(1, 6)]]
+    for t in range(steps):
         pose = envs.pose()
+        pelvis.append(pose[:, names.index("pelvis"), 1])
+        pt = torch.tensor(pose)
+        f = features.sagittal_angles(pts(pt[..., :3], torch.cat([pt[..., 6:], pt[..., 3:6]], -1))).numpy()
+        backs.append(np.degrees(f[alive][:, back]))
         q_h = pose[:, head, 3:]
         fwd = pose[:, front, :3] - pose[:, rear, :3]
         hf = fwd * np.array([1.0, 0.0, 1.0])
@@ -105,6 +126,7 @@ def main():
         carriage.append(np.degrees(-np.arcsin(np.clip(nose[:, 1], -1, 1)))[alive])
         loads = obs[:, 10 + 2 * nh:14 + 2 * nh].numpy()
         down = loads > DOWN
+        downs.append(down)
         p = pose[:, paws, :3] + rot(pose[:, paws, 3:], off[None])
         lat = (p * hs[:, None, :]).sum(2)
         for pair, (lft, rgt) in (("fore", (0, 1)), ("hind", (2, 3))):
@@ -122,6 +144,7 @@ def main():
             act = net.dist(obs).mean.clamp(-1, 1)
         o, terms, flags = envs.step(act.numpy())
         sat += terms[alive, info["terms"].index("saturated")].tolist()
+        t_fall[(flags[:, 0] > 0) & alive] = (t + 1) * dt
         alive &= ~(flags[:, 0] > 0)
         obs = torch.tensor(o)
     envs.close()
@@ -131,6 +154,31 @@ def main():
     def q(x, p):
         return round(float(np.percentile(x, p)), 1) if len(x) else None
 
+    ref = json.load(open(REF))
+    chk = {c["id"]: c for c in ref["checks"]}
+    D, P = np.array(downs), np.array(pelvis)
+    phase = footfall_phase(D, t_fall, dt)
+    bob = []
+    for e in range(n):
+        T = int(round(t_fall[e] / dt))
+        lh = np.flatnonzero((~D[:T - 1, e, 2]) & D[1:T, e, 2]) + 1
+        for t0, t1 in zip(lh, lh[1:]):
+            y = P[t0:t1 + 1, e]
+            y = y - np.linspace(y[0], y[-1], len(y))
+            bob.append(float(y.max() - y.min()))
+    bob_mm = round(1000 * float(np.median(bob)), 1) if bob else None
+    ph = [phase[l] for l in ("LF", "RH", "RF")]
+    band = lambda c, x: x is not None and chk[c]["min"] <= x <= chk[c]["max"]
+    lit = {
+        "footfall_order": {"phase_LF_RH_RF": ph, "in_band": all(x is not None for x in ph) and 0 < ph[0] < ph[1] < ph[2] < 1},
+        "phase_LF_RH": {"LF": phase["LF"], "RH": phase["RH"],
+                        "bands": [[chk[c]["min"], chk[c]["max"]] for c in ("walk_LF_phase", "walk_RH_phase")],
+                        "in_band": band("walk_LF_phase", phase["LF"]) and band("walk_RH_phase", phase["RH"])},
+        "pelvis_bob_mm": {"value": bob_mm, "band": [1000 * chk["walk_com_bob_pp"]["min"], 1000 * chk["walk_com_bob_pp"]["max"]],
+                          "in_band": band("walk_com_bob_pp", None if bob_mm is None else bob_mm / 1000)},
+    }
+    B = np.concatenate(backs)
+
     out = {
         "it": ck.get("it"),
         "head_rate_deg_s": {ax: {"median": q(r[:, i], 50), "p90": q(r[:, i], 90)}
@@ -139,6 +187,10 @@ def main():
         "step_width_mm": {k: q(v, 50) for k, v in widths.items()},
         "swing_clearance_mm": {k: {"median": q(v, 50), "p95": q(v, 95)} for k, v in lift.items()},
         "share_at_cap": round(float(np.mean(sat)), 4) if sat else None,
+        "literature": lit,
+        "literature_in_band": sum(int(v["in_band"]) for v in lit.values()),
+        "back_deg": {x: {"mean": round(float(B[:, i].mean()), 1), "p5_95": [q(B[:, i], 5), q(B[:, i], 95)]}
+                     for i, x in enumerate(["trunk_pitch"] + [f"spine_{i}" for i in range(1, 6)])},
     }
     print(json.dumps(out))
 
