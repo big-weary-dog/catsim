@@ -9,6 +9,9 @@ runs `exam_measures.py` on the same snapshot (head rate and carriage, step width
 cap); its numbers go into the record and the line. A watcher restarted on a run picks up `exam-best` from
 `exam.jsonl`.
 
+With `--nose LO HI` the head's median nose-down carriage in space (`exam_measures`, degrees) counts as one more
+item: it ranks snapshots and a pass needs it too.
+
 The stop rule: the trainer (`<run>/pid`) is stopped when a snapshot passes every item, or when `--plateau`
 snapshots in a row do not beat `exam-best`; otherwise it runs to its own hours cap.
 
@@ -70,6 +73,14 @@ def measures(ckpt, a):
         return None
 
 
+def nose_ok(m, a):
+    """1 when the median nose-down carriage is inside `--nose` (0 without the option)."""
+    if not a.nose:
+        return 0
+    c = (m or {}).get("head_nose_down_deg", {}).get("median")
+    return int(c is not None and a.nose[0] <= c <= a.nose[1])
+
+
 def measures_line(m):
     if not m:
         return ""
@@ -87,6 +98,8 @@ def main():
     ap.add_argument("--env-args", default="")
     ap.add_argument("--plateau", type=int, default=3)
     ap.add_argument("--log", default="")
+    ap.add_argument("--nose", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                    help="the median nose-down carriage band, degrees, as one more item")
     a = ap.parse_args()
     pid = int(open(os.path.join(a.run, "pid")).read())
     best, stale, last_it = None, 0, None
@@ -96,8 +109,9 @@ def main():
             r = json.loads(line)
             if "items" in r:
                 last_it = r["it"]
-                if best is None or (r["items"], -r["gait_error"]) > (best[0], -best[1]):
-                    best, stale = (r["items"], r["gait_error"]), 0
+                n = r["items"] + nose_ok(r.get("measures"), a)
+                if best is None or (n, -r["gait_error"]) > (best[0], -best[1]):
+                    best, stale = (n, r["gait_error"]), 0
                 else:
                     stale += 1
     first = True
@@ -125,10 +139,14 @@ def main():
             if s is None:
                 rec = {"it": last_it, "error": "exam printed no summary"}
             else:
-                n, err, full, failed = verdict(s)
-                rec = {"it": last_it, "items": n, "gait_error": round(err, 3), "passes": full, "failed": failed,
+                items, err, full, failed = verdict(s)
+                m = measures(snap, a)
+                n = items + nose_ok(m, a)  # the rank's items: the exam's, and the nose band's with --nose
+                if a.nose and not nose_ok(m, a):
+                    full, failed = False, failed + ["nose"]
+                rec = {"it": last_it, "items": items, "gait_error": round(err, 3), "passes": full, "failed": failed,
                        "falls": s["falls"], "speed": s["mean_speed"], "duty": s["duty"],
-                       "touchdown_phase": s["touchdown_phase"], "measures": measures(snap, a)}
+                       "touchdown_phase": s["touchdown_phase"], "measures": m}
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -149,6 +167,7 @@ def main():
                                 f"items, gait error {rec['gait_error']}, falls {rec['falls']}, {rec['speed']} m/s, duty "
                                 f"{' '.join(f'{l} {v:.2f}' for l, v in rec['duty'].items())}"
                                 f"{', failed ' + ' '.join(rec['failed']) if rec['failed'] else ''}"
+                                f"{(', nose in band' if nose_ok(m, a) else '') if a.nose else ''}"
                                 f"{measures_line(rec['measures'])}"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
