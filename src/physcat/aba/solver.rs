@@ -410,7 +410,8 @@ pub struct MuscleRow {
 
 /// The most passes that put the capped drives' motor rows in their boxes after the sweeps
 /// (`Aba::constrain`): a pass moves the rates of the motors coupled to the ones it boxes, so it repeats
-/// until none is left over its box [E: the 31-body cat under random targets needed at most a few].
+/// until none is left over its box [E: in the golden scenes 94% of the substeps with a motor needed no
+/// second pass and 6% one to four; a 31-body cat whose sweeps stop far from converged can use all 50].
 const BOX_PASSES: usize = 50;
 
 /// The most times a substep's solve re-runs for its muscle rows' re-linearisation.
@@ -2606,8 +2607,7 @@ impl Aba {
             // many rad/s when the sweeps stopped short): the pass is repeated, on the motors left over
             // their box by more than its tolerance, until none is. A pass only shrinks impulses towards 0,
             // so the passes converge; `BOX_PASSES` bounds them.
-            let box_passes = if std::env::var_os("TMP_BOX_OFF").is_some() { 1 } else { BOX_PASSES };
-            for pass in 0..box_passes {
+            for pass in 0..BOX_PASSES {
                 let mut over = false;
                 for r in 0..m {
                     if let Kind::Motor { caps, gamma, .. } = kinds[r] {
