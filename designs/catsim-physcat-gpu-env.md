@@ -240,8 +240,7 @@ p^max = 1; soft ones ramp from 0.05 to 0.25 over 1 500 iterations (the paper's s
 
 Deviation from the paper: c_i^max is the batch's 99th percentile over the violating steps, not its maximum
 (since c6). With the maximum, one rare huge violation (a cat tumbling, a clearance of −20 mm) set c^max, and
-every ordinary violation then scaled to a δ near zero. c5's clearance and touch c^max sat 10–50× above their
-typical violations, so those constraints cut almost nothing.
+every ordinary violation then scaled to a δ near zero (the audit's "c^max dilution").
 
 | constraint | limit | kind | source and why |
 |---|---|---|---|
