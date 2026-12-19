@@ -408,6 +408,11 @@ pub struct MuscleRow {
     pub v_hat: f64,
 }
 
+/// The most passes that put the capped drives' motor rows in their boxes after the sweeps
+/// (`Aba::constrain`): a pass moves the rates of the motors coupled to the ones it boxes, so it repeats
+/// until none is left over its box [E: the 31-body cat under random targets needed at most a few].
+const BOX_PASSES: usize = 50;
+
 /// The most times a substep's solve re-runs for its muscle rows' re-linearisation.
 const RELINEARISE_MAX: usize = 3;
 
@@ -1233,7 +1238,7 @@ impl Aba {
             let p = self.tree.links[i].parent.expect("a hinge");
             let s = self.s[i];
             let uf = self.ia[i].mul(&s);
-            let d = uf.dot(&s) + armature[i];
+            let d = uf.dot(&s) + armature[i] + self.tree.links[i].passive.armature;
             let u = tau[i] - self.pa[i].dot(&s);
             let ia = self.ia[i].minus_outer(&uf, d);
             let pa = self.pa[i] + ia.mul(&self.bias[i]) + uf * (u / d);
@@ -1976,6 +1981,15 @@ impl Aba {
                     }
                 }
             }
+            // The joints' passive tissue, implicit as a drive is, and never capped.
+            for i in 1..n {
+                let p = self.tree.links[i].passive;
+                if p.k != 0.0 || p.c != 0.0 {
+                    let damping = p.c + h * p.k;
+                    tau[i] += -p.k * self.q[i] - damping * qd_start[i];
+                    armature[i] += h * damping;
+                }
+            }
             self.free_motion(h, &tau, &armature);
             if !self.box_over_cap(h, boxed) {
                 (self.scratch.tau, self.scratch.armature) = (tau, armature);
@@ -2587,20 +2601,32 @@ impl Aba {
             }
             // The block step held its motors at their bounds linearised in the rate, and the stop test
             // allows a bound's excess up to the tolerance as a rate: each motor is put in its box at the
-            // rate it reaches, as a sweep puts it.
-            for r in 0..m {
-                if let Kind::Motor { caps, gamma, .. } = kinds[r] {
-                    let rate = vel_at(r, lambda, x) - gamma * lambda[r];
-                    let rigid = diag[r] - gamma;
-                    let l = caps.clamp(
-                        curve(r),
-                        lambda[r],
-                        lambda[r],
-                        rate,
-                        rigid,
-                        1e-2 * cfg.converged / diag[r],
-                    );
-                    set(r, l, lambda, x);
+            // rate it reaches, as a sweep puts it. Putting one in its box moves the rates of the motors
+            // coupled to it, already put in theirs (a light chain's, as the 31-body tail and spine are, by
+            // many rad/s when the sweeps stopped short): the pass is repeated, on the motors left over
+            // their box by more than its tolerance, until none is. A pass only shrinks impulses towards 0,
+            // so the passes converge; `BOX_PASSES` bounds them.
+            let box_passes = if std::env::var_os("TMP_BOX_OFF").is_some() { 1 } else { BOX_PASSES };
+            for pass in 0..box_passes {
+                let mut over = false;
+                for r in 0..m {
+                    if let Kind::Motor { caps, gamma, .. } = kinds[r] {
+                        let rate = vel_at(r, lambda, x) - gamma * lambda[r];
+                        let tol = 1e-2 * cfg.converged / diag[r];
+                        if pass > 0 {
+                            let (lo, hi) = caps.bounds(curve(r), rate);
+                            if lambda[r] <= hi + tol && lambda[r] >= lo - tol {
+                                continue;
+                            }
+                        }
+                        let rigid = diag[r] - gamma;
+                        let l = caps.clamp(curve(r), lambda[r], lambda[r], rate, rigid, tol);
+                        over |= pass > 0 && l != lambda[r];
+                        set(r, l, lambda, x);
+                    }
+                }
+                if pass > 0 && !over {
+                    break;
                 }
             }
             moved_by(lambda, x);
@@ -2961,6 +2987,126 @@ impl Aba {
 mod tests {
     use super::*;
 
+    /// The 31-body cat's 3-axis joints at gimbal lock: every yaw at ±90° (limits off), so each pitch axis
+    /// lies along its roll axis. Without the armature a massless pitch link's pivot D is 0 to rounding and
+    /// a push divides by it; with it D keeps `AXIAL_ARMATURE_SHARE` of what the joint carries, the push and
+    /// a second of free fall stay finite.
+    #[test]
+    fn pivots_hold_at_gimbal_lock() {
+        use super::super::model::{AXIAL_ARMATURE_SHARE, Passive};
+        let locked = |tree: Tree| {
+            let n = tree.links.len();
+            let angles: Vec<f64> = (0..n)
+                .map(|i| match tree.links[i].name.ends_with(".yaw") {
+                    true if i % 2 == 0 => std::f64::consts::FRAC_PI_2,
+                    true => -std::f64::consts::FRAC_PI_2,
+                    false => 0.0,
+                })
+                .collect();
+            let settings = Settings {
+                limits: false,
+                ..Settings::default()
+            };
+            let mut aba = Aba::new(tree, settings, DVec3::Y, DQuat::IDENTITY, &angles);
+            aba.push(&[0], DVec3::new(0.3, 0.0, 0.1));
+            aba
+        };
+        let pitches = |tree: &Tree| -> Vec<usize> {
+            (0..tree.links.len())
+                .filter(|&i| tree.links[i].name.ends_with(".pitch") && tree.links[i].passive.k > 0.0)
+                .collect()
+        };
+        let mut bare = Tree::anatomy31();
+        let ids = pitches(&bare);
+        assert_eq!(ids.len(), 14);
+        for l in &mut bare.links {
+            l.passive.armature = 0.0;
+        }
+        let aba = locked(bare);
+        let worst = ids
+            .iter()
+            .map(|&i| aba.d[i] / aba.tree.carried_inertia(i))
+            .fold(f64::INFINITY, f64::min);
+        assert!(worst < 1e-9, "no armature: pivot share {worst}");
+        let tree = Tree::anatomy31();
+        assert!(tree.links.iter().all(|l| l.passive == Passive::NONE
+            || l.passive.armature > 0.0));
+        let mut aba = locked(tree);
+        for &i in &ids {
+            let share = aba.d[i] / aba.tree.carried_inertia(i);
+            assert!(share >= AXIAL_ARMATURE_SHARE * (1.0 - 1e-9), "{}: {share}", aba.tree.links[i].name);
+        }
+        assert!(aba.qd.iter().all(|w| w.is_finite()));
+        for _ in 0..240 {
+            aba.step(1.0 / 240.0);
+        }
+        assert!(aba.qd.iter().chain(&aba.q).all(|w| w.is_finite()));
+        assert!(aba.root_at.is_finite());
+    }
+
+    /// The 31-body cat stands still, held as the stance harness holds it, for 2 s; then dropped limp from
+    /// 0.3 m (`compare::limp_drop`'s drop: its joints passive but for a light damper) onto the floor and a
+    /// tilted box, it settles. No NaN either way, paws and bodies out of the floor to the solve's slop, and
+    /// the cost a 240 Hz step printed.
+    #[test]
+    fn thirty_one_stands_and_drops() {
+        use crate::physcat::aba::harness::stance;
+        use crate::physcat::plant::ground;
+        let dt = 1.0 / 240.0;
+        let mut aba = stance(Tree::anatomy31(), Settings::default(), vec![ground()], Vec3::ZERO);
+        let start = aba.states();
+        let t0 = std::time::Instant::now();
+        let mut deepest = 0.0f64;
+        for _ in 0..480 {
+            aba.step(dt);
+            deepest = deepest.max(aba.max_penetration);
+            assert!(aba.qd.iter().all(|w| w.is_finite()));
+        }
+        let stand_us = t0.elapsed().as_secs_f64() / 480.0 * 1e6;
+        let end = aba.states();
+        let moved = start
+            .iter()
+            .zip(&end)
+            .map(|(a, b)| a.0.distance(b.0))
+            .fold(0.0, f64::max);
+        let speed = end.iter().map(|s| s.2.length()).fold(0.0, f64::max);
+        assert!(moved < 0.03, "a body moved {moved} m standing");
+        assert!(speed < 0.01, "a body moves at {speed} m/s after 2 s standing");
+        assert!(deepest < 2e-3, "{deepest} m deep standing");
+
+        let obstacles = vec![
+            ground(),
+            Obstacle::cuboid(
+                DVec3::new(0.0, 0.05, -0.6),
+                DVec3::new(1.0, 0.1, 1.0),
+                DQuat::from_rotation_y(0.4),
+            ),
+        ];
+        let mut aba = stance(Tree::anatomy31(), Settings::default(), obstacles, Vec3::Y * 0.3);
+        for d in aba.drives.iter_mut().skip(1) {
+            *d = Drive::Law {
+                k: 0.0,
+                c: 0.005,
+                theta_eq: 0.0,
+                group: None,
+            };
+        }
+        let t0 = std::time::Instant::now();
+        let mut deepest = 0.0f64;
+        for step in 0..720 {
+            aba.step(dt);
+            assert!(aba.qd.iter().all(|w| w.is_finite()), "NaN at step {step}");
+            if step > 120 {
+                deepest = deepest.max(aba.max_penetration);
+            }
+        }
+        let drop_us = t0.elapsed().as_secs_f64() / 720.0 * 1e6;
+        let speed = aba.states().iter().map(|s| s.2.length()).fold(0.0, f64::max);
+        assert!(speed < 0.05, "a body moves at {speed} m/s 3 s after the drop");
+        assert!(deepest < 5e-3, "{deepest} m deep after landing");
+        println!("31-body: standing {stand_us:.0} µs/step, limp drop {drop_us:.0} µs/step");
+    }
+
     /// The solver's cost and residual on a fallen cat, on its side or on its back, its limb drives pulling
     /// hard (muscle-capped) and kicking, and standing for comparison: the steps after the first second
     /// recorded, then each replayed on a copy, the best of four rounds less the copy's cost.
@@ -3174,7 +3320,8 @@ mod tests {
                 aba.inertia[i].mul(&acc[i]) + aba.vel[i].cross_force(&momentum) - weight(&aba, i);
         }
         for i in (1..n).rev() {
-            let back = f[i].dot(&aba.s[i]);
+            // The joint's armature takes its share of the joint force on the joint's own coordinate.
+            let back = f[i].dot(&aba.s[i]) + aba.tree.links[i].passive.armature * qdd[i];
             assert!(
                 (back - tau[i]).abs() < 1e-9,
                 "joint {i}: {back} vs {}",
@@ -3476,7 +3623,7 @@ mod tests {
     /// instead of banging between ± the cap.
     #[test]
     fn a_light_capped_hinge_stays_bounded() {
-        use super::super::model::Link;
+        use super::super::model::{Link, Passive};
         let link = |name: &str, parent, mass: f64, inertia: f64| Link {
             name: name.into(),
             parent,
@@ -3489,6 +3636,7 @@ mod tests {
             hi: 0.0,
             shapes: Vec::new(),
             slide: false,
+            passive: Passive::NONE,
         };
         let tree = Tree {
             links: vec![
@@ -3541,7 +3689,6 @@ mod tests {
         spin: f64,
     ) -> (Vec<String>, usize, f64) {
         use super::super::harness::{HOLD_DAMPING_S, stance};
-        use crate::physcat::body::BODY;
         let settings = Settings {
             substeps: 1,
             caps,
@@ -3549,13 +3696,7 @@ mod tests {
         };
         let mut aba = stance(Tree::anatomy31(), settings, Vec::new(), Vec3::ZERO);
         let n = aba.n();
-        let groups: Vec<Option<Group>> = (0..n)
-            .map(|i| {
-                let name = &aba.tree.links[i].name;
-                let segment = BODY.segments.iter().find(|s| s.name == *name);
-                segment.and_then(|s| s.hinge).map(|h| h.group)
-            })
-            .collect();
+        let groups: Vec<Option<Group>> = (0..n).map(|i| aba.tree.muscle_group(i)).collect();
         aba.root_vel = Motion {
             w: aba.root_rot * DVec3::X * 6.0,
             v: DVec3::ZERO,
@@ -3661,7 +3802,7 @@ mod tests {
     /// energy, kinetic and elastic, within what the implicit step damps.
     #[test]
     fn springs_pull_only_and_hold_their_energy() {
-        use super::super::model::Link;
+        use super::super::model::{Link, Passive};
         let link = |name: &str, parent, origin: DVec3, axis: DVec3, slide: bool, mass: f64| Link {
             name: name.into(),
             parent,
@@ -3674,6 +3815,7 @@ mod tests {
             hi: 0.0,
             shapes: Vec::new(),
             slide,
+            passive: Passive::NONE,
         };
         let tree = Tree {
             links: vec![
@@ -3794,7 +3936,7 @@ mod tests {
     /// h·max(0, F̂ + slope·(v⁺ − v̂)), and with no slope it is h·F̂ exactly.
     #[test]
     fn a_muscle_row_is_its_force_law_at_its_end_speed() {
-        use super::super::model::Link;
+        use super::super::model::{Link, Passive};
         let link = |parent, origin: DVec3, mass: f64| Link {
             name: "link".into(),
             parent,
@@ -3807,6 +3949,7 @@ mod tests {
             hi: 0.0,
             shapes: Vec::new(),
             slide: false,
+            passive: Passive::NONE,
         };
         let tree = Tree {
             links: vec![

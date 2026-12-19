@@ -6,7 +6,7 @@ use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
 use super::harness;
-use super::model::{Link, Shape, Tree};
+use super::model::{Link, Passive, Shape, Tree};
 use super::solver::{Aba, Drive, Pad, Settings};
 use super::world::Obstacle;
 use crate::physcat::body::BODY;
@@ -313,6 +313,7 @@ fn a_ball_bounces_by_its_restitution() {
         lo: 0.0,
         hi: 0.0,
         slide: false,
+        passive: Passive::NONE,
         shapes: vec![Shape {
             collider: Collider::sphere(0.1),
             offset: DVec3::ZERO,
