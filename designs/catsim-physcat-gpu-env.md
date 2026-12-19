@@ -55,6 +55,8 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
   the snapshot passing most items (ties: lower gait error) as `exam-best.pt`, and stops the trainer when the
   exam passes or after 3 snapshots without a gain. `best.pt` (seconds × speed) is blind to gait; use
   `exam-best.pt`. Each exam also runs `exam_measures.py`, and its numbers go into `exam.jsonl` and the log line.
+  `--nose LO HI` counts the head's median nose-down carriage inside that band as one more item, for the
+  ranking and for a pass.
 - `exam_measures.py <ckpt>`: what the exam's items do not see, on the same Rust env, cats and noise: the
   head's rate in space (pitch, yaw, roll about the trunk's heading; median and p90) and its nose-down carriage,
   step width fore and hind (left to right paw across the heading while both are loaded; reference 32–35 and
@@ -302,13 +304,27 @@ Results so far (exam: 20 cats × 30 s, noise 0.1 rad, the Rust env):
   is still carried 49° down in space, and its step width is 122 mm fore and 133 mm hind (reference 32–35 and
   25–28; the model's rest stance is itself 80 and 150). Its watcher stopped it on the pass. Before the pass,
   c6b's exams at it 6320–6980 failed only no_falls and no_body_on_floor.
-- Every fall and floor touch traced in c6b's earlier exams (it 6320, 6980) came from the same event: a cat steering to its goals walks off the side
-  of the exam's floor. Learned-walk's env turns the bench ground (20 m × 500 m) so that its length runs along
+- Every fall and floor touch traced in c6b's and c6c's failing exams (c6b it 6320, 6980; c6c it 7570) came from
+  the same event: a cat steering to its goals walks off the side of the exam's floor. Learned-walk's env turns the bench ground (20 m × 500 m) so that its length runs along
   the start heading, so the floor ends at x = ±10 m. Both of c6b's falls are at |x| = 10.08 m, the left fore
   paw stepping past the edge. While walking on the floor, no link without a paw comes within 5 mm of it.
 - c6c, from c6b's exam-best: the head's carriage measured in space (table above), its limits ramped from the
   policy's 99th percentile over 1 500 iterations, and the head constraints at half the soft p^max (six of them
-  bind at once; c6b fell in every episode for about 130 iterations before recovering).
+  bind at once; c6b fell in every episode for about 130 iterations before recovering). Its watcher counts the
+  nose band as a tenth item (`--nose 5 35`). It passes at it 7910: 9/9, gait error 0.042, 0 falls, 0.369 m/s,
+  duty .75/.75/.68/.68, the nose 32.3° down in space (31.5–33.3), head rate p90 33/51/31 °/s pitch/yaw/roll
+  (within Zubair's pitch ≤ 50 and about 30 for roll; yaw has no number there).
+
+## Steering on courses (c7)
+
+The course judge (learned-walk's `course.py`: 20 courses of 4–6 goals, each 0.5–5 m from the last at any
+bearing, 90 s; the pass in `catsim-skills-tasks.md` is 18 of 20 finished and 0 falls) on c6b's pass: 15 of 20
+finished, 87 of 98 goals, 5 falls. The falls are on hairpins, just after a goal when the next one lies behind;
+these courses stay inside the floor. c6 trained only on goals within ±90° of the heading.
+
+c7s (from c6b's pass) and c7c (from c6c's pass) train on the course's goals: 0.5–5 m, any bearing, with c6c's
+head constraints. Their watchers keep the straight exam and the nose band; each exam snapshot also runs the
+course judge.
 
 ## Commands
 
