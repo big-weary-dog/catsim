@@ -392,8 +392,10 @@ impl Policy {
         let floats = |at: &mut usize, n: usize| -> Result<Vec<f32>, String> {
             let b = bytes.get(*at..*at + 4 * n).ok_or_else(bad)?;
             *at += 4 * n;
-            Ok(b.chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().expect("4 bytes")))
+            Ok(b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect())
         };
         let mean = floats(&mut at, obs)?;
