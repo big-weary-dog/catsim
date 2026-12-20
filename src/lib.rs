@@ -1,6 +1,5 @@
-//! catsim: every module of the game, as a library so that the binary (`main.rs`) and the scale bench
-//! (`benches/physcat_scale`, its own crate) link the same code. `run` is the program; `bench` is what the
-//! bench steps. Registers each area's plugin; new features go in their own module's plugin, not here.
+//! catsim: every module of the game, as a library so that the binary (`main.rs`) and the physcat tools
+//! link the same code. `run` is the program; `bench` is what they step. Registers each area's plugin; new features go in their own module's plugin, not here.
 
 mod analysis;
 mod camera_rig;
@@ -21,7 +20,7 @@ mod world;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
-/// The program: a physcat tool (`--physcat-optimise`, `--physcat-clips`), or the game (windowed, or a
+/// The program: a physcat tool (`--physcat-clips`), or the game (windowed, or a
 /// headless capture run). `--physcat-engine avian|aba` picks physcat's engine for any of them.
 pub fn run() -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,7 +30,6 @@ pub fn run() -> AppExit {
     }
     let args = physcat::plant::without_engine_flag(&args);
     let tool = match args.first().map(String::as_str) {
-        Some("--physcat-optimise") => Some(physcat::optimise::main as fn(&[String]) -> _),
         Some("--physcat-clips") => Some(physcat::clips::main as fn(&[String]) -> _),
         _ => None,
     };
@@ -63,7 +61,7 @@ pub fn run() -> AppExit {
         .run()
 }
 
-/// What the scale bench steps: physcat's plant seam, its two engines and the cats they take.
+/// What the physcat tools step: physcat's plant seam, its two engines and the cats they take.
 pub mod bench {
     pub use crate::physcat::aba::caps::link_cap;
     pub use crate::physcat::aba::harness::AbaCat;

@@ -5,14 +5,9 @@
 //! `world` is the obstacles it meets, through avian's
 //! narrowphase; `harness` is its side of the plant seam (`AbaCat`, a `physcat::plant::Plant`), so every
 //! physcat scene and gate runs on it with `--physcat-engine aba`.
-//!
-//! Test-only: `compare` runs both engines on the same scenes and writes the report
-//! (`cargo test --release aba::compare -- --ignored`, with `PHYSCAT_ABA_OUT` set).
 
 pub mod ankles;
 pub mod caps;
-#[cfg(test)]
-pub mod compare;
 #[cfg(test)]
 mod golden;
 pub mod harness;

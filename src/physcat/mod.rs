@@ -10,29 +10,23 @@
 //! `telemetry::Record` from the segments' bones (`Record::from_bones`), so `analysis::metrics` scores it.
 //! `Live` is the same harness stepped by its caller, the game's physcat view (`physview`).
 //!
-//! `optimise` is `catsim --physcat-optimise <p0|p1>`: CMA-ES over the gains, writing `GAINS_PATH`. `clips` is
-//! `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
+//! `clips` is `catsim --physcat-clips <p-scene> --out <dir>`: a run's clips and their page, drawn from its record.
 
 pub mod aba;
 pub mod anatomy31;
 pub mod axial;
 pub mod body;
 pub mod clips;
+#[cfg(test)]
 pub mod cma;
 pub mod control;
 pub mod gait;
-#[cfg(test)]
-mod gate;
 pub mod getup;
 pub mod hill;
 pub mod learn;
-#[cfg(test)]
-mod motor_hold;
 pub mod muscle;
-pub mod optimise;
 pub mod plant;
 pub mod qp;
-pub mod rates;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -58,11 +52,6 @@ use crate::telemetry::record::{
 pub const PHYSICS_HZ: f64 = 240.0;
 /// Substeps per physics step.
 pub const SUBSTEPS: u32 = 32;
-/// The substep, s: what the hinge compensation takes off (`plant::Rig::substep` at physcat's count).
-#[cfg(test)]
-pub fn substep() -> f32 {
-    (1.0 / (PHYSICS_HZ * f64::from(SUBSTEPS))) as f32
-}
 /// Passes of each hinge's axis, limit and pivot constraints per substep. With one, the pivot's correction
 /// leaves the axis out of line until the next substep and the hinge rates ring at the substep rate
 /// (`hinge_rates_follow_the_angle`); three is the fewest that holds the standing slip band.
@@ -152,10 +141,6 @@ pub const WALK_MPS: f32 = 0.6;
 
 /// When `p-start`'s v* leaves 0, s.
 pub const START_S: f32 = 3.0;
-/// How long after v* first asks for travel the start may take to release, s [E]: about one walk stride
-/// period, the time a cat at rest takes to start walking on the cue. G-start fails a later release, and P1
-/// scores one as a fall at the ask.
-pub const START_DEADLINE_S: f32 = 1.0;
 /// How long each wrench-probe step lasts, s, and its size, BW [E]: as big as the tow, long enough to see
 /// the realised force settle under the slow balance loops.
 pub const PROBE_S: f32 = 0.3;
@@ -184,16 +169,6 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// When the perturbation at `at` hands over: the next perturbation, or the scene's end. Recovery from
-    /// it is judged before then, so a later perturbation's response is not counted against it.
-    pub fn next_perturbation(&self, at: f32) -> f32 {
-        self.perturbations
-            .iter()
-            .map(|(t, _)| *t)
-            .filter(|t| *t > at)
-            .fold(self.seconds, f32::min)
-    }
-
     /// Target speed along the heading, and the heading, at `t`.
     pub fn intent(&self, t: f32) -> Intent {
         let speed = match self.speed.iter().position(|(at, _)| *at > t) {
@@ -306,37 +281,9 @@ pub fn scene(name: &str) -> Scene {
     }
 }
 
-/// Quiet standing from contact (design §9.1 items 2, 4 and 7): `p-stand` without its perturbations, for
-/// `STILL_S`, every paw spawned on the ground.
-pub const STILL_S: f32 = 30.0;
-
-pub fn still_scene() -> Scene {
-    Scene {
-        name: "p-stand-still",
-        seconds: STILL_S,
-        perturbations: Vec::new(),
-        speed: Vec::new(),
-        yaw: scene("p-stand").yaw,
-    }
-}
-
-/// `still_scene`, recorded.
-pub fn run_still(gains: Gains) -> Run {
-    run_from(&still_scene(), gains, 0.0, true)
-}
-
 /// How far a stance hinge may drift in quiet standing from 1 s on (item 2) [E].
+#[cfg(test)]
 pub const DRIFT_DEG: f32 = 5.0;
-/// How far the substep-mean loads' sum may sit from body weight (item 4), BW.
-pub const LOAD_SUM_BW: f32 = 0.01;
-
-/// The row of `rows` whose loads sum furthest from body weight: (t, sum in BW).
-pub fn worst_load_sum(rows: &[&Trace]) -> (f32, f32) {
-    rows.iter()
-        .map(|t| (t.t, t.load.iter().sum::<f32>()))
-        .max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()))
-        .unwrap_or((0.0, 1.0))
-}
 
 /// The shipped gains: `GAINS_PATH`, or the optimiser's starting point before its first run.
 pub fn gains() -> Gains {
@@ -375,7 +322,10 @@ impl Cost {
 
 /// A finished run. The optimiser reads only the objective; the gate reads the rest.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by the gate"))]
+#[allow(
+    dead_code,
+    reason = "the gate that read them is gone; the harness goes with the next batch"
+)]
 pub struct Run {
     pub telemetry: Option<Telemetry>,
     /// When the whole trunk first tipped past `UPRIGHT_DEG` (`trunk_tilted`), or left the world, s.
@@ -399,9 +349,9 @@ pub struct Run {
 /// The controller's side of one step, for measurement: what it sensed, its legs and balance state, and
 /// each hinge's commanded torque against its strength cap (by segment; zero for the rear half).
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the gate's measurements")
+#[allow(
+    dead_code,
+    reason = "the gate that read them is gone; the harness goes with the next batch"
 )]
 pub struct Trace {
     pub t: f32,
@@ -1012,104 +962,6 @@ pub fn bones(s: &[SegmentState]) -> (Bones, Transform) {
         world.insert(def.name.to_string(), t);
     }
     (Bones { world, local }, root)
-}
-
-/// Design §9.1 item 2: no stance hinge nearer a joint limit than this, deg [E].
-pub const LIMIT_MARGIN_DEG: f32 = 5.0;
-
-/// One leg hinge's angles over its leg's stance rows, rad.
-pub struct StanceRange {
-    #[cfg_attr(not(test), expect(dead_code, reason = "item 2's gate reads the range"))]
-    pub seg: usize,
-    pub lo: f32,
-    pub hi: f32,
-    /// To the nearer joint limit (infinite with no stance row).
-    pub margin: f32,
-}
-
-/// Each leg hinge's angle range over the rows where the scheduler has its leg in stance.
-pub fn stance_ranges(rows: &[&Trace]) -> Vec<StanceRange> {
-    let body = &*body::BODY;
-    let mut out = Vec::new();
-    for (leg, segs) in body.legs.iter().enumerate() {
-        let stance: Vec<&&Trace> = rows.iter().filter(|t| t.stance[leg]).collect();
-        for &seg in segs {
-            let h = body.segments[seg].hinge.expect("leg hinge");
-            let (lo, hi) = stance
-                .iter()
-                .map(|t| t.angles[seg])
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| {
-                    (a.min(x), b.max(x))
-                });
-            out.push(StanceRange {
-                seg,
-                lo,
-                hi,
-                margin: (lo - h.lo).min(h.hi - hi),
-            });
-        }
-    }
-    out
-}
-
-/// How far the standing paw track may sit from the reference stance track, m: the pin (coupling amendment
-/// §5.2 step 5).
-pub const TRACK_PIN_M: f32 = 0.005;
-
-/// The mean distance across between a girdle's two paws (`legs`, left and right) over `rows`, m.
-pub fn paw_track(rows: &[&Trace], legs: [usize; 2]) -> f32 {
-    rows.iter()
-        .map(|t| (t.paws[legs[0]].x - t.paws[legs[1]].x).abs())
-        .sum::<f32>()
-        / rows.len().max(1) as f32
-}
-
-/// How far the fore pair's share of the ground's vertical force may sit from the standing share (design
-/// §9.1 item 8).
-pub const SPLIT_BAND: f32 = 0.05;
-
-/// The fore pair's share of the ground's vertical force in each whole second of `rows`.
-pub fn fore_shares(rows: &[&Trace]) -> Vec<f32> {
-    rows.as_chunks::<{ PHYSICS_HZ as usize }>()
-        .0
-        .iter()
-        .map(|second| {
-            let (fore, all) = second.iter().fold((0.0, 0.0), |(f, a), tr| {
-                (
-                    f + tr.grf[0].y + tr.grf[1].y,
-                    a + tr.grf.iter().map(|g| g.y).sum::<f32>(),
-                )
-            });
-            fore / all
-        })
-        .collect()
-}
-
-/// The hip joints' mean height, m: the femurs' heads, the reference's `stance_hip_height` measure.
-pub fn hip_height(r: &Record) -> f32 {
-    (r.bones["femur_l"].at.y + r.bones["femur_r"].at.y) / 2.0
-}
-
-/// The fall rule on a recording (design §8, Fall): the whole trunk's dorsal axis, the mass-weighted mean
-/// of its halves', more than `UPRIGHT_DEG` from vertical. A bent spine is not a fall.
-#[cfg(test)]
-pub fn fell(records: &[Record]) -> bool {
-    use crate::analysis::metrics::trunk_upright;
-    use crate::telemetry::joints::Skeleton;
-    records.iter().any(|r| {
-        let map: BTreeMap<String, Transform> = r
-            .bones
-            .iter()
-            .map(|(k, p)| {
-                (
-                    k.clone(),
-                    Transform::from_translation(p.at).with_rotation(p.rotation),
-                )
-            })
-            .collect();
-        let sk = Skeleton(&map);
-        trunk_upright(&sk) != Some(true)
-    })
 }
 
 /// The harness's fall rule (design §8, Fall): the mass-weighted mean of the trunk halves' dorsal axes more
