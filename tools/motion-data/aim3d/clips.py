@@ -9,7 +9,7 @@ the literature bands the exam scores. Every window is kept twice, as filmed and 
 
     python clips.py <clips dir> --out <file.npz>
 
-Writes `windows` (N, WINDOW · len(USED), float32: the discriminator's), `frames` (filtered per-frame angles,
+Writes `windows` (N, 2 · WINDOW · len(USED), float32: the discriminator's, `features.window`), `frames` (filtered per-frame angles,
 every one of `NAMES`, of every kept run, concatenated), `names`, `used` and per-clip window counts; prints per-angle 5–95 % ranges in degrees.
 """
 
@@ -69,7 +69,7 @@ def load(clips_dir):
     for c in CLIPS:
         j = np.load(os.path.join(clips_dir, c, "new_joints.npy")).astype(np.float64)
         a = features.sagittal_angles(points(j))
-        out[c] = [features.lowpass(a[s:e]) for s, e in runs(walking(j)) if e - s >= features.WINDOW + 2]
+        out[c] = [features.lowpass(a[s:e]) for s, e in runs(walking(j)) if e - s >= features.WINDOW + 3]
     return out
 
 

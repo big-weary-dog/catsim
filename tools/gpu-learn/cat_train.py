@@ -27,8 +27,9 @@ discriminator's. Without `--resume` it starts from scratch on learned-walk's sta
 the discriminator of the time), then trains the `--stage` given. `--cut-clock` holds the gait clock's two
 inputs' weights at 0 (actor and critic), so the policy cannot read the clock on either engine. `--limits P R`
 adds two soft constraints: the power (W) and action rate (the env's terms) over P and R. `--max-steps` ends the
-run; `--min-style S` stops it at `--style-check` steps when the mean style reward is not S above the stand's,
-and `--min-speed` at `--speed-check` steps when the walk's speed is under that share of the asked one.
+run. At `--early-check` steps it stops when the walk's speed is under `--early-speed` of the asked one or its
+mean within-window angle change (`motion_deg` in the log, `features.motion_deg`) is under `--min-motion` degrees
+(a statue), and at `--speed-check` steps when the speed is under `--min-speed` of the asked one.
 
 Writes `train.jsonl` (learned-walk's record plus `cat`: per constraint the share of steps violating it, its
 c^max and p^max, and the mean δ), `last.pt` and `best.pt` in learned-walk's checkpoint format (their eval
@@ -133,8 +134,10 @@ def main():
     ap.add_argument("--cut-clock", action="store_true", help="the gait clock's inputs weigh nothing")
     ap.add_argument("--limits", type=float, nargs=2, default=None, metavar=("POWER", "RATE"))
     ap.add_argument("--max-steps", type=float, default=float("inf"))
-    ap.add_argument("--min-style", type=float, default=None)
-    ap.add_argument("--style-check", type=float, default=0.5e9)
+    ap.add_argument("--early-check", type=float, default=0.3e9, help="env steps of the statue check: stop if the "
+                    "speed ratio is under --early-speed or the within-window angle change under --min-motion")
+    ap.add_argument("--early-speed", type=float, default=None)
+    ap.add_argument("--min-motion", type=float, default=None, help="degrees (features.motion_deg)")
     ap.add_argument("--min-speed", type=float, default=None)
     ap.add_argument("--speed-check", type=float, default=1.0e9)
     ap.add_argument("--critic-iters", type=int, default=0,
@@ -203,7 +206,7 @@ def main():
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start, env_time = time.time(), 0.0
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
-    style_sum, ratio_sum, amp_stats, stop = 0.0, 0.0, {}, None
+    style_sum, ratio_sum, motion_sum, amp_stats, stop = 0.0, 0.0, 0.0, {}, None
     for it in range(start_it, 10**9):
         if time.time() - t_start > a.hours * 3600 or env_steps >= a.max_steps or stop:
             break
@@ -242,6 +245,7 @@ def main():
                 if amp is not None and stage["name"] != "stand":
                     sty = amp.style(B_w[s])
                     style_sum += float(sty.mean()) / T
+                    motion_sum += prior.features.motion_deg(B_w[s], amp.F) / T
                     v = terms[:, names.index("speed_ask")]
                     ratio_sum += float((terms[:, names.index("vx")] / v.clamp(min=0.05)).mean()) / T
                     r = prior_reward(terms, names, sty) * dt * 10.0
@@ -346,7 +350,7 @@ def main():
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])
             score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
             if stage["name"] == "stand" and amp is not None and L.mean() > 0.8 * envs.episode and it - start_it > 50:
-                # The stand is done: keep it and its windows (the style check's floor), then the walk.
+                # The stand is done: keep it and its windows (`stand_style` in the log), then the walk.
                 torch.save({"net": net.state_dict(), "stage": stage, "it": it, "info": info},
                            os.path.join(a.out, "stand.pt"))
                 w = B_w.reshape(-1, amp.dim)
@@ -369,6 +373,7 @@ def main():
                 "env_steps": env_steps,
                 "amp": None if amp is None or stage["name"] == "stand" else {
                     **amp_stats, "style": round(style_sum / 10, 4), "speed_ratio": round(ratio_sum / 10, 3),
+                    "motion_deg": round(motion_sum / 10, 2),
                     "stand_style": None if stand_w is None else round(float(amp.style(stand_w).mean()), 4)},
                 "cat": {
                     "p_soft": p_soft, "head_lim": [round(float(x), 3) for x in envs.head_lim],
@@ -381,11 +386,13 @@ def main():
             delta_sum, clipped, steps = 0.0, 0.0, 0
             if rec["amp"] is not None:
                 m = rec["amp"]  # each check once, when its step count is reached
-                if a.min_style is not None and env_steps >= a.style_check and m["stand_style"] is not None:
-                    rec["style_check"] = m["style"] - m["stand_style"]
-                    if m["style"] < m["stand_style"] + a.min_style:
-                        stop = f"style {m['style']} under the stand's {m['stand_style']} + {a.min_style}"
-                    a.style_check = float("inf")
+                if env_steps >= a.early_check:
+                    rec["early_check"] = [m["speed_ratio"], m["motion_deg"]]
+                    if a.early_speed is not None and m["speed_ratio"] < a.early_speed:
+                        stop = f"speed {m['speed_ratio']} of the asked, under {a.early_speed}"
+                    if a.min_motion is not None and m["motion_deg"] < a.min_motion:
+                        stop = f"angle change {m['motion_deg']} deg, under {a.min_motion}"
+                    a.early_check = float("inf")
                 if a.min_speed is not None and env_steps >= a.speed_check:
                     rec["speed_check"] = m["speed_ratio"]
                     if m["speed_ratio"] < a.min_speed:
@@ -393,7 +400,7 @@ def main():
                     a.speed_check = float("inf")
                 if stop:
                     rec["stopped"] = stop
-            style_sum = ratio_sum = 0.0
+            style_sum = ratio_sum = motion_sum = 0.0
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)

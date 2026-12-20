@@ -12,9 +12,12 @@ Every angle is in the sagittal plane (forward, up) of the trunk's heading, radia
   to paw: the plant has no wrist hinge, so the forearm and paw are one segment on both sides); hind `thigh`
   (hip to knee), `shank` (knee to hock) and `foot` (hock to paw).
 
-Nothing lateral (step width, roll, yaw), no head, neck or tail and no velocities: the clips' 10 Hz SMAL fits are
-not trusted there (see the AiM3D report). The window the discriminator sees is `WINDOW` frames at `HZ`, after
-the same low-pass (`lowpass`) on both sides.
+Nothing lateral (step width, roll, yaw), no head, neck or tail and no paw velocities: the clips' 10 Hz SMAL
+fits are not trusted there (see the AiM3D report). The window the discriminator sees (`window`) is `WINDOW`
+frames at `HZ` of the angles and of their finite-difference velocities (Escontrela et al. 2022's joint-space
+state), made from `WINDOW + 1` frames after the same low-pass (`lowpass`) on both sides. Without the
+velocities a discriminator over 3 frames scored a held clip-like pose as real (a policy learned to stand still
+in mid-stride).
 
 Points: a dict of arrays, numpy or torch, shape (..., 3) with Y up, or (..., 2) as (forward, up) in the image
 plane (a side view; the forward sign is taken from hips to shoulders, so a cat facing left is fine):
@@ -28,7 +31,7 @@ plane (a side view; the forward sign is taken from hips to shoulders, so a cat f
 import math
 
 HZ = 10.0
-WINDOW = 3
+WINDOW = 4
 LEGS = ("LF", "RF", "LH", "RH")
 FORE = ("upper", "forearm")
 HIND = ("thigh", "shank", "foot")
@@ -125,9 +128,31 @@ def lowpass(x, axis=0):
     return np.moveaxis(y, 0, axis)
 
 
+def window(frames):
+    """The discriminator's window from `WINDOW + 1` consecutive low-passed frames (..., WINDOW + 1, F), oldest
+    first: the last `WINDOW` frames' angles, then their velocities (rad/s, backward differences), (..., 2 ·
+    WINDOW · F). Numpy or torch."""
+    lib = _lib(frames)
+    a = frames[..., 1:, :]
+    v = (frames[..., 1:, :] - frames[..., :-1, :]) * HZ
+    n = frames.shape[:-2] + (WINDOW * frames.shape[-1],)
+    return lib.concatenate([a.reshape(n), v.reshape(n)], -1)
+
+
 def windows(x):
-    """(T − WINDOW + 1, WINDOW · F) windows of consecutive frames of a (T, F) sequence, oldest first."""
+    """(T − WINDOW, 2 · WINDOW · F) windows (`window`) of consecutive frames of a (T, F) sequence."""
     import numpy as np
 
-    t = x.shape[0] - WINDOW + 1
-    return np.concatenate([x[i:i + t] for i in range(WINDOW)], 1) if t > 0 else np.zeros((0, WINDOW * x.shape[1]))
+    t = x.shape[0] - WINDOW
+    if t <= 0:
+        return np.zeros((0, 2 * WINDOW * x.shape[1]))
+    return window(np.stack([x[i:i + t] for i in range(WINDOW + 1)], 1))
+
+
+def motion_deg(w, f):
+    """Mean within-window angle change, degrees: |angle now − angle 0.2 s before| of windows (..., 2 · WINDOW ·
+    f), averaged over the f angles (and the leading axes); the tier C clips give 7.1. The 0.3 G stop rule's
+    measure of a statue."""
+    a = w[..., : WINDOW * f]
+    d = abs(a[..., (WINDOW - 1) * f:] - a[..., (WINDOW - 3) * f:(WINDOW - 2) * f])
+    return float(d.mean()) * 180.0 / math.pi

@@ -2,8 +2,9 @@
 
 The cat's features are `tools/motion-data/features.py`'s `sagittal_angles`, from the link origins and paw
 centres (`PLANT` maps the function's points to links), the same function the clips go through. They are taken
-every control step and kept in a history; a window is `features.WINDOW` frames `1 / features.HZ` apart, each
-low-passed with the clips' [1, 2, 1] / 4 filter at that rate (so the newest filtered frame is one frame old).
+every control step and kept in a history; a window is `features.window` of `features.WINDOW + 1` frames `1 / features.HZ`
+apart, each low-passed with the clips' [1, 2, 1] / 4 filter at that rate (so the newest filtered frame is one
+frame old): their angles and finite-difference velocities.
 
 The discriminator (MLP 256-128, ELU) is trained each iteration with the least-squares loss (real → 1, policy →
 −1), a gradient penalty of `GP` on the real windows, and a replay buffer of past policy windows (half of each
@@ -11,7 +12,7 @@ policy batch). The style reward is max(0, 1 − ¼ (D − 1)²).
 
     amp = Amp(envs, "<tierC.npz>")    # after Envs(...)
     amp.reset(mask)                   # worlds that were reset (fills their history with the new pose)
-    w = amp.step()                    # after each env step: this step's windows (n × WINDOW·F)
+    w = amp.step()                    # after each env step: this step's windows (n × 2·WINDOW·F)
     r = amp.style(w)                  # style reward per world
     amp.update(batch_windows)         # once per iteration, the rollout's windows
 """
@@ -73,11 +74,12 @@ class PlantPoints:
 
 
 def filtered_windows(hist, stride):
-    """(n, WINDOW·F) from a history (n, H, F), newest last: WINDOW low-passed frames `stride` steps apart."""
-    k = features.WINDOW
+    """(n, 2·WINDOW·F) from a history (n, H, F), newest last: `features.window` of WINDOW + 1 low-passed frames
+    `stride` steps apart."""
+    k = features.WINDOW + 1
     frames = [hist[:, -1 - stride * j] for j in range(k + 2)][::-1]  # k + 2 raw frames, oldest first
     lp = [0.25 * frames[i] + 0.5 * frames[i + 1] + 0.25 * frames[i + 2] for i in range(k)]
-    return torch.cat(lp, 1)
+    return features.window(torch.stack(lp, 1))
 
 
 class Amp:
@@ -87,7 +89,7 @@ class Amp:
         cat = envs.cat
         self.points = PlantPoints(cat.spec, cat.body_of, dev)
         self.stride = max(1, round(1.0 / (features.HZ * envs.dt_ctrl)))
-        self.hlen = self.stride * (features.WINDOW + 1) + 1
+        self.hlen = self.stride * (features.WINDOW + 2) + 1
         self.used = torch.tensor([features.NAMES.index(n) for n in features.USED], device=dev)
         self.F = len(features.USED)
         d = np.load(data)
