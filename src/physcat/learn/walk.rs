@@ -314,7 +314,12 @@ pub fn observe(
         w.y * 0.3,
         w.z * 0.3,
     ]);
-    o.push((at.y - setup.stand_height) * 10.0);
+    // The trunk's height over the ground under it (the highest box top below it), not over y = 0, so a step
+    // or a raised floor reads as level ground.
+    let over = BoxGround(&cat.aba.obstacles)
+        .height_above(at.as_vec3())
+        .map_or(at.y, f64::from);
+    o.push((over - setup.stand_height) * 10.0);
     for &i in &setup.hinges {
         o.push(cat.aba.q[i] - setup.stand[i]);
     }
@@ -749,6 +754,31 @@ mod tests {
                 "gallop at {v}: {d:?}"
             );
         }
+    }
+
+    /// The trunk-height input is over the ground under the trunk: a cat standing on a floor raised 0.1 m
+    /// reads the same height as one on the training floor.
+    #[test]
+    fn height_input_is_over_the_ground() {
+        let setup = Setup::new(true);
+        let input = |raise: f64| {
+            let mut cat = setup.proto.clone();
+            cat.aba.obstacles = vec![Obstacle::cuboid(
+                DVec3::new(0.0, raise - 0.5, 0.0),
+                DVec3::new(FLOOR_M, 1.0, FLOOR_M),
+                DQuat::IDENTITY,
+            )];
+            cat.aba.root_at.y += raise;
+            let mut o = vec![0.0f32; setup.obs_len()];
+            let last = vec![0.0; setup.act_len()];
+            observe(&setup, &mut cat, 0.0, &last, 0.3, |_| DVec2::NEG_Y, &mut o);
+            o[9]
+        };
+        let (flat, raised) = (input(0.0), input(0.1));
+        assert!(
+            (flat - raised).abs() < 1e-4,
+            "{flat} on the floor, {raised} raised"
+        );
     }
 
     /// The shipped policy, on the game's plant over the training floor, walks the asked 0.4 m/s the length of
