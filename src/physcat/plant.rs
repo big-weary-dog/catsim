@@ -6,9 +6,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use avian3d::prelude::Friction;
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
-use avian3d::prelude::Friction;
 
 use super::aba::model::d3;
 use super::aba::world::Obstacle;
@@ -16,7 +16,6 @@ use super::body::SegmentState;
 use super::muscle::Command;
 use super::{FRICTION, GROUND_WIDTH_M, GROUND_X};
 use crate::telemetry::record::{Bones, GroundProbe};
-
 
 /// What the harness needs of a physics engine. Bodies are indexed as the engine's cat orders them
 /// (`BODY`'s segments for physcat's cat); every call between two `step`s acts on the next one.
@@ -50,15 +49,6 @@ pub trait Plant {
     fn ground(&mut self, f: &mut dyn FnMut(&dyn GroundProbe));
     /// The deepest any shape has sunk into the world over the last step, m, where the engine measures it.
     fn max_penetration(&self) -> Option<f32>;
-}
-
-/// A `GroundProbe` behind a reference, for `Record::from_bones`.
-pub struct Probe<'a>(pub &'a dyn GroundProbe);
-
-impl GroundProbe for Probe<'_> {
-    fn height_above(&self, at: Vec3) -> Option<f32> {
-        self.0.height_above(at)
-    }
 }
 
 /// The ground's thickness, m.

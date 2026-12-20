@@ -47,8 +47,8 @@ pub mod bench {
     pub use crate::physcat::aba::harness::AbaCat;
     pub use crate::physcat::aba::model::{Link, Passive, Shape, Tree};
     pub use crate::physcat::aba::solver::{Pad, Settings};
-    pub use crate::physcat::body::{BODY, Body, Hinge, Segment, Stance};
     pub use crate::physcat::body::SegmentState;
+    pub use crate::physcat::body::{BODY, Body, Hinge, Segment, Stance};
     pub use crate::physcat::learn::walk;
     pub use crate::physcat::muscle::{Command, Group, strength};
     pub use crate::physcat::plant::{Layout, Plant, ground};

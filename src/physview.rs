@@ -91,8 +91,7 @@ impl Plugin for PhysViewPlugin {
                         ..ScriptedInput::at(7.0)
                     },
                 ]),
-        )
-        ;
+        );
     }
 }
 
@@ -336,7 +335,9 @@ fn switch(
         return;
     }
     let Some(path) = policy_path() else {
-        warn!("physcat: no walking policy (`{POLICY_FLAG} <file>`, or `{POLICY_ENV}`): the physics cat stays off");
+        warn!(
+            "physcat: no walking policy (`{POLICY_FLAG} <file>`, or `{POLICY_ENV}`): the physics cat stays off"
+        );
         view.wanted = false;
         return;
     };

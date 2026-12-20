@@ -13,16 +13,13 @@ pub mod learn;
 pub mod muscle;
 pub mod plant;
 
-use std::collections::BTreeMap;
-
 use bevy::prelude::*;
 
 use body::{BODY, FRONT, REAR, SegmentState};
 use plant::{Layout, NextLevel, Plant};
 
 use crate::analysis::metrics::UPRIGHT_DEG;
-use crate::cat::skeleton::{BONES, rest_root_space};
-use crate::telemetry::joints::LEGS;
+use crate::cat::skeleton::rest_root_space;
 use crate::telemetry::record::Bones;
 
 /// The physics rate, Hz (design §1: the one owner).
@@ -61,12 +58,8 @@ impl Live {
         layout: &Layout,
     ) -> Result<(Self, NextLevel), String> {
         let next = NextLevel::default();
-        let plant = learn::walk::LearnedCat::new(
-            policy,
-            layout.floor,
-            layout.boxes.clone(),
-            next.clone(),
-        )?;
+        let plant =
+            learn::walk::LearnedCat::new(policy, layout.floor, layout.boxes.clone(), next.clone())?;
         let live = Self {
             plant: Box::new(plant),
             step: 0,
@@ -110,16 +103,10 @@ impl Live {
     }
 }
 
-/// physcat's cat standing as the harness spawns it.
+/// physcat's cat standing, as the learned walk's game spawns it.
 pub struct Standing {
     /// Each segment's origin and rotation.
     pub pose: Vec<(Vec3, Quat)>,
-    /// Each hinge's angle, by segment.
-    pub angles: Vec<f32>,
-    /// Which paws start on the ground.
-    pub in_contact: [bool; 4],
-    /// The standing height of the centre of mass over the paws.
-    pub height: f32,
 }
 
 /// The cat in its standing posture facing `yaw`, its paws' lowest points on y = `floor`, then lifted so the
@@ -140,19 +127,13 @@ pub fn standing(yaw: f32, drop_m: f32, floor: f32, offset: Vec3) -> Standing {
         })
         .collect();
     let lowest = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
-    let mean_lowest = bottoms.iter().sum::<f32>() / bottoms.len() as f32;
     let lift = Vec3::Y * (floor + drop_m - lowest) + offset;
-    // A paw whose lowest point spawns within this of the ground starts on it, m.
-    const ON_GROUND_M: f32 = 1e-4;
     Standing {
         pose: body
             .pose(&angles)
             .into_iter()
             .map(|(at, rot)| (turn * at + lift, turn * rot))
             .collect(),
-        angles,
-        in_contact: std::array::from_fn(|leg| bottoms[leg] - lowest + drop_m <= ON_GROUND_M),
-        height: body.com().y - mean_lowest,
     }
 }
 
@@ -170,50 +151,6 @@ pub fn trunk_span(seg: usize) -> (Vec3, Vec3) {
     }
 }
 
-/// The skeleton's bones on the segments (each at its rest offset in its segment's frame, the toe tips at
-/// their paw sphere's lowest point), and the root: the ground point under the rear half, with its yaw.
-pub fn bones(s: &[SegmentState]) -> (Bones, Transform) {
-    let body = &*BODY;
-    let rest = rest_root_space();
-    let f = s[REAR].rot * Vec3::NEG_Z;
-    let root = Transform::from_translation(s[REAR].pos.with_y(0.0))
-        .with_rotation(Quat::from_rotation_y((-f.x).atan2(-f.z)));
-    let mut world: BTreeMap<String, Transform> = BTreeMap::new();
-    let mut local = Vec::new();
-    let tips: Vec<(&str, usize)> = LEGS
-        .iter()
-        .enumerate()
-        .map(|(leg, (_, limb, side))| {
-            let name = crate::telemetry::joints::bone_of(
-                match limb {
-                    crate::telemetry::joints::Limb::Fore => "fore_contact",
-                    crate::telemetry::joints::Limb::Hind => "hind_contact",
-                },
-                *side,
-            )
-            .expect("contact bone")
-            .0;
-            (name, leg)
-        })
-        .collect();
-    for def in BONES.iter() {
-        let i = body.bone_segment[def.name];
-        let r = rest[def.name];
-        let mut t = Transform::from_translation(
-            s[i].pos + s[i].rot * (r.translation - body.segments[i].origin),
-        )
-        .with_rotation(s[i].rot * r.rotation);
-        if let Some((_, leg)) = tips.iter().find(|(n, _)| *n == def.name) {
-            let (c, radius) = control::paw_centre(body, s, *leg);
-            t.translation = c - Vec3::Y * radius;
-        }
-        let parent = def.parent.map_or(root, |p| world[p]);
-        local.push((def.name, parent.rotation.inverse() * t.rotation));
-        world.insert(def.name.to_string(), t);
-    }
-    (Bones { world, local }, root)
-}
-
 /// The harness's fall rule (design §8, Fall): the mass-weighted mean of the trunk halves' dorsal axes more
 /// than `UPRIGHT_DEG` from vertical.
 pub fn trunk_tilted(s: &[SegmentState]) -> bool {
@@ -225,4 +162,3 @@ pub fn trunk_tilted(s: &[SegmentState]) -> bool {
         .normalize_or_zero();
     up.y < UPRIGHT_DEG.to_radians().cos()
 }
-

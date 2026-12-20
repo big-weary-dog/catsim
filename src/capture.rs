@@ -921,10 +921,7 @@ mod tests {
     fn args_parse() {
         assert_eq!(args(&[]), Ok(None));
         assert_eq!(args(&["--physcat"]), Ok(None));
-        assert_eq!(
-            args(&["--physcat", "--physcat-policy", "p.bin"]),
-            Ok(None)
-        );
+        assert_eq!(args(&["--physcat", "--physcat-policy", "p.bin"]), Ok(None));
         let all = CaptureArgs {
             scene: "all".into(),
             out: "d".into(),
