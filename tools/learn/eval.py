@@ -5,7 +5,9 @@
 Per cat: seconds before a fall, distance along the start heading, mean speed, sideways drift, final
 heading; per paw: duty factor, touchdowns and real steps (swings lifting the paw over 5 mm) a second,
 slip while loaded. With the gait table's walk duty and stride frequency at the asked speed to compare, and
-the engine self-check (worst torque over Hill cap, substeps over cap, outside forces applied).
+the engine self-check (worst torque over Hill cap, substeps over cap, outside forces applied). The footfall
+phases leave out re-taps (a touchdown after less than one of the gait table's swings in the air);
+`touchdowns_per_s` counts every touchdown.
 """
 
 import argparse
@@ -29,14 +31,29 @@ def circ(x):
     return min(x, 1.0 - x)
 
 
-def footfall_phase(down, t_fall, dt):
+def touchdowns(d, min_air=0):
+    """A paw's touchdowns (step indices) in its loaded flags `d`, leaving out re-taps: a touchdown after less
+    than `min_air` steps off the floor (the paw lifting and landing again inside one swing) is not a step."""
+    td = np.flatnonzero((~d[:-1]) & d[1:]) + 1
+    if min_air <= 0 or not len(td):
+        return td
+    lo = np.flatnonzero(d[:-1] & (~d[1:])) + 1
+    keep = []
+    for t in td:
+        before = lo[lo < t]
+        keep.append(not len(before) or t - before[-1] >= min_air)
+    return td[np.array(keep, bool)]
+
+
+def footfall_phase(down, t_fall, dt, min_air=(0, 0, 0, 0)):
     """Each leg's touchdown as a fraction of the LH stride it falls in (LH = 0), the circular mean over every
-    stride of every cat before it fell; None for a leg that never touched down inside one."""
+    stride of every cat before it fell; None for a leg that never touched down inside one. Touchdowns after
+    less than `min_air[leg]` steps in the air are re-taps (`touchdowns`) and do not count."""
     sums = np.zeros((4, 2))
     for e in range(down.shape[1]):
         T = int(round(t_fall[e] / dt))
         d = down[:T, e]
-        tds = [np.flatnonzero((~d[:-1, k]) & d[1:, k]) + 1 for k in range(4)]
+        tds = [touchdowns(d[:, k], min_air[k]) for k in range(4)]
         lh = tds[LEGS.index("LH")]
         for t0, t1 in zip(lh, lh[1:]):
             for k in range(4):
@@ -48,6 +65,12 @@ def footfall_phase(down, t_fall, dt):
         c, s_ = sums[k]
         out[l] = None if c == 0 and s_ == 0 else round(float(np.arctan2(s_, c) / (2 * np.pi) % 1.0), 3)
     return out
+
+
+def swing_steps(table, dt):
+    """One swing of each leg at the gait table's stride (`Envs.gait` row: Hz, 4 touchdown phases, 4 duties), in
+    control steps: an air gap shorter than this before a touchdown is a re-tap, not a step."""
+    return [int((1.0 - table[5 + k]) / table[0] / dt) for k in range(4)]
 
 
 def main():
@@ -144,7 +167,7 @@ def main():
             }
         )
     f = float(table[0])
-    phase = footfall_phase(down, t_fall, dt)
+    phase = footfall_phase(down, t_fall, dt, swing_steps(table, dt))
     summary = {
         "checkpoint": a.checkpoint,
         "it": ck.get("it"),
