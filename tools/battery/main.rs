@@ -8,6 +8,10 @@
 //! Headless and CPU only. Seeds vary the start (a random warm-up walk of 0.3-1.2 s, so the gait clock and the
 //! cat's pose differ at the test's start), the push direction and the terrain's roughness; the plant itself is
 //! deterministic.
+//!
+//! The plant stands the cat up after a fall with the get-up policy (`walk::GETUP_POLICY`; `--getup <file>` for
+//! another, `--getup none` for none). A fall is then a failure only if the cat isn't standing on its walk again
+//! within `RECOVER_S`.
 
 use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -16,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use avian3d::prelude::{CoefficientCombine, Collider, Friction};
 use bevy::math::{DQuat, DVec2, DVec3, Vec3};
-use catsim::bench::walk::{LearnedCat, Policy, Setup};
+use catsim::bench::walk::{self, LearnedCat, Policy, Setup};
 use catsim::bench::{NextLevel, Obstacle, PHYSICS_HZ, Plant};
 
 /// Physics steps per control step (the policy acts at 60 Hz).
@@ -27,11 +31,19 @@ const FRONT: usize = 1;
 const MAX_ASKED: f32 = 0.4;
 /// Walking speed for the tests that don't vary it, m/s.
 const CRUISE: f32 = 0.3;
+/// A fall the cat stands up from within this long, s, doesn't fail the run.
+const RECOVER_S: f64 = 5.0;
+/// Standing again: the walk drives, the trunk over this share of its standing height and its up vector's height
+/// over `UP_STAND`.
+const HEIGHT_STAND: f64 = 0.85;
+const UP_STAND: f64 = 0.9;
 
 #[derive(Clone, Copy)]
 struct Outcome {
     pass: bool,
     fell: bool,
+    /// Every fall of the run was stood up from within `RECOVER_S`.
+    recovered: bool,
     val: f64,
     aux: f64,
 }
@@ -141,6 +153,8 @@ impl Rng {
 /// What a policy's runs share.
 struct Ctx {
     path: PathBuf,
+    /// The get-up policy the plant stands the cat up with, or none.
+    getup: Option<PathBuf>,
     /// The trunk's standing height above the ground while walking, m.
     base: f64,
 }
@@ -150,7 +164,13 @@ struct Run<'a> {
     cat: LearnedCat,
     ctx: &'a Ctx,
     t: f64,
+    /// When the run failed: a fall not stood up from within `RECOVER_S` (at once without a get-up policy).
     fell: Option<f64>,
+    /// Falls so far, and when the one the cat is down from began.
+    falls: usize,
+    down_since: Option<f64>,
+    /// Each fall's time to stand again, s.
+    recoveries: Vec<f64>,
     /// The lowest trunk height over its standing height since `reset_min`.
     min_ratio: f64,
     /// The world's far goal: the trunk's z to reach, for the terrain rows.
@@ -163,13 +183,21 @@ impl<'a> Run<'a> {
         let stance = policy.stance;
         let tpl = Setup::at_stance(true, stance).proto.aba.obstacles[0].clone();
         let (start, obstacles, goal_z) = world(&tpl, terrain, seed);
+        let getup = ctx
+            .getup
+            .as_ref()
+            .map(|p| Policy::load(p).expect("get-up policy loads"));
         let cat = LearnedCat::new(policy, start, obstacles, NextLevel::default())
-            .expect("cat fits the policy");
+            .expect("cat fits the policy")
+            .with_getup(getup);
         Self {
             cat,
             ctx,
             t: 0.0,
             fell: None,
+            falls: 0,
+            down_since: None,
+            recoveries: Vec::new(),
             min_ratio: f64::INFINITY,
             goal_z,
         }
@@ -206,8 +234,26 @@ impl<'a> Run<'a> {
         let (_, up, h) = self.trunk();
         let ratio = h / self.ctx.base;
         self.min_ratio = self.min_ratio.min(ratio);
-        if (ratio < 0.6 || up < 0.6) && self.fell.is_none() {
-            self.fell = Some(self.t);
+        if self.fell.is_some() {
+            return;
+        }
+        match self.down_since {
+            None if ratio < 0.6 || up < 0.6 => {
+                self.falls += 1;
+                self.down_since = Some(self.t);
+                if !self.cat.can_get_up() {
+                    self.fell = Some(self.t);
+                }
+            }
+            None => {}
+            Some(t0) => {
+                if !self.cat.recovering() && ratio > HEIGHT_STAND && up > UP_STAND {
+                    self.recoveries.push(self.t - t0);
+                    self.down_since = None;
+                } else if self.t - t0 > RECOVER_S {
+                    self.fell = Some(self.t);
+                }
+            }
         }
     }
 
@@ -238,7 +284,8 @@ impl<'a> Run<'a> {
     fn out(&self, pass: bool, val: f64, aux: f64) -> Outcome {
         Outcome {
             pass: pass && self.fell.is_none(),
-            fell: self.fell.is_some(),
+            fell: self.falls > 0,
+            recovered: self.falls > 0 && self.fell.is_none(),
             val,
             aux,
         }
@@ -351,12 +398,32 @@ fn courses() -> Vec<Vec<DVec2>> {
 fn run_job(ctx: &Ctx, kind: Kind, seed: u64) -> Outcome {
     let mut rng = Rng(seed.wrapping_mul(2654435761) + 1);
     match kind {
-        Kind::GetUp => Outcome {
-            pass: false,
-            fell: false,
-            val: f64::NAN,
-            aux: 0.0,
-        },
+        Kind::GetUp => {
+            // Dropped at rest from 0-0.5 m in a uniformly random orientation, each hinge a random blend from
+            // its standing angle towards a uniform draw in its range (as tools/getup trains and examines).
+            let mut r = Run::new(ctx, Terrain::Flat, seed);
+            let (u1, u2, u3) = (rng.next(), TAU * rng.next(), TAU * rng.next());
+            let (a, b) = ((1.0 - u1).sqrt(), u1.sqrt());
+            let rot = DQuat::from_xyzw(a * u2.sin(), a * u2.cos(), b * u3.sin(), b * u3.cos());
+            let blend = rng.next();
+            let angles: Vec<f64> = r
+                .cat
+                .hinge_ranges()
+                .into_iter()
+                .map(|(lo, stand, hi)| stand + blend * (lo + (hi - lo) * rng.next() - stand))
+                .collect();
+            r.cat.drop_from(rot, &angles, 0.5 * rng.next());
+            r.falls = 1;
+            let t0 = r.t;
+            while r.cat.recovering() && r.t < t0 + RECOVER_S {
+                r.tick(CRUISE, 0.0);
+            }
+            let stood = r.cat.can_get_up() && !r.cat.recovering();
+            if !stood {
+                r.fell = Some(r.t);
+            }
+            r.out(stood, if stood { r.t - t0 } else { f64::NAN }, 0.0)
+        }
         Kind::Stand => {
             let mut r = Run::new(ctx, Terrain::Flat, seed);
             r.warm(&mut rng, 0.0);
@@ -370,10 +437,12 @@ fn run_job(ctx: &Ctx, kind: Kind, seed: u64) -> Outcome {
             let mut r = Run::new(ctx, Terrain::Flat, seed);
             let mut ok = 0;
             for _ in 0..10 {
-                r.hold(1.0, CRUISE, 0.0);
+                // Each walk 1-4 s, drawn, so the stop comes at any gait phase; its speed over its second half.
+                let half = (1.0 + 3.0 * rng.next()) / 2.0;
+                r.hold(half, CRUISE, 0.0);
                 let a = r.xz();
-                r.hold(2.0, CRUISE, 0.0);
-                let going = (r.xz() - a).length() / 2.0;
+                r.hold(half, CRUISE, 0.0);
+                let going = (r.xz() - a).length() / half;
                 r.hold(1.5, 0.0, 0.0);
                 let a = r.xz();
                 r.hold(1.5, 0.0, 0.0);
@@ -498,7 +567,7 @@ fn run_course(ctx: &Ctx, course: usize, goals: &[DVec2]) -> Outcome {
     r.out(next == goals.len(), next as f64, goals.len() as f64)
 }
 
-fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 4] {
+fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 5] {
     let n = outs.len();
     let passed = outs.iter().filter(|o| o.pass).count();
     let falls = outs.iter().filter(|o| o.fell).count();
@@ -509,8 +578,8 @@ fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 4] {
         .collect();
     let mean = finite.iter().sum::<f64>() / finite.len().max(1) as f64;
     let key = match row.kind {
-        Kind::GetUp => "no get-up skill".to_string(),
         _ if finite.is_empty() => "-".to_string(),
+        Kind::GetUp => format!("stands in {mean:.2} s"),
         Kind::Courses => format!(
             "{:.0}/{:.0} goals",
             outs.iter().map(|o| o.val).sum::<f64>(),
@@ -529,10 +598,12 @@ fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 4] {
         ),
         _ => format!("{mean:.2} m/s"),
     };
+    let recovered = outs.iter().filter(|o| o.recovered).count();
     [
         row.name.clone(),
         format!("{passed}/{n}"),
         format!("{falls}"),
+        format!("{recovered}/{falls}"),
         key,
     ]
 }
@@ -540,28 +611,36 @@ fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 4] {
 fn main() {
     let mut paths = Vec::new();
     let (mut seeds, mut jobs, mut only) = (10usize, 6usize, String::new());
+    let mut getup = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(walk::GETUP_POLICY));
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seeds" => seeds = args.next().and_then(|s| s.parse().ok()).expect("--seeds N"),
             "--jobs" => jobs = args.next().and_then(|s| s.parse().ok()).expect("--jobs N"),
             "--only" => only = args.next().expect("--only text"),
+            "--getup" => {
+                getup = match args.next().expect("--getup <file|none>").as_str() {
+                    "none" => None,
+                    p => Some(PathBuf::from(p)),
+                }
+            }
             p => paths.push(PathBuf::from(p)),
         }
     }
     assert!(
         !paths.is_empty(),
-        "usage: battery <policy.bin>... [--seeds N] [--jobs N] [--only text]"
+        "usage: battery <policy.bin>... [--seeds N] [--jobs N] [--only text] [--getup <file|none>]"
     );
     for path in paths {
         println!("\n### {}\n", path.display());
-        score(&path, seeds, jobs, &only);
+        score(&path, getup.clone(), seeds, jobs, &only);
     }
 }
 
 fn calibrate(path: &Path) -> f64 {
     let ctx = Ctx {
         path: path.to_path_buf(),
+        getup: None,
         base: 1e-6,
     };
     let mut r = Run::new(&ctx, Terrain::Flat, 0);
@@ -574,10 +653,12 @@ fn calibrate(path: &Path) -> f64 {
     sum / 60.0
 }
 
-fn score(path: &Path, seeds: usize, jobs: usize, only: &str) {
+fn score(path: &Path, getup: Option<PathBuf>, seeds: usize, jobs: usize, only: &str) {
     let base = calibrate(path);
+    let getup = getup.filter(|p| p.exists());
     let ctx = Ctx {
         path: path.to_path_buf(),
+        getup: getup.clone(),
         base,
     };
     let goals = courses();
@@ -631,10 +712,15 @@ fn score(path: &Path, seeds: usize, jobs: usize, only: &str) {
     });
     let results = results.into_inner().expect("lock");
     println!(
-        "trunk standing height {:.3} m; {seeds} seeds a row (the course row: 20 courses)\n",
-        base
+        "trunk standing height {:.3} m; {seeds} seeds a row (the course row: 20 courses); get-up {}\n",
+        base,
+        getup
+            .as_ref()
+            .map_or("none".into(), |p| p.display().to_string())
     );
-    println!("| test | pass | falls | key number |\n|---|---|---|---|");
+    println!(
+        "| test | pass | falls | recovered in {RECOVER_S:.0} s | key number |\n|---|---|---|---|---|"
+    );
     let mut total = (0, 0);
     for (row, outs) in rows.iter().zip(&results) {
         let outs: Vec<Outcome> = outs.iter().flatten().copied().collect();

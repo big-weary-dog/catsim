@@ -15,7 +15,7 @@ use crate::physcat::aba::caps::link_cap;
 use crate::physcat::aba::harness::{AbaCat, tree_bones};
 use crate::physcat::aba::model::Tree;
 use crate::physcat::aba::solver::{Pad, Settings};
-use crate::physcat::aba::world::Obstacle;
+use crate::physcat::aba::world::{Obstacle, shape_bounds};
 use crate::physcat::body::SegmentState;
 use crate::physcat::body::{BODY, Stance};
 use crate::physcat::muscle::Command;
@@ -483,6 +483,22 @@ impl Policy {
 /// The asked walking speeds the policy was trained over, m/s: it walks 0.2–0.4, and stands at 0.
 pub const WALK_SPEEDS: (f64, f64) = (0.2, 0.4);
 
+/// The get-up policy (`tools/getup`) the plant loads beside the walk when the file is there: same body,
+/// observation and action as the walk, trained to stand up from falls.
+pub const GETUP_POLICY: &str = "assets/walk/getup.bin";
+/// The fall limits (the walk tests' and the battery's): the trunk under this share of its standing height over
+/// the ground beneath it, or its up vector's height under this. Past them the get-up policy takes over.
+pub const FALL_HEIGHT: f64 = 0.6;
+pub const FALL_UP: f64 = 0.6;
+/// Standing again (`tools/getup/getup_env.py`'s test, less its body-touch check): up vector over `STAND_UP`,
+/// trunk over `STAND_HEIGHT` of its standing height, every paw carrying over `STAND_LOAD` body weights and the
+/// trunk under `STAND_SPEED` m/s, for `STAND_HOLD` control steps (0.5 s); then the walk takes over again.
+const STAND_UP: f64 = 0.9;
+const STAND_HEIGHT: f64 = 0.85;
+const STAND_LOAD: f32 = 0.05;
+const STAND_SPEED: f64 = 0.25;
+const STAND_HOLD: usize = 30;
+
 /// The learned walk's cat as the game's plant: the 31-body tissue cat the policy trained on, on the level's
 /// colliders, its hinges driven only by the policy at 60 Hz (`DECIMATION` physics steps per action). The
 /// `Plant` seam's commands are ignored; `set_intent` is the asked speed and heading.
@@ -504,6 +520,10 @@ pub struct LearnedCat {
     rear_offset: DVec3,
     front_offset: DVec3,
     weight: f64,
+    /// The get-up policy, and while it drives, how many control steps the cat has stood (`None` while the
+    /// walk drives).
+    getup: Option<Policy>,
+    getting_up: Option<usize>,
 }
 
 impl LearnedCat {
@@ -545,6 +565,7 @@ impl LearnedCat {
             d3(body.segments[crate::physcat::body::FRONT].origin) - tree.links[setup.front].origin;
         let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * cat.aba.settings.gravity;
         let n = setup.act_len();
+        let getup = Policy::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(GETUP_POLICY)).ok();
         Ok(Self {
             setup,
             cat,
@@ -561,7 +582,100 @@ impl LearnedCat {
             rear_offset,
             front_offset,
             weight,
-        })
+            getup: None,
+            getting_up: None,
+        }
+        .with_getup(getup))
+    }
+
+    /// The cat with `getup` (or none) to stand it up after a fall. A policy that doesn't fit the cat or the
+    /// walk's activation lag is left out.
+    pub fn with_getup(mut self, getup: Option<Policy>) -> Self {
+        self.getup = getup.filter(|p| {
+            (p.obs_len(), p.act_len()) == (self.setup.obs_len(), self.setup.act_len())
+                && p.tau_s == self.setup.tau
+        });
+        self.getting_up = None;
+        self
+    }
+
+    /// Whether the plant has a get-up policy.
+    pub fn can_get_up(&self) -> bool {
+        self.getup.is_some()
+    }
+
+    /// Whether the get-up policy is driving (the cat fell and hasn't stood since).
+    pub fn recovering(&self) -> bool {
+        self.getting_up.is_some()
+    }
+
+    /// Each hinge's (lower limit, standing angle, upper limit), rad, in action order.
+    pub fn hinge_ranges(&self) -> Vec<(f64, f64, f64)> {
+        let s = &self.setup;
+        s.hinges
+            .iter()
+            .map(|&i| (s.lo[i], s.stand[i], s.hi[i]))
+            .collect()
+    }
+
+    /// Puts the cat at rest in the air: its root turned by `rot`, each hinge at `angles` (action order), its
+    /// lowest shape `lift` m above the ground under it. The get-up policy (if any) drives from here.
+    pub fn drop_from(&mut self, rot: DQuat, angles: &[f64], lift: f64) {
+        let aba = &mut self.cat.aba;
+        for (&i, &a) in self.setup.hinges.iter().zip(angles) {
+            aba.q[i] = a.clamp(self.setup.lo[i], self.setup.hi[i]);
+        }
+        aba.qd.iter_mut().for_each(|v| *v = 0.0);
+        aba.root_rot = rot;
+        aba.root_vel = Default::default();
+        let states = aba.states();
+        let mut low = f64::INFINITY;
+        for (i, (at, r, ..)) in states.iter().enumerate() {
+            for shape in &aba.tree.links[i].shapes {
+                let b = shape_bounds(&shape.collider, *at + *r * shape.offset, *r, 0.0);
+                low = low.min(f64::from(b.min.y));
+            }
+        }
+        let p = (states[self.setup.rear].0 + states[self.setup.front].0) * 0.5;
+        let ground = BoxGround(&aba.obstacles)
+            .height_above(p.as_vec3())
+            .map_or(0.0, |h| p.y - f64::from(h));
+        aba.root_at.y += ground + lift - low;
+        self.active.iter_mut().for_each(|a| *a = 0.0);
+        self.tick = 0;
+        self.getting_up = self.getup.as_ref().map(|_| 0);
+    }
+
+    /// The trunk's height over the ground under it as a share of standing, its up vector's height, and its
+    /// speed, m/s.
+    fn posture(&mut self) -> (f64, f64, f64) {
+        let s = self.cat.aba.states();
+        let (rear, front) = (s[self.setup.rear], s[self.setup.front]);
+        let at = (rear.0 + front.0) * 0.5;
+        let h = BoxGround(&self.cat.aba.obstacles)
+            .height_above(at.as_vec3())
+            .map_or(at.y, f64::from);
+        let speed = ((rear.2 + front.2) * 0.5).length();
+        (h / self.setup.stand_height, (front.1 * DVec3::Y).y, speed)
+    }
+
+    /// Hands the cat to the get-up policy past the fall limits, and back to the walk once it has stood
+    /// `STAND_HOLD` control steps.
+    fn switch(&mut self) {
+        if self.getup.is_none() {
+            return;
+        }
+        let (h, up, speed) = self.posture();
+        match self.getting_up {
+            None if h < FALL_HEIGHT || up < FALL_UP => self.getting_up = Some(0),
+            None => {}
+            Some(stood) => {
+                let loaded = self.paws().0.iter().all(|l| *l > STAND_LOAD);
+                let standing = up > STAND_UP && h > STAND_HEIGHT && loaded && speed < STAND_SPEED;
+                let stood = if standing { stood + 1 } else { 0 };
+                self.getting_up = (stood < STAND_HOLD).then_some(stood);
+            }
+        }
     }
 
     /// The policy's action for the control step starting now.
@@ -577,8 +691,11 @@ impl LearnedCat {
             |_| asked,
             &mut obs,
         );
-        self.action = self
-            .policy
+        let policy = match (&self.getup, self.getting_up) {
+            (Some(getup), Some(_)) => getup,
+            _ => &self.policy,
+        };
+        self.action = policy
             .act(&obs)
             .iter()
             .map(|a| f64::from(*a).clamp(-1.0, 1.0))
@@ -641,6 +758,7 @@ impl Plant for LearnedCat {
             self.cat.aba.obstacles = obstacles;
         }
         if self.tick == 0 {
+            self.switch();
             self.decide();
         }
         for _ in 0..self.setup.substeps {

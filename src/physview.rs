@@ -13,8 +13,8 @@
 //! it; the player's move input goes to the body as a commanded speed and heading instead. The physics wall
 //! time per frame is logged every `REPORT_S`.
 //!
-//! The capture scenes `physcat-walk` and `physcat-stop` (walk, release the keys, walk again) switch it on at
-//! their start, and the next scene switches it off.
+//! The capture scenes `physcat-walk`, `physcat-stop` (walk, release the keys, walk again) and `physcat-getup`
+//! (a shove knocks it over and it gets up) switch it on at their start, and the next scene switches it off.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -39,6 +39,8 @@ const TOGGLE_KEY: KeyCode = KeyCode::KeyP;
 const SHOVE_KEY: KeyCode = KeyCode::KeyO;
 /// The shove: a velocity change to both trunk halves, m/s, as `p-push-strong`'s pushes.
 const SHOVE_MPS: f32 = 0.5;
+/// `physcat-getup`'s shove: when, s into the scene, and how hard, m/s, from the camera's right.
+const GETUP_SHOVE: (f32, f32) = (3.0, 2.0);
 /// How often the physics time is logged, s of game time.
 const REPORT_S: f32 = 5.0;
 /// Clip frames per second in the capture scenes.
@@ -111,6 +113,17 @@ impl Plugin for PhysViewPlugin {
                     },
                     ScriptedInput::at(13.0),
                 ]),
+        )
+        // Fall and recovery: walking forward, a shove from the side at `GETUP_SHOVE`'s time knocks the cat
+        // over; the get-up policy stands it up and the walk carries on.
+        .add_capture_scene(
+            CaptureScene::new("physcat-getup", clip(10.0))
+                .starting_at(Vec3::new(0.0, 0.3, 0.0), 0.0)
+                .following()
+                .with_inputs(vec![ScriptedInput {
+                    move_dir: Vec2::Y,
+                    ..ScriptedInput::at(0.5)
+                }]),
         );
     }
 }
@@ -145,8 +158,9 @@ struct PhysView {
     intent: Intent,
     /// A shove waiting for the next step, game world, m/s.
     shove: Vec3,
-    /// The running capture scene's name.
+    /// The running capture scene's name, and its time so far, s.
     scene: Option<String>,
+    scene_s: f32,
     /// Bone rest transforms in the root's space.
     rest: HashMap<&'static str, Transform>,
     timing: Timing,
@@ -303,6 +317,7 @@ fn scene_switch(
         }
         view.wanted = physcat;
         view.scene = physcat.then(|| s.name.clone());
+        view.scene_s = 0.0;
     }
     for e in ended.read() {
         if view.scene.as_ref().is_some_and(|n| *n == e.name)
@@ -471,6 +486,13 @@ fn step(time: Res<Time<Fixed>>, mut view: ResMut<PhysView>, mut live: NonSendMut
     let steps = view.owed.floor() as u32;
     view.owed -= steps as f32;
     let start = Instant::now();
+    let before = view.scene_s;
+    view.scene_s += time.delta_secs();
+    if view.scene.as_deref() == Some("physcat-getup")
+        && (before..view.scene_s).contains(&GETUP_SHOVE.0)
+    {
+        view.shove += Vec3::X * GETUP_SHOVE.1;
+    }
     if view.shove != Vec3::ZERO {
         live.push(view.placement.rotation.inverse() * view.shove);
         view.shove = Vec3::ZERO;
