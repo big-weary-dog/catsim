@@ -95,7 +95,7 @@ REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "asse
 _REF = json.load(open(os.path.join(REF, "cat-reference.json")))
 _WALK = _REF["gaits"]["walk"]
 PAW_HALF = tuple(0.25 * sum(_WALK["step_width_m"][k]) for k in ("fore", "fore", "hind", "hind"))  # LF RF LH RH
-PAW_HALF_SIGMA = 0.04
+PAW_HALF_SIGMA = 0.04  # m; `--paw-sigma-mm` sets it per run
 CLEARANCE = _WALK["paw_clearance_m"]["value"]
 CLEARANCE_SIGMA = 0.04
 PITCH_CURVE = json.load(open(os.path.join(REF, "cat-gait-angles.json")))["gaits"]["walk"]["joints"]["trunk_pitch"]
@@ -177,6 +177,7 @@ class Envs:
         # (1.5 mm) keeps the limb capsules off the ABA's floor.
         self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
         self.clear_m = arg(extra, "--clear-mm", CLEAR_MIN * 1000.0) / 1000.0
+        self.paw_sigma = arg(extra, "--paw-sigma-mm", PAW_HALF_SIGMA * 1000.0) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
         self.speeds = pair(extra, "--speeds")
         self.speed_hold = pair(extra, "--speed-hold")
@@ -617,7 +618,7 @@ class Envs:
         paw_p = torch.stack(paw_p, 1)
         mid = torch.stack([a1, a1, a0, a0], 1)
         lat = ((paw_p - mid) * lat_ax.unsqueeze(1)).sum(-1).abs()
-        k_w = torch.exp(-((lat - self.paw_half) / PAW_HALF_SIGMA) ** 2)
+        k_w = torch.exp(-((lat - self.paw_half) / self.paw_sigma) ** 2)
         nd = down.float().sum(1)
         paw_width = torch.where(nd > 0, (k_w * down).sum(1) / nd.clamp(min=1), torch.zeros_like(nd))
         over = (paw_p[..., 1] - self.paw_r - CLEARANCE).clamp(min=0)
