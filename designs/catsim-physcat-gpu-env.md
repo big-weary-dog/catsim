@@ -49,7 +49,12 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
 - `cat_train.py`: learned-walk's PPO (their network and mirror maps, imported) with Constraints as
   Terminations on the GPU env's constraint measures (below); its own reward (learned-walk's terms, every
   weight in the stage; the defaults are learned-walk's, so their stages give the same reward); checkpoints in
-  their format.
+  their format. Five more terms track the published walk with exp kernels, each weight 0 unless the stage
+  sets it: `paw_width` (each loaded paw's offset from its girdle's midline, across the asked heading, against
+  half of `gaits.walk.step_width_m`), `swing_cap` (a swinging paw's height over `paw_clearance_m`),
+  `pitch_track` (the trunk's pitch about its stride mean against `cat-gait-angles.json` trunk_pitch at the
+  clock's LH phase), `back_dip` and `back_rise` (the back line against `body_shape.measures`). Their means and
+  the back line in mm go into `train.jsonl` as `track`.
 - `exam_watch.py <run>`: judges a run while it trains: every 20 min it snapshots `last.pt` and runs
   learned-walk's exam on the Rust env (20 cats × 30 s, noise 0.1 rad, 7 pass items and 2 gait items), keeps
   the snapshot passing most items (ties: lower gait error) as `exam-best.pt`, and stops the trainer when the
@@ -60,7 +65,8 @@ MuJoCo Warp 4.2.0 (`mujoco_warp`, Warp 1.20.1) and PyTorch 2.16+cu132 on the RTX
 - `exam_measures.py <ckpt>`: what the exam's items do not see, on the same Rust env, cats and noise: the
   head's rate in space (pitch, yaw, roll about the trunk's heading; median and p90) and its nose-down carriage,
   step width fore and hind (left to right paw across the heading while both are loaded; reference 32–35 and
-  25–28 mm), swing paw clearance fore and hind, and the share of hinge-steps at their Hill cap. It measures
+  25–28 mm), swing paw clearance fore and hind, the back line's dip at the withers and rise over the loin
+  (against `body_shape.measures`), and the share of hinge-steps at their Hill cap. It measures
   only and does not pass or fail anything.
 - `run_learn.py <train|eval|play> args`: runs learned-walk's own script unchanged, its `Envs` swapped for
   the GPU one (`LEARN_DIR` points at their tools/learn).
