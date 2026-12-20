@@ -19,9 +19,14 @@ What sets what (`assets/reference/`):
   (`com_vertical_pp_m` hindquarters 10-20 mm; its phase `BOB_PEAK`), pitched by the `trunk_pitch` curve; its
   mean height and pitch and each girdle's paw placement are the ones whose joints best fit the curves (`fit`),
   with the hip and shoulder heights inside their stance bands and the register over `REGISTER_MIN`;
-- head, spine and tail: the published entries are placeholders (head pitch a flat -20 deg, spine 0-4 deg [E], tail
-  no number), so the spine and tail are held at the plant's stand angles and the head at 20 deg nose-down in
-  space (the head's yaw and roll zero).
+- head, neck, spine and tail: the published entries are placeholders (head pitch a flat -20 deg, spine 0-4 deg [E],
+  tail no number), so the means are held (head 20 deg nose-down in space, yaw and roll zero; spine and tail at the
+  stand angles) and only what the side-view video tracks show phase-locked to the LH touchdown is added on top
+  (`headtail.py` -> `headtail-curves.json`, deviations from the stride mean): the head's height in space (the
+  neck's two pitch joints solve for it), the head's nose-down pitch in space, the back's flexion (split over
+  the three lumbar pitch joints, the pelvis turning the other way so the shoulders keep the trunk_pitch curve's pose) and the tail's angle to the trunk (the first tail pitch joint). A channel with
+  no phase-locked harmonic stays at its placeholder. Head pitch and spine flexion keep their measured phase
+  and shape but are scaled to the published 3 and 4 deg peak to peak (the measured ones are larger).
 
     python tools/track/walkref.py --model <model.json> --out tools/track/walk-ref.json
 
@@ -70,6 +75,9 @@ BOB_PEAK = 0.25
 # walk_register band's floor (-0.05) with a margin.
 REGISTER_MIN = -0.03
 NOSE_DOWN_DEG = 20.0
+HEADTAIL = os.path.join(HERE, "headtail-curves.json")
+LUMBAR = ("lumbar_1.pitch", "lumbar_2.pitch", "lumbar_3.pitch")
+NECK = ("neck_1.pitch", "neck_2.pitch")
 # The fitted mean trunk pitch stays within this of rest, deg, so the stride keeps inside the env's +-10 deg
 # trunk pitch band (its rear-to-front origins sit 2.5 deg nose-up at rest, the curve adds +-3).
 PITCH0_MAX = 4.0
@@ -137,6 +145,8 @@ class Ref:
         self.src_duty = {"F": ga["duty"]["fore"], "H": ga["duty"]["hind"]}
         self.walk = json.load(open(os.path.join(ROOT, "assets", "reference", "cat-reference.json")))["gaits"]["walk"]
         self.v, self.f, self.duty = gait_clock()
+        self.ht = {k: v["mean"] for k, v in json.load(open(HEADTAIL))["curves"].items() if v["locked"]}
+        self.head_y0 = 0.0
         self.q = np.zeros(self.m.nq)
         self.q[3] = 1.0
         for n in self.names:
@@ -201,6 +211,17 @@ class Ref:
         x = np.linspace(0, 1, len(c["mean"]))
         return float(np.interp(s, x, c["mean"])), float(np.interp(s, x, c["sd"]))
 
+    def dev(self, name, ph):
+        """The measured stride curve `name` (deviation from its mean) at stride phase ph; 0 for a channel with no
+        phase-locked harmonic."""
+        c = self.ht.get(name)
+        if c is None:
+            return 0.0
+        n = len(c)
+        x = (ph % 1.0) * n
+        i = int(x) % n
+        return c[i] + (x - int(x)) * (c[(i + 1) % n] - c[i])
+
     def trunk_pitch(self, ph):
         c = self.curves["trunk_pitch"]
         return float(np.interp(ph, np.linspace(0, 1, len(c["mean"])), c["mean"]))
@@ -209,7 +230,10 @@ class Ref:
     def root_at(self, ph, y0, pitch0=0.0, cycles=0):
         t = (ph + cycles) / self.f
         bob = 0.5 * BOB_PP * math.cos(4 * math.pi * (ph - BOB_PEAK))
-        return np.array([0.0, y0 + bob, -self.v * t]), qx(pitch0 + self.trunk_pitch(ph))
+        # The back's measured flexion turns the pelvis the other way from the lumbar joints (set_back), so the shoulder
+        # girdle keeps the pose the trunk_pitch curve gives it and the paws stay reachable (the plant's shoulder is
+        # at its scapula limit in stance; the other way round the forelegs miss by 13 mm).
+        return np.array([0.0, y0 + bob, -self.v * t]), qx(pitch0 + self.trunk_pitch(ph) + self.dev("spine_flex_deg", ph))
 
     def stance(self, leg, ph):
         return self.own_phase(leg, ph) < self.duty[leg[1]]
@@ -288,14 +312,53 @@ class Ref:
         self.residual(leg, x, target, ph)
         return x, cost
 
+    def set_back(self, ph):
+        """Spine flexion (arched = front end nose-down, shared by the lumbar joints) and the tail's angle."""
+        for n in LUMBAR:
+            self.q[self.qadr[n]] = self.stand[n] - math.radians(self.dev("spine_flex_deg", ph)) / len(LUMBAR)
+        self.q[self.qadr["tail_1.pitch"]] = self.stand["tail_1.pitch"] - math.radians(self.dev("tail_deg", ph))
+
+    def head_mean_y(self, y0, pitch0):
+        """Mean height of the head joint over the stride with the neck at its stand angles."""
+        ys = []
+        for k in range(FRAMES):
+            ph = k / FRAMES
+            p, q = self.root_at(ph, y0, pitch0)
+            self.set_root(p, q)
+            self.set_back(ph)
+            for n in NECK:
+                self.q[self.qadr[n]] = self.stand[n]
+            self.fk()
+            ys.append(self.pos("head")[1])
+        return float(np.mean(ys))
+
     def pose_frame(self, k, y0, pitch0, c, xs, cycles=0):
-        """Frame k's pose (into self.q): the root, the head, every leg solved (warm-started from xs)."""
+        """Frame k's pose (into self.q): the root, back, tail, neck and head, every leg solved (warm-started from xs)."""
         ph = k / FRAMES
         p, q = self.root_at(ph, y0, pitch0, cycles)
         self.set_root(p, q)
+        self.set_back(ph)
+        # The neck's pitch joints (equal shares) put the head joint at its mean height plus the measured curve.
+        want = self.head_y0 + self.dev("head_height_m", ph)
+        if "head_height_m" in self.ht:
+            x = 0.0
+            for _ in range(4):
+                for n in NECK:
+                    self.q[self.qadr[n]] = self.stand[n] + x
+                self.fk()
+                e = self.pos("head")[1] - want
+                for n in NECK:
+                    self.q[self.qadr[n]] = self.stand[n] + x + 1e-3
+                self.fk()
+                x -= e / ((self.pos("head")[1] - want - e) / 1e-3)
+            for n in NECK:
+                self.q[self.qadr[n]] = self.stand[n] + x
+        else:
+            for n in NECK:
+                self.q[self.qadr[n]] = self.stand[n]
         self.q[self.qadr["head.pitch"]] = self.stand["head.pitch"]
         self.fk()
-        self.q[self.qadr["head.pitch"]] += math.radians(self.nose_down() - NOSE_DOWN_DEG)
+        self.q[self.qadr["head.pitch"]] += math.radians(self.nose_down() - NOSE_DOWN_DEG - self.dev("head_nose_down_deg", ph))
         costs = {}
         for leg in LEGS:
             xs[leg], costs[leg] = self.solve_leg(leg, xs[leg], self.paw_target(leg, ph, c[leg[1]], cycles), ph)
@@ -356,6 +419,7 @@ def fit(ref, start=None, rounds=3):
 
 def build(ref, params):
     y0, pitch0, c = params["y0"], params["pitch0"], {"F": params["F"], "H": params["H"]}
+    ref.head_y0 = ref.head_mean_y(y0, pitch0)
     xs = {leg: ref.init_x(leg) for leg in LEGS}
     for k in range(FRAMES):  # warm-up pass
         ref.pose_frame(k, y0, pitch0, c, xs)
@@ -405,8 +469,11 @@ def build(ref, params):
         "paw_clearance_m": ref.walk["paw_clearance_m"]["value"], "pelvis_bob_pp_m": BOB_PP,
         "nose_down_deg": NOSE_DOWN_DEG, "elbow_offset_deg": ELBOW_OFFSET, "ankle_offset_deg": ANKLE_OFFSET,
         "pelvis_line_deg": PELVIS_LINE_DEG,
-        "held": "spine and tail at the plant's stand angles, head at 20 deg nose-down in space: the published "
-                "head, spine and tail entries are placeholders",
+        "held": "means: head 20 deg nose-down in space, spine and tail at the stand angles (the published head, "
+                "spine and tail entries are placeholders); channels without a phase-locked harmonic are held "
+                "entirely",
+        "headtail": {k: {"pp": v["pp"], "strides": v["strides"], "locked": v["locked"]}
+                     for k, v in json.load(open(HEADTAIL))["curves"].items()},
         "no_joint": "carpus, mcp (fore) and mtp (hind) curves are recorded in `curves`; the plant has no such joint",
         "quat": "w x y z", "forward": "-z",
     }
