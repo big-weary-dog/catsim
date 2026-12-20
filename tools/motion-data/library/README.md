@@ -37,8 +37,8 @@ The model is the exporter's (`catsim-gpu-export --body 31 model`, `GPU_CAT_MODEL
 
 A clip is in band when every row of its skill's check is (bands from `assets/reference/cat-reference.json`;
 pace has no published cat band, so only its slip and step width count). What fails is mostly the dog: walks
-pitch the head (median 19 deg peak to peak, band 1-5) and back (15 deg, band 0-5) while sniffing and turning,
-and step faster than the cat's cadence law at their speed; the stand's hock is more open (128 deg, band
+pitch the head (median 19 deg peak to peak, band 1-5) and back (14 deg, band 0-5) while sniffing and turning,
+and step faster than the cat's cadence law at their speed; fore paws slip in stance (walk median 4 mm, band 0-3) where the cat's scapula and forearm limits cannot follow the dog's head-down reach; the stand's hock is more open (128 deg, band
 108-122); the gallop's duty is low (0.25, band 0.29-0.44). This dog paces at moderate speed and trots for only
 16 s of the 41 min. Sit (3.6 min) and lie (3.6 min) are labelled but not yet cut.
 
