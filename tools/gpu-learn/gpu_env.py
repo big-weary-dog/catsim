@@ -9,6 +9,9 @@ env's own generator (so the same seed gives other goals than the Rust env's). `-
 construction (the env boxes every torque at its cap), so it reports the worst delivered/cap ratio (≤ 1) and no
 over-cap steps; outside forces are 0 (only `qfrc_applied` at the hinges is ever written).
 
+The floor is flat at y = 0, so the observed trunk height (over y = 0) is the game's input, the trunk's height
+over the ground under it (`walk.rs` `observe`).
+
 Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - floor friction uniform in `--friction` (as the Rust env; combined with each shape's own by avian's average);
 - every body's mass and inertia × U(1 − m, 1 + m), `--dr-mass m`;
