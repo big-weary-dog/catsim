@@ -25,7 +25,8 @@ What sets what (`assets/reference/`):
   (`headtail.py` -> `headtail-curves.json`, deviations from the stride mean): the head's height in space (the
   neck's two pitch joints solve for it), the head's nose-down pitch in space, the back's flexion (split over
   the three lumbar pitch joints, the pelvis turning the other way so the shoulders keep the trunk_pitch curve's pose) and the tail's angle to the trunk (the first tail pitch joint). A channel with
-  no phase-locked harmonic stays at its placeholder.
+  no phase-locked harmonic stays at its placeholder. Head pitch and spine flexion keep their measured phase
+  and shape but are scaled to the published 3 and 4 deg peak to peak (the measured ones are larger).
 
     python tools/track/walkref.py --model <model.json> --out tools/track/walk-ref.json
 

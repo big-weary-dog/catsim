@@ -11,9 +11,9 @@ only the harmonics (1 to HARMONICS) whose phase is locked to the touchdown acros
 
 Quantities (phase 0 = LH touchdown, curve = deviation from the stride mean):
 - head_height_m   neck_base height above the ground line (the head joint's place), x 0.32 m per L
-- head_nose_down_deg   neck_base -> nose below horizontal, in space
+- head_nose_down_deg   neck_base -> nose below horizontal, in space (scaled to the published 3 deg p-p)
 - neck_chord_deg  neck_end (withers) -> neck_base, above horizontal, in space
-- spine_flex_deg  pelvis->spine_mid minus spine_mid->withers segment angle (+ = back arched, convex up); clips with
+- spine_flex_deg  pelvis->spine_mid minus spine_mid->withers segment angle (+ = back arched, convex up; scaled to the published 4 deg p-p); clips with
                   spine_mid confidence < 0.5 (qhex) left out
 - tail_deg        pelvis(tail base) -> tail_end angle relative to the trunk (+ = tail up); only the chord is tracked
 """
@@ -30,6 +30,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PHASES = 46
 HARMONICS = 3
 SH = 0.32  # m per L: the video report's pelvis-to-withers length of the reference cat
+# Published peak-to-peak amplitudes (cat-reference.json gaits.walk: head.pitch_pp_deg 3, spine.sagittal_flex_pp_deg
+# [0, 4]). The video's measured amplitudes are above them (jitter, and the tracked landmarks are not the published
+# head-in-space or vertebral angles), so a measured curve keeps its phase and shape and is scaled down to the
+# published value when it exceeds it. Head height (published 15 mm) is already inside its band: not scaled.
+PUBLISHED_PP = {"head_nose_down_deg": 3.0, "spine_flex_deg": 4.0}
 SPINE_CONF = 0.5
 TAIL_CONF = 0.4
 
@@ -170,7 +175,10 @@ def build(feat_dir):
             per[name] = len(s)
             allv += s
         curve, table, thr = phase_locked(allv)
-        res[q] = {"mean": curve.round(5).tolist(), "pp": float(np.ptp(curve)), "strides": len(allv),
+        raw = float(np.ptp(curve))
+        k = min(1.0, PUBLISHED_PP[q] / raw) if q in PUBLISHED_PP and raw > 0 else 1.0
+        curve = curve * k
+        res[q] = {"mean": curve.round(5).tolist(), "pp": float(np.ptp(curve)), "measured_pp": raw, "scale": round(k, 4), "strides": len(allv),
                   "strides_per_clip": per, "R_threshold_95": round(thr, 3), "harmonics": table,
                   "locked": any(h["kept"] for h in table)}
     return {"phases": PHASES, "harmonics": HARMONICS, "scale_m_per_L": SH, "phase0": "LH touchdown",
