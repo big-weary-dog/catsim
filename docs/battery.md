@@ -58,7 +58,7 @@ taking over again.
   the multiply rule: the contact's coefficient is the row's number exactly. (Training's `--friction` range uses the
   averaging, so its 0.3 is a contact of 0.65.)
 - Slopes and steps lift or lower the cat's start with the terrain (`LearnedCat::new`'s `floor`). The policy's
-  height input is the trunk's world height over its standing height (`observe`), not its height over the ground,
-  so every row that changes the ground's level also changes what the policy reads. The step and slope rows fail the
-  same way for that reason as for the footing; read them together (3 cm up passes, 6 cm up and 5 % up do not).
+  height input is the trunk's height over the ground under it (`observe`, the highest box top below the trunk), so
+  a raised start or a climb reads as level ground. Policies trained before that change saw the same number on
+  their flat training floor, so they need no retraining for it.
 - Terrain is cuboids cloned from the training floor (a slope is a rotated box).
