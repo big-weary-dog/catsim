@@ -20,9 +20,10 @@ frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's t
 
     python cat_train.py --out <dir> --resume <ckpt> --stage '<json>' --env-args "..." [--hours h]
 
-The walk prior's arm (`--prior <clips.npz>`, `prior.py`): the reward is 0.35 · task + 0.65 · style + 1.5, task
-the mean of the speed match (`track`) and the heading to the goal ((1 + cos) / 2), style the AMP
-discriminator's. Without `--resume` it starts from scratch on learned-walk's stand stage (their reward at speed
+The walk prior's arm (`--prior <clips.npz>`, `prior.py`): the reward is (0.35 · task + 0.65 · style)(1 − δ)
++ alive 0.5, AMP's shape: task the speed match (a Gaussian of σ 0.15 m/s, so standing still scores under 0.02
+at every ask of 0.3 m/s or more) times the heading to the goal ((1 + cos) / 2), style the AMP discriminator's,
+and alive added after CaT's (1 − δ), so the constraints cut only task and style. Without `--resume` it starts from scratch on learned-walk's stand stage (their reward at speed
 0) until episodes last 0.8 of their length (their 8 s of 10), saves `stand.pt` and the stand's windows (`stand_style` in the log scores them with
 the discriminator of the time), then trains the `--stage` given. `--cut-clock` holds the gait clock's two
 inputs' weights at 0 (actor and critic), so the policy cannot read the clock on either engine. `--limits P R`
@@ -92,12 +93,16 @@ def reward(terms, names, stage):
         - w["touch"] * t["body_touch"]
     )
 
+PRIOR_ALIVE = 0.5  # the prior arm's alive, added after CaT's (1 − δ)
+TRACK_SIGMA = 0.15  # m/s: a statue's track at the asks 0.3/0.4/0.5 m/s is 0.018/0.0008/0.00001
+
+
 def prior_reward(terms, names, style):
-    """The prior arm's reward: 0.35 · task + 0.65 · style + alive 1.5 (the design's mix, fixed)."""
+    """The prior arm's reward before alive: 0.35 · task + 0.65 · style, task = speed match × heading."""
     t = {n: terms[:, i] for i, n in enumerate(names)}
-    track = torch.exp(-((t["vx"] - t["speed_ask"]) / 0.25) ** 2)
-    task = 0.5 * (track + 0.5 * (1.0 + t["heading"]))
-    return 0.35 * task + 0.65 * style + 1.5
+    track = torch.exp(-((t["vx"] - t["speed_ask"]) / TRACK_SIGMA) ** 2)
+    task = track * 0.5 * (1.0 + t["heading"])
+    return 0.35 * task + 0.65 * style
 
 
 STAND = {"name": "stand", "speed": 0.0, "style": 0.0}
@@ -221,6 +226,7 @@ def main():
         B_obs = torch.zeros(T, n, envs.no, device=dev)
         B_act = torch.zeros(T, n, envs.na, device=dev)
         B_logp, B_val, B_rew, B_done = (torch.zeros(T, n, device=dev) for _ in range(4))
+        alive = 0.0  # the prior arm's alive per step, added after the constraints' (1 − δ)
         B_mu = torch.zeros(T, n, envs.na, device=dev)
         B_con = torch.zeros(T, n, K, device=dev)
         B_r, B_to = torch.zeros(T, n, device=dev), torch.zeros(T, n, device=dev)
@@ -249,13 +255,14 @@ def main():
                     v = terms[:, names.index("speed_ask")]
                     ratio_sum += float((terms[:, names.index("vx")] / v.clamp(min=0.05)).mean()) / T
                     r = prior_reward(terms, names, sty) * dt * 10.0
+                    alive = PRIOR_ALIVE * dt * 10.0
                 else:
                     r = reward(terms, names, stage) * dt * 10.0
                 B_r[s] = r
                 B_to[s] = flags[:, 1]
                 B_done[s] = (flags[:, 0] + flags[:, 1]).clamp(max=1)
                 ep_len += 1
-                ep_ret += r
+                ep_ret += r + alive
                 ep_dist += terms[:, names.index("vx")] * dt
                 ended = (flags[:, 0] + flags[:, 1]) > 0
                 if bool(ended.any()):
@@ -287,7 +294,7 @@ def main():
             delta = (p_max * (c_pos / c_max.clamp(min=1e-6)).clamp(0, 1)).max(-1).values
             r_pos = (B_r + a.shift).clamp(min=0)
             clipped += float(((B_r + a.shift) < 0).float().mean())
-            B_rew = r_pos * (1 - delta) + gamma * B_val * B_to
+            B_rew = r_pos * (1 - delta) + alive + gamma * B_val * B_to
             B_done = torch.maximum(B_done, delta)
             viol += (B_con > 0).float().mean((0, 1))
             delta_sum += float(delta.mean())
