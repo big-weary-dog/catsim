@@ -20,6 +20,9 @@ frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's t
 
     python cat_train.py --out <dir> --resume <ckpt> --stage '<json>' --env-args "..." [--hours h]
 
+With the stage's `imitate` weight (and `--imitate <walk-ref.json>` in `--env-args`) the reward adds that weight
+times DeepMimic's imitation reward (`imitate.py`: 0.65 pose + 0.1 rate + 0.15 paw + 0.1 pelvis height kernels).
+
 The walk prior's arm (`--prior <clips.npz>`, `prior.py`): the reward is 0.35 · task + 0.65 · style + 1.5, task
 the mean of the speed match (`track`) and the heading to the goal ((1 + cos) / 2), style the AMP
 discriminator's. Without `--resume` it starts from scratch on learned-walk's stand stage (their reward at speed
@@ -48,6 +51,7 @@ from torch import nn
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gpu_env  # noqa: E402
+import imitate  # noqa: E402
 import prior  # noqa: E402
 from run_learn import learn_dir  # noqa: E402
 
@@ -59,7 +63,7 @@ from train import ActorCritic, load_net, mirror_maps  # noqa: E402
 # given as positive weights.
 DEFAULTS = {"track": 1.0, "pull": 0.0, "upright": 0.5, "height": 0.5, "alive": 0.5, "vz": 1.0, "yaw_rate": 0.2,
             "power": 0.02, "rate": 0.05, "slip": 1.0, "air": 3.0, "heading": 0.5, "periodic": 0.0, "reach": 0.0,
-            "cap": 0.0, "touch": 0.0, **{k: 0.0 for k in gpu_env.TRACK}}
+            "cap": 0.0, "touch": 0.0, "imitate": 0.0, **{k: 0.0 for k in gpu_env.TRACK}}
 
 
 def reward(terms, names, stage):
@@ -90,6 +94,7 @@ def reward(terms, names, stage):
         - w["cap"] * t["over_cap"]
         - w["touch"] * t["body_touch"]
         + sum(w[k] * t[k] for k in gpu_env.TRACK if w[k])
+        + w["imitate"] * sum(imitate.MIX[k[len("imit_"):]] * t[k] for k in gpu_env.IMIT)
     )
 
 def prior_reward(terms, names, style):
@@ -205,7 +210,7 @@ def main():
     t_start, env_time = time.time(), 0.0
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
     style_sum, ratio_sum, amp_stats, stop = 0.0, 0.0, {}, None
-    track_cols = [names.index(k) for k in gpu_env.TRACK if k in names]
+    track_cols = [names.index(k) for k in gpu_env.TRACK + gpu_env.IMIT if k in names]
     track_sum = torch.zeros(len(track_cols), device=dev)
     back_sum = torch.zeros(2, device=dev)
     for it in range(start_it, 10**9):
@@ -373,7 +378,7 @@ def main():
                 "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
                 "env_share": env_time / (time.time() - t_start), "worst_tau_over_cap": float(chk[0]),
                 "body_touch_steps": int(chk[9]),
-                "track": {**{k: round(float(x) / 10, 4) for k, x in zip(gpu_env.TRACK, track_sum)},
+                "track": {**{k: round(float(x) / 10, 4) for k, x in zip(gpu_env.TRACK + gpu_env.IMIT, track_sum)},
                           "back_dip_mm": round(float(back_sum[0]) / 10, 2),
                           "back_rise_mm": round(float(back_sum[1]) / 10, 2)} if track_cols else None,
                 "env_steps": env_steps,
