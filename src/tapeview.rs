@@ -121,6 +121,7 @@ struct TapeView {
 /// Spawns the tape cat (and hides the game's) when a tape scene starts, and takes it away after.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system")]
 fn scene_switch(
+    mut hid: Local<bool>,
     mut commands: Commands,
     time: Res<Time>,
     mut started: MessageReader<SceneStarted>,
@@ -180,6 +181,12 @@ fn scene_switch(
         }
     }
     let playing = !view.spawned.is_empty();
+    // Only undo what this view did: the physcat view hides the cat too (`physview`), and a tape that is not
+    // playing must not show it again.
+    if !playing && !std::mem::take(&mut *hid) {
+        return;
+    }
+    *hid = playing;
     for mut shown in &mut cats {
         let want = if playing {
             Visibility::Hidden

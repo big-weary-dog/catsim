@@ -27,6 +27,7 @@ pub mod getup;
 pub mod hill;
 pub mod jump;
 pub mod landing;
+pub mod learn;
 #[cfg(test)]
 mod motor_hold;
 pub mod muscle;
@@ -553,6 +554,7 @@ impl Live {
     pub fn step(&mut self, intent: Intent) {
         self.0.scene.speed = vec![(0.0, intent.speed)];
         self.0.scene.yaw = intent.heading;
+        self.0.plant.set_intent(intent.speed, intent.heading);
         self.0.advance();
     }
 

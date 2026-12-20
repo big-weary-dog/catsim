@@ -378,6 +378,11 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
         if arg == "--physcat" {
             continue;
         }
+        // The learned walk's policy file (`physview`).
+        if arg == crate::physview::POLICY_FLAG {
+            args.next();
+            continue;
+        }
         // physcat's engine (`physcat::plant::Engine`), checked by `run` before this.
         if arg == crate::physcat::plant::ENGINE_FLAG {
             args.next();

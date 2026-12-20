@@ -23,16 +23,17 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use avian3d::prelude::{Collider, Friction, RigidBody, SimpleCollider};
+use avian3d::prelude::{Collider, Friction, LinearVelocity, RigidBody, SimpleCollider};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 
-use crate::capture::{AddCaptureScene, CaptureScene, SceneEnded, SceneStarted};
+use crate::capture::{AddCaptureScene, CaptureScene, SceneEnded, SceneStarted, ScriptedInput};
 use crate::cat::skeleton::{BONES, rest_root_space, spawn_skeleton};
 use crate::cat::{Cat, CatBones, mesh};
 use crate::input::{CatInput, InputSystems, ViewYaw, stick_world};
 use crate::physcat::aba::world::Obstacle;
 use crate::physcat::body::{BODY, FORE_PAW_RADIUS_M, REAR};
+use crate::physcat::learn::walk::Policy;
 use crate::physcat::clips::{GetupHandle, NextLevel};
 use crate::physcat::control::{Intent, SegmentState, paw_centre};
 use crate::physcat::plant::{BoxGround, ENGINE_ENV, ENGINE_FLAG, Engine, Layout};
@@ -95,7 +96,7 @@ impl Plugin for PhysViewPlugin {
             PreUpdate,
             (read_keys, take_input).chain().after(InputSystems::Edges),
         )
-        .add_systems(Update, (scene_switch, switch, pose_mesh).chain())
+        .add_systems(Update, (scene_switch, switch, pose_mesh, carry_cat).chain())
         .add_systems(FixedUpdate, step)
         // The body standing, from its drop, and taking a sideways shove after standing a second, framed
         // close from behind and to its right on the open floor at the home start.
@@ -105,6 +106,17 @@ impl Plugin for PhysViewPlugin {
         .add_capture_scene(close(CaptureScene::new("physcat-shove-getup", clip(6.0))))
         .add_capture_scene(close(CaptureScene::new("physcat-tip-left", clip(6.0))))
         .add_capture_scene(close(CaptureScene::new("physcat-tip-back", clip(6.0))))
+        // The learned walk (run with `--physcat-policy`): forward, a turn left, forward, under the game camera.
+        .add_capture_scene(
+            CaptureScene::new("physcat-walk", clip(10.0))
+                .starting_at(Vec3::new(0.0, 0.3, 0.0), 0.0)
+                .following()
+                .with_inputs(vec![
+                    ScriptedInput { move_dir: Vec2::Y, ..ScriptedInput::at(1.0) },
+                    ScriptedInput { move_dir: Vec2::new(-1.0, 1.0).normalize(), ..ScriptedInput::at(5.0) },
+                    ScriptedInput { move_dir: Vec2::new(-1.0, 0.0), ..ScriptedInput::at(7.0) },
+                ]),
+        )
         // Standing on `ledge-1`'s edge, its fore paws just over it, framed from the side.
         .add_capture_scene(
             CaptureScene::new("physcat-ledge", clip(3.0))
@@ -139,6 +151,20 @@ fn ledge_start_z() -> f32 {
 /// The tilted slab `physcat-slope` stands on, while it runs.
 #[derive(Component)]
 struct Slope;
+
+/// The flag that gives the learned walk's policy file (`tools/learn/export_walk.py`), and the environment
+/// variable that does when it is absent. With one the body is the learned cat: it walks by itself, the move
+/// input is its asked speed and heading.
+pub const POLICY_FLAG: &str = "--physcat-policy";
+const POLICY_ENV: &str = "CATSIM_WALK_POLICY";
+
+fn policy_path() -> Option<std::path::PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|a| a == POLICY_FLAG) {
+        Some(i) => args.get(i + 1).map(Into::into),
+        None => std::env::var_os(POLICY_ENV).map(Into::into),
+    }
+}
 
 /// The engine the game's body steps on: the reduced-coordinate solver on the level, unless the command
 /// line or the environment names one (`Engine::current`); avian steps on its own flat ground.
@@ -202,6 +228,8 @@ struct Timing {
 struct LiveCat(Option<Body>);
 
 struct Body {
+    /// Walks by itself (the learned policy): the animated cat is carried along under it, for the camera.
+    learned: bool,
     live: Live,
     cull: Option<Cull>,
     getup: Option<GetupHandle>,
@@ -431,6 +459,13 @@ fn switch(
     }
     *shown = Visibility::Hidden;
     let (yaw, _, _) = cat.rotation.to_euler(EulerRot::YXZ);
+    // The learned walk cannot stand still, so in the game it starts facing away from the home start's
+    // stairs (-Z), onto open floor.
+    let yaw = if policy_path().is_some() && view.scene.is_none() {
+        yaw + std::f32::consts::PI
+    } else {
+        yaw
+    };
     view.placement =
         Transform::from_translation(cat.translation).with_rotation(Quat::from_rotation_y(yaw));
     if view.rest.is_empty() {
@@ -441,6 +476,7 @@ fn switch(
         // avian keeps its own flat ground, as before the level was taken in.
         Engine::Avian => (
             Body {
+                learned: false,
                 live: Live::new(gains()),
                 cull: None,
                 getup: None,
@@ -454,15 +490,27 @@ fn switch(
             let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
             layout.boxes = cull.obstacles();
             let near = layout.boxes.len();
-            let (live, next, getup) = Live::on31(gains(), &layout);
+            let (live, next, getup, label) = match policy_path() {
+                Some(path) => {
+                    let policy = Policy::load(&path).unwrap_or_else(|e| panic!("{e}"));
+                    let (live, next) =
+                        Live::learned(policy, &layout).unwrap_or_else(|e| panic!("{e}"));
+                    (live, next, None, format!("learned walk from {}", path.display()))
+                }
+                None => {
+                    let (live, next, getup) = Live::on31(gains(), &layout);
+                    (live, next, Some(getup), "aba 31-body".to_string())
+                }
+            };
             cull.next = next;
             (
                 Body {
+                    learned: getup.is_none(),
                     live,
                     cull: Some(cull),
-                    getup: Some(getup),
+                    getup,
                 },
-                format!("aba 31-body, {near} of {n} level colliders near"),
+                format!("{label}, {near} of {n} level colliders near"),
             )
         }
     };
@@ -612,6 +660,35 @@ fn pose_mesh(
     }
 }
 
+/// With the learned walk the cat goes places: the hidden animated cat is put under it each frame, so the
+/// camera rig (which follows that cat) follows the body.
+fn carry_cat(
+    view: Res<PhysView>,
+    mut live: NonSendMut<LiveCat>,
+    mut cats: Query<(&mut Transform, Option<&mut LinearVelocity>), With<Cat>>,
+) {
+    let (Some(_), Some(Body { live, learned: true, .. })) = (view.root, live.0.as_mut()) else {
+        return;
+    };
+    let Ok((mut cat, velocity)) = cats.single_mut() else {
+        return;
+    };
+    let s = live.segments();
+    let low = (0..4)
+        .map(|leg| {
+            let (c, r) = paw_centre(&BODY, &s, leg);
+            view.placement.transform_point(c).y - r
+        })
+        .fold(f32::INFINITY, f32::min);
+    let rear = view.placement.transform_point(s[REAR].pos);
+    let f = view.placement.rotation * s[REAR].rot * Vec3::NEG_Z;
+    cat.translation = Vec3::new(rear.x, low, rear.z);
+    cat.rotation = Quat::from_rotation_y((-f.x).atan2(-f.z));
+    if let Some(mut v) = velocity {
+        v.0 = Vec3::ZERO;
+    }
+}
+
 /// Logs where the body ended: its rear half's origin and heading, each paw's lowest point (game world),
 /// and get-up's named measurement when active on the 31-body cat.
 fn log_pose(live: &mut Live, placement: Transform, getup: Option<&GetupHandle>) {
@@ -681,6 +758,41 @@ pub(crate) fn bone_locals(
 
 #[cfg(test)]
 mod tests {
+    /// A held key becomes the body's intent through `take_input`, the same system the game runs, and the
+    /// intent turns the learned plant's asked heading (`Plant::set_intent`).
+    #[test]
+    fn held_keys_become_the_asked_heading() {
+        use crate::physcat::plant::Plant;
+        let mut app = App::new();
+        app.init_resource::<CatInput>()
+            .init_resource::<ViewYaw>()
+            .insert_resource(PhysView {
+                root: Some(Entity::PLACEHOLDER),
+                ..default()
+            })
+            .add_systems(Update, take_input);
+        // D (right) with the view facing -Z asks the heading a right turn from -Z.
+        app.world_mut().resource_mut::<CatInput>().move_dir = Vec2::X;
+        app.update();
+        let intent = app.world().resource::<PhysView>().intent;
+        assert!(intent.speed > 0.0);
+        assert!((intent.heading + std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{}", intent.heading);
+        // Released keys keep the heading and ask no speed.
+        app.world_mut().resource_mut::<CatInput>().move_dir = Vec2::ZERO;
+        app.update();
+        assert_eq!(app.world().resource::<PhysView>().intent.speed, 0.0);
+        let policy = Policy::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin")).unwrap();
+        let floor = crate::physcat::learn::walk::Setup::at_stance(true, policy.stance).proto.aba.obstacles.clone();
+        let mut cat = crate::physcat::learn::walk::LearnedCat::new(policy, 0.0, floor, NextLevel::default()).unwrap();
+        for _ in 0..240 {
+            cat.set_intent(0.4, -std::f32::consts::FRAC_PI_2);
+            cat.step();
+        }
+        let s = cat.states();
+        let f = s[REAR].rot * Vec3::NEG_Z;
+        assert!(f.x > 0.2, "the trunk turned towards +X: {f}");
+    }
+
     use super::*;
     use crate::cat::skeleton::bone_def;
 
