@@ -356,7 +356,8 @@ fn switch(
         view.rest = rest_root_space();
     }
     let built = Instant::now();
-    let mut layout = layout(view.placement, &level);
+    let (placement, mut layout) = place(view.placement, |p| layout(p, &level));
+    view.placement = placement;
     let n = layout.boxes.len();
     let rear = standing(0.0, DROP_M, layout.floor, Vec3::ZERO).pose[REAR].0;
     let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
@@ -395,10 +396,26 @@ fn switch(
 /// harness's platform. The floor
 /// is the highest ground under the standing paws, so none spawns inside a slope or a step.
 fn layout(placement: Transform, level: &Query<LevelItem, Without<Cat>>) -> Layout {
+    layout_of(placement, level.iter())
+}
+
+/// The body's frame and its level: `placement` lowered onto the ground under the cat. The policy observes
+/// its trunk's height from y = 0 (`walk::observe`), as on the floor it trained on, so its floor must be
+/// y = 0 at the start; the animated cat's root is ~0.3 m up.
+fn place(placement: Transform, layout: impl Fn(Transform) -> Layout) -> (Transform, Layout) {
+    let first = layout(placement);
+    if first.floor == 0.0 {
+        return (placement, first);
+    }
+    let grounded = placement.with_translation(placement.translation + Vec3::Y * first.floor);
+    (grounded, layout(grounded))
+}
+
+/// `layout` from the level's items, however they are held.
+fn layout_of<'a>(placement: Transform, level: impl Iterator<Item = LevelItem<'a>>) -> Layout {
     let to_body = placement.compute_affine().inverse();
     let turn = placement.rotation.inverse();
     let boxes: Vec<Obstacle> = level
-        .iter()
         .filter(|(_, _, body, _)| **body == RigidBody::Static)
         .map(|(collider, at, _, friction)| Obstacle {
             collider: collider.clone(),
@@ -637,6 +654,74 @@ mod tests {
 
     use super::*;
     use crate::cat::skeleton::bone_def;
+
+    /// The shipped walk policy on the home course's colliders, built as `switch` builds the game's body
+    /// (`layout`, `Cull`, `Live::learned`) at `physcat-walk`'s start, and asked what that scene asks: nothing
+    /// for 1 s, then forward, a half turn left at 5 s and a full one at 7 s. It walks the 10 s standing.
+    #[test]
+    fn shipped_policy_walks_on_the_home_course() {
+        let policy = Policy::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
+        )
+        .unwrap();
+        let file = crate::world::load_or_home(crate::world::HOME_COURSE).expect("the home course");
+        let ground = Vec3::new(
+            crate::world::GROUND_HALF * 2.0,
+            crate::world::GROUND_THICKNESS,
+            crate::world::GROUND_HALF * 2.0,
+        );
+        let mut items: Vec<(Collider, Transform)> = vec![(
+            Collider::cuboid(ground.x, ground.y, ground.z),
+            Transform::from_xyz(0.0, -ground.y / 2.0, 0.0),
+        )];
+        for def in &file.blocks {
+            let b = def.block();
+            items.push((
+                Collider::cuboid(b.size.x, b.size.y, b.size.z),
+                Transform::from_translation(b.center),
+            ));
+        }
+        let (_, mut layout) = place(Transform::from_xyz(0.0, 0.3, 0.0), |p| {
+            layout_of(
+                p,
+                items
+                    .iter()
+                    .map(|(c, t)| (c, t, &RigidBody::Static, None::<&Friction>)),
+            )
+        });
+        assert!(
+            layout.floor.abs() < 1e-6,
+            "the floor is at {}",
+            layout.floor
+        );
+        let rear = standing(0.0, DROP_M, layout.floor, Vec3::ZERO).pose[REAR].0;
+        let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
+        layout.boxes = cull.obstacles();
+        let (mut live, next) = Live::learned(policy, &layout).unwrap();
+        cull.next = next;
+        let seconds = 10.0;
+        for step in 0..(seconds * PHYSICS_HZ) as usize {
+            let t = step as f32 / PHYSICS_HZ as f32;
+            let intent = match t {
+                t if t < 1.0 => Intent::default(),
+                t if t < 5.0 => Intent {
+                    speed: WALK_MPS,
+                    heading: 0.0,
+                },
+                t if t < 7.0 => Intent {
+                    speed: WALK_MPS,
+                    heading: std::f32::consts::FRAC_PI_4,
+                },
+                _ => Intent {
+                    speed: WALK_MPS,
+                    heading: std::f32::consts::FRAC_PI_2,
+                },
+            };
+            cull.follow(live.segments()[REAR].pos);
+            live.step(intent);
+        }
+        assert!(live.fell_at().is_none(), "fell at {:?} s", live.fell_at());
+    }
 
     /// Every bone of the rest pose lies within `REACH_M` of the rear half's origin, with 0.1 m to spare for
     /// the skin and shapes around it.

@@ -14,9 +14,10 @@ use bevy::prelude::*;
 
 use crate::capture::{AddCaptureScene, CaptureScene};
 use crate::movement::place_cat;
+use course::Tone;
 pub(crate) use course::list_courses;
 pub(crate) use course::{CourseFile, courses_dir, load_course};
-use course::{GROUND_HALF, GROUND_THICKNESS, Tone};
+pub(crate) use course::{GROUND_HALF, GROUND_THICKNESS};
 
 /// The course every run starts on, and the one a course that fails to load falls back to.
 pub(crate) const HOME_COURSE: &str = "home";
