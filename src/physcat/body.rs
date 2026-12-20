@@ -689,6 +689,24 @@ fn limits_of(body: &Body, seg: usize) -> (f32, f32) {
     (a.min(b), a.max(b))
 }
 
+/// One body's state.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SegmentState {
+    /// The body's origin (its hinge).
+    pub pos: Vec3,
+    pub rot: Quat,
+    /// Velocity of its centre of mass.
+    pub vel: Vec3,
+    pub ang: Vec3,
+}
+
+/// Paw sphere centre of `leg`, world, and its radius.
+pub fn paw_centre(body: &Body, s: &[SegmentState], leg: usize) -> (Vec3, f32) {
+    let i = *body.legs[leg].last().expect("a leg");
+    let (c, r) = body.segments[i].paw.expect("the last segment has the paw");
+    (s[i].pos + s[i].rot * (c - body.segments[i].origin), r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

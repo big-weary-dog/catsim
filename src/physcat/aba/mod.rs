@@ -3,8 +3,8 @@
 //! Algorithms*) with a velocity-level contact and limit solve; `model` is the cat it steps (physcat's
 //! 18-body `BODY` or the 31-body `anatomy31`); `caps` is what its muscle-driven hinges can pull (`muscle::cap`'s lumped strengths, or the Hill units);
 //! `world` is the obstacles it meets, through avian's
-//! narrowphase; `harness` is its side of the plant seam (`AbaCat`, a `physcat::plant::Plant`), so every
-//! physcat scene and gate runs on it with `--physcat-engine aba`.
+//! narrowphase; `harness` is its side of the plant seam (`AbaCat`, a `physcat::plant::Plant`), so the
+//! learned walk, the trainer's exam and the game run on it.
 
 pub mod ankles;
 pub mod caps;
@@ -12,8 +12,6 @@ pub mod caps;
 mod golden;
 pub mod harness;
 pub mod model;
-#[cfg(test)]
-mod scenes;
 pub mod solver;
 pub mod spatial;
 pub mod world;

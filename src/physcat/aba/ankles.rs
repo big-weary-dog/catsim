@@ -271,49 +271,6 @@ impl Actuators for Ankles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physcat::aba::caps::Caps;
-    use crate::physcat::aba::harness::AbaCat;
-    use crate::physcat::aba::solver::Settings;
-    use crate::physcat::body::REAR;
-    use crate::physcat::plant::{Engine, Layout};
-    use crate::physcat::{DROP_M, Harness, PHYSICS_HZ, gains, scene, standing};
-
-    /// p-stand on the ABA, its plant on `caps`: whether it fell, and its rear half's height at the end, m.
-    fn stand(caps: Caps, seconds: f32) -> (Option<f32>, f32) {
-        let mut sc = scene("p-stand");
-        sc.seconds = seconds;
-        let layout = Layout::default();
-        let mut h = Harness::new(Engine::Aba, &sc, gains(), DROP_M, &layout, false);
-        let st = standing(sc.yaw, DROP_M, layout.floor, layout.offset);
-        let settings = Settings {
-            caps,
-            ..Settings::default()
-        };
-        h.plant = Box::new(AbaCat::cat(
-            settings,
-            st.pose[REAR],
-            &st.angles,
-            layout.boxes.clone(),
-        ));
-        let steps = (f64::from(seconds) * PHYSICS_HZ).round() as usize;
-        while h.step < steps {
-            h.advance();
-        }
-        (h.fell_at, h.plant.states()[REAR].pos.y)
-    }
-
-    /// M6.0's first visible step: the cat stands on its muscled hind ankles as it does on the Hill caps,
-    /// its rear half within 5 mm of the same height after 8 s (measured 2.3 mm) [E].
-    #[test]
-    fn the_cat_stands_on_muscled_ankles() {
-        let (fell, muscled) = stand(Caps::Ankles, 8.0);
-        let (_, capped) = stand(Caps::Hill, 8.0);
-        assert_eq!(fell, None);
-        assert!(
-            (muscled - capped).abs() < 0.005,
-            "rear half at {muscled:.4} m on the muscled ankles, {capped:.4} m capped"
-        );
-    }
 
     /// Each hind ankle has its four units, every one extending it, and the knee lengthens the gastrocnemii
     /// and plantaris but not soleus; the rows pull on the ankle alone.
