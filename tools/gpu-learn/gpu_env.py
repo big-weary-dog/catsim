@@ -15,6 +15,11 @@ Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - contact stiffness: solref time constant × U(1/s, s), `--dr-stiff s`;
 - action latency: the action applied 0 to `--dr-latency n` physics substeps late (480 Hz), per world.
 
+Reference-state init (`--rsi <starts.npz> share`, the walk prior's runs; `rsi.py` makes the file): at each reset
+a world starts with probability `share` from a random clip frame instead of the stand: its qpos and qvel, and its
+asked speed the clip's (held for the episode); the actuators start at rest as at any reset. `start_rsi` marks those worlds for the episode, `rsi_fresh` those reset that
+way at the last step, `rsi_k` their start (the discriminator's history comes from `rsi_hist`).
+
 Pushes (`--push v s_min s_max`, any run): every U(s_min, s_max) s each world's root gets a horizontal velocity
 change of U(0, v) m/s in a random direction. The start noise (`noise`, rad) can be changed between steps; it
 applies at the next reset.
@@ -171,6 +176,17 @@ class Envs:
             self.push = None
         self.gen = torch.Generator(device=DEV)
         self.gen.manual_seed(int(seed) * 7919 + 17)
+        if "--rsi" in extra:
+            i = extra.index("--rsi")
+            r = np.load(extra[i + 1])
+            self.rsi_share = float(extra[i + 2])
+            self.rsi_qpos, self.rsi_qvel, self.rsi_speed, self.rsi_hist = (
+                torch.tensor(r[k], device=DEV, dtype=torch.float32) for k in ("qpos", "qvel", "speed", "hist"))
+        else:
+            self.rsi_share = 0.0
+        self.start_rsi = torch.zeros(n, dtype=torch.bool, device=DEV)
+        self.rsi_fresh = torch.zeros(n, dtype=torch.bool, device=DEV)
+        self.rsi_k = torch.zeros(n, dtype=torch.long, device=DEV)
         batch = ["geom_friction", "geom_solref", "body_mass", "body_inertia"]
         # Contact softness: MuJoCo's solref (time constant s, damping ratio), `GPU_CAT_SOLREF` "0.005 1".
         solref = tuple(float(x) for x in os.environ.get("GPU_CAT_SOLREF", "0.005 1").split())
@@ -318,9 +334,10 @@ class Envs:
             self.latency[idx] = torch.randint(0, self.dr_latency + 1, (m,), device=DEV, generator=self.gen)
         self.air[idx] = 0
         self.stance_t[idx] = 0
+        self._rsi(idx)
         self.load_avg[idx] = 0.25
         self.was_down[idx] = True
-        self.speed_until[idx] = self._hold(self.t[idx])
+        self.speed_until[idx] = torch.where(self.start_rsi[idx], 2 ** 62, self._hold(self.t[idx]))
         self.push_at[idx] = self._next_push(self.t[idx])
         self.goal_i[idx] = 0
         self.reached[idx] = 0
@@ -338,6 +355,21 @@ class Envs:
                 bearing = torch.atan2(to[:, 0] - frm[:, 0], -(to[:, 1] - frm[:, 1]))
                 frm = to
             self.goal[idx] = self.course_xz[idx, 0]
+
+    def _rsi(self, idx):
+        """Worlds `idx` just reset: a share of them to a clip frame (`--rsi`)."""
+        r = self._u(idx.numel()) < self.rsi_share
+        self.start_rsi[idx] = r
+        self.rsi_fresh[idx] = r
+        if not bool(r.any()):
+            return
+        ir = idx[r]
+        k = torch.randint(0, self.rsi_qpos.shape[0], (ir.numel(),), device=DEV, generator=self.gen)
+        c = self.cat
+        c.qpos[ir] = self.rsi_qpos[k]
+        c.qvel[ir] = self.rsi_qvel[k]
+        self.v_ask[ir] = self.rsi_speed[k]
+        self.rsi_k[ir] = k
 
     def _hold(self, t):
         """The control step to draw the asked speed again at: a hold drawn in `--speed-hold` from `t`, or never."""
@@ -424,6 +456,7 @@ class Envs:
         self.v_ask[:] = float(v)
 
     def reset(self):
+        self.rsi_fresh[:] = False
         self._reset(torch.ones(self.n, dtype=torch.bool, device=DEV))
         return self._obs(self._states()).cpu().numpy()
 
@@ -482,6 +515,7 @@ class Envs:
         c = self.cat
         a = torch.as_tensor(actions, device=DEV, dtype=torch.float32).clamp(-1, 1)
         H = self.H
+        self.rsi_fresh[:] = False
         self.a_in.copy_(a)
         self._shove()
         if self.graph is None and os.environ.get("GPU_CAT_GRAPH", "1") == "1":

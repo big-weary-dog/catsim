@@ -28,7 +28,10 @@ and alive added after CaT's (1 − δ), so the constraints cut only task and sty
 the discriminator of the time), then trains the `--stage` given. `--cut-clock` holds the gait clock's two
 inputs' weights at 0 (actor and critic), so the policy cannot read the clock on either engine. `--limits P R`
 adds two soft constraints: the power (W) and action rate (the env's terms) over P and R. `--max-steps` ends the
-run. At `--early-check` steps it stops when the walk's speed is under `--early-speed` of the asked one or its
+run. With the env's `--rsi` (reference-state init), `--episode 3` keeps those starts a real share of the data;
+the log's `amp.by_start` splits style, the share of windows the discriminator calls fake, the speed ratio and the
+episodes' falls and speeds by start type, and `--rsi-falls`, `--rsi-speed` (2 s in) and `--stand-speed` stop the
+run on them. At `--early-check` steps it stops when the walk's speed is under `--early-speed` of the asked one or its
 mean within-window angle change (`motion_deg` in the log, `features.motion_deg`) is under `--min-motion` degrees
 (a statue), and at `--speed-check` steps when the speed is under `--min-speed` of the asked one.
 
@@ -142,6 +145,13 @@ def main():
     ap.add_argument("--early-check", type=float, default=0.3e9, help="env steps of the statue check: stop if the "
                     "speed ratio is under --early-speed or the within-window angle change under --min-motion")
     ap.add_argument("--early-speed", type=float, default=None)
+    ap.add_argument("--rsi-falls", type=float, nargs=2, default=None, metavar=("STEPS", "MAX"),
+                    help="reference-state init (env --rsi): stop at STEPS if the share of RSI-started episodes "
+                         "ending in a fall is over MAX")
+    ap.add_argument("--rsi-speed", type=float, nargs=2, default=None, metavar=("STEPS", "MIN"),
+                    help="stop at STEPS if RSI starts' speed 2 s in is under MIN of the asked")
+    ap.add_argument("--stand-speed", type=float, nargs=2, default=None, metavar=("STEPS", "MIN"),
+                    help="stop at STEPS if stand starts' speed is under MIN of the asked")
     ap.add_argument("--min-motion", type=float, default=None, help="degrees (features.motion_deg)")
     ap.add_argument("--min-speed", type=float, default=None)
     ap.add_argument("--speed-check", type=float, default=1.0e9)
@@ -212,6 +222,12 @@ def main():
     t_start, env_time = time.time(), 0.0
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
     style_sum, ratio_sum, motion_sum, amp_stats, stop = 0.0, 0.0, 0.0, {}, None
+    # Per start type (0 the stand, 1 a clip frame, env --rsi): style, the share of windows D calls fake, the speed
+    # ratio, their step counts; RSI starts' speed ratio 2 s in; episodes' falls and speeds.
+    split = torch.zeros(2, 4, device=dev)
+    at2s, at2s_n = 0.0, 0
+    k2 = round(2.0 / dt)
+    done_rsi = []
     for it in range(start_it, 10**9):
         if time.time() - t_start > a.hours * 3600 or env_steps >= a.max_steps or stop:
             break
@@ -238,6 +254,7 @@ def main():
                 B_obs[s], B_act[s], B_logp[s], B_mu[s] = obs, act, d.log_prob(act).sum(-1), d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
+                was_rsi = envs.start_rsi.clone()
                 o2, terms, flags = envs.step_t(act.clamp(-1, 1))
                 env_time += time.time() - t0
                 con = envs.cons
@@ -249,11 +266,19 @@ def main():
                 if amp is not None:
                     B_w[s] = amp.step((flags[:, 0] + flags[:, 1]) > 0)
                 if amp is not None and stage["name"] != "stand":
-                    sty = amp.style(B_w[s])
+                    dd = amp.d(B_w[s])
+                    sty = (1.0 - 0.25 * (dd - 1.0) ** 2).clamp(min=0.0)
                     style_sum += float(sty.mean()) / T
                     motion_sum += prior.features.motion_deg(B_w[s], amp.F) / T
                     v = terms[:, names.index("speed_ask")]
-                    ratio_sum += float((terms[:, names.index("vx")] / v.clamp(min=0.05)).mean()) / T
+                    ratio = terms[:, names.index("vx")] / v.clamp(min=0.05)
+                    ratio_sum += float(ratio.mean()) / T
+                    kind = was_rsi.long()
+                    split.index_add_(0, kind, torch.stack([sty, (dd < 0).float(), ratio, torch.ones_like(sty)], 1))
+                    hit = was_rsi & (envs.t == k2)
+                    if bool(hit.any()):
+                        at2s += float(ratio[hit].sum())
+                        at2s_n += int(hit.sum())
                     r = prior_reward(terms, names, sty) * dt * 10.0
                     alive = PRIOR_ALIVE * dt * 10.0
                 else:
@@ -271,6 +296,7 @@ def main():
                     done_rets += ep_ret[e].tolist()
                     done_speeds += (ep_dist[e] / (ep_len[e] * dt)).tolist()
                     done_falls += flags[e, 0].tolist()
+                    done_rsi += was_rsi[e].tolist()
                     ep_len[e] = ep_ret[e] = ep_dist[e] = 0
                 obs = o2
             last_val = net.value(obs)
@@ -354,6 +380,7 @@ def main():
                 net.norm.update(fo)
         if it % 10 == 0 and done_lens:
             L, S = np.array(done_lens[-2000:]), np.array(done_speeds[-2000:])
+            K = np.array(done_rsi[-2000:], dtype=bool)
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])
             score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
             if stage["name"] == "stand" and amp is not None and L.mean() > 0.8 * envs.episode and it - start_it > 50:
@@ -367,7 +394,7 @@ def main():
                 envs.speed(stage["speed"])
                 obs = torch.as_tensor(envs.reset(), device=dev)
                 amp.reset(torch.ones(n, dtype=torch.bool, device=dev))
-                done_lens, done_rets, done_speeds, done_falls = [], [], [], []
+                done_lens, done_rets, done_speeds, done_falls, done_rsi = [], [], [], [], []
             chk = envs.check()
             rec = {
                 "it": it, "time_h": (time.time() - t_start) / 3600, "stage": stage["name"],
@@ -381,7 +408,16 @@ def main():
                 "amp": None if amp is None or stage["name"] == "stand" else {
                     **amp_stats, "style": round(style_sum / 10, 4), "speed_ratio": round(ratio_sum / 10, 3),
                     "motion_deg": round(motion_sum / 10, 2),
-                    "stand_style": None if stand_w is None else round(float(amp.style(stand_w).mean()), 4)},
+                    "stand_style": None if stand_w is None else round(float(amp.style(stand_w).mean()), 4),
+                    "by_start": None if not envs.rsi_share else {
+                        kind: {"style": round(float(split[j, 0] / split[j, 3].clamp(min=1)), 4),
+                               "d_fake_acc": round(float(split[j, 1] / split[j, 3].clamp(min=1)), 4),
+                               "speed_ratio": round(float(split[j, 2] / split[j, 3].clamp(min=1)), 3),
+                               "share": round(float(split[j, 3] / split[:, 3].sum().clamp(min=1)), 3),
+                               "fall_rate": round(float(F[K == j].mean()), 3) if (K == j).any() else None,
+                               "mean_speed": round(float(S[K == j].mean()), 3) if (K == j).any() else None}
+                        for j, kind in enumerate(("stand", "rsi"))} | {
+                        "rsi_speed_ratio_2s": round(at2s / at2s_n, 3) if at2s_n else None}},
                 "cat": {
                     "p_soft": p_soft, "head_lim": [round(float(x), 3) for x in envs.head_lim],
                     "delta": delta_sum / steps, "reward_clipped": clipped / steps,
@@ -405,9 +441,27 @@ def main():
                     if m["speed_ratio"] < a.min_speed:
                         stop = f"speed {m['speed_ratio']} of the asked, under {a.min_speed}"
                     a.speed_check = float("inf")
+                b = (m or {}).get("by_start")
+                if b and a.rsi_falls and env_steps >= a.rsi_falls[0]:
+                    rec["rsi_falls_check"] = b["rsi"]["fall_rate"]
+                    if b["rsi"]["fall_rate"] is not None and b["rsi"]["fall_rate"] > a.rsi_falls[1]:
+                        stop = f"RSI starts' fall rate {b['rsi']['fall_rate']}, over {a.rsi_falls[1]}"
+                    a.rsi_falls[0] = float("inf")
+                if b and a.rsi_speed and env_steps >= a.rsi_speed[0]:
+                    rec["rsi_speed_check"] = b["rsi_speed_ratio_2s"]
+                    if (b["rsi_speed_ratio_2s"] or 0.0) < a.rsi_speed[1]:
+                        stop = f"RSI starts' speed 2 s in {b['rsi_speed_ratio_2s']} of the asked, under {a.rsi_speed[1]}"
+                    a.rsi_speed[0] = float("inf")
+                if b and a.stand_speed and env_steps >= a.stand_speed[0]:
+                    rec["stand_speed_check"] = b["stand"]["speed_ratio"]
+                    if b["stand"]["speed_ratio"] < a.stand_speed[1]:
+                        stop = f"stand starts' speed {b['stand']['speed_ratio']} of the asked, under {a.stand_speed[1]}"
+                    a.stand_speed[0] = float("inf")
                 if stop:
                     rec["stopped"] = stop
             style_sum = ratio_sum = motion_sum = 0.0
+            split.zero_()
+            at2s, at2s_n = 0.0, 0
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)

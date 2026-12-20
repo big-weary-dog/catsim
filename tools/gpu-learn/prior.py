@@ -117,6 +117,24 @@ class Amp:
         if bool(mask.any()):
             f = self.frame()
             self.hist[mask] = f[mask].unsqueeze(1).expand(-1, self.hlen, -1)
+            self.seed_rsi(mask, f)
+
+    def seed_rsi(self, mask, f):
+        """Worlds in `mask` the env just started from a clip frame (`gpu_env --rsi`): their history from the start's
+        preceding frames (10 Hz, linear between them at the control rate), the newest the plant's own."""
+        fresh = getattr(self.envs, "rsi_fresh", None)
+        if fresh is None:
+            return
+        m = mask & fresh
+        if not bool(m.any()):
+            return
+        h = self.envs.rsi_hist[self.envs.rsi_k[m]]  # (k, HIST, F), oldest first, the newest the start's
+        back = torch.arange(self.hlen - 1, -1, -1, device=self.dev, dtype=torch.float32) / self.stride
+        at = (h.shape[1] - 1 - back).clamp(min=0)  # frame time of each history slot, oldest slot first
+        i0 = at.floor().long().clamp(max=h.shape[1] - 2)
+        w = (at - i0).view(1, -1, 1)
+        self.hist[m] = h[:, i0] * (1 - w) + h[:, i0 + 1] * w
+        self.hist[m, -1] = f[m]
 
     def step(self, ended=None):
         """After an env step (whose resets already ran): push this step's frame; refill the reset worlds."""
@@ -125,6 +143,7 @@ class Amp:
         self.hist[:, -1] = f
         if ended is not None and bool(ended.any()):
             self.hist[ended] = f[ended].unsqueeze(1).expand(-1, self.hlen, -1)
+            self.seed_rsi(ended, f)
         return filtered_windows(self.hist, self.stride)
 
     def d(self, w):

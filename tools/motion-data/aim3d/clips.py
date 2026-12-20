@@ -3,7 +3,7 @@
 The clips are the 9 tier C walks of the AiM3D report (fleet hub `reports/aim3d-walks/REPORT.md`: at least one
 full foot cycle on every paw, mean speed ≥ 0.1 m/s, a caption that says walk and none of stands, rotates, eats,
 runs, trots, walks backward, plays, rolls, crouches). Each clip's `new_joints.npy` is (T, 34, 3) at 10 Hz, Y up,
-the 34-joint SMAL order of the report §2. Frames where the cat is not walking (its body speed over a 1 s moving
+the 34-joint SMAL order of the report §2. Frames where the cat is not walking (its body speed, `speed`, over a 1 s moving
 average under `MIN_SPEED`, e.g. the best clip's sit at the end) are cut; that rule is on speed only, never on
 the literature bands the exam scores. Every window is kept twice, as filmed and mirrored.
 
@@ -38,8 +38,8 @@ def points(j):
     return {k: j[:, v] for k, v in J.items()}
 
 
-def walking(j):
-    """Per frame, whether the cat walks: body-centre speed (m/s, 1 s moving average) ≥ MIN_SPEED."""
+def speed(j):
+    """Per frame, the body centre's speed over the floor, m/s (1 s moving average, scaled by SHOULDER_HIP_M)."""
     sh = 0.5 * (j[:, 6] + j[:, 10])
     hip = 0.5 * (j[:, 16] + j[:, 20])
     scale = SHOULDER_HIP_M / np.median(np.linalg.norm(sh - hip, axis=1))
@@ -47,8 +47,7 @@ def walking(j):
     v = np.linalg.norm(np.diff(c[:, [0, 2]], axis=0), axis=1) * features.HZ
     v = np.concatenate([v[:1], v])
     k = int(features.HZ)
-    v = np.convolve(np.pad(v, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
-    return v >= MIN_SPEED
+    return np.convolve(np.pad(v, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
 
 
 def runs(mask):
@@ -63,14 +62,20 @@ def runs(mask):
     return out
 
 
-def load(clips_dir):
-    """Per clip: list of filtered (T, F) angle runs."""
+def raw_runs(clips_dir):
+    """Per clip: list of (raw (T, F) angles, (T,) body speed m/s) walking runs, unfiltered."""
     out = {}
     for c in CLIPS:
         j = np.load(os.path.join(clips_dir, c, "new_joints.npy")).astype(np.float64)
         a = features.sagittal_angles(points(j))
-        out[c] = [features.lowpass(a[s:e]) for s, e in runs(walking(j)) if e - s >= features.WINDOW + 3]
+        v = speed(j)
+        out[c] = [(a[s:e], v[s:e]) for s, e in runs(v >= MIN_SPEED) if e - s >= features.WINDOW + 3]
     return out
+
+
+def load(clips_dir):
+    """Per clip: list of filtered (T, F) angle runs."""
+    return {c: [features.lowpass(a) for a, _ in rs] for c, rs in raw_runs(clips_dir).items()}
 
 
 def main():
