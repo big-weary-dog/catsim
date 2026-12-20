@@ -13,7 +13,20 @@ Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - floor friction uniform in `--friction` (as the Rust env; combined with each shape's own by avian's average);
 - every body's mass and inertia × U(1 − m, 1 + m), `--dr-mass m`;
 - contact stiffness: solref time constant × U(1/s, s), `--dr-stiff s`;
-- action latency: the action applied 0 to `--dr-latency n` physics substeps late (480 Hz), per world.
+- action latency: the action applied 0 to `--dr-latency n` physics substeps late (480 Hz), per world;
+- motor strength: every hinge's Hill caps × U(1 − s, 1 + s), `--dr-motor s` (any run, not only `--dr`).
+
+Terrain (`--terrain p`): a share p of resets lays static boxes about the spawn, each world its own: `STEPS`
+platforms (tops 2-6 cm) to step up onto and down off, and `ROUGH` tiles (tops 0.5-1.5 cm) as roughness. The
+rest keep the flat floor (the boxes parked far away). Measures of height (the trunk-height band and the fall,
+the `height` term, the imitation's pelvis-height kernel) and the observed trunk height are over the ground
+under the trunk, as the game's (`walk.rs` `observe`).
+
+Standing (`--stop-p p`): each draw of the asked speed (`--speeds`, at reset and at each `--speed-hold`) is 0
+with chance p. At speed 0 the gait table asks every paw to stand (`contact_ok`, `stance_speed`, `swing_load`
+and the stance constraints read it so), no heading or goal is asked of the cat (`heading` 1, `reached` 0, no
+head yaw allowed for the turn), the imitation kernels score the stand clip (`imitate.Ref.set_stand`), and no
+reset starts on the stride (RSI). The gait clock runs on at the game's rate for speed 0, as in the game.
 
 Pushes (`--push v s_min s_max`, any run): every U(s_min, s_max) s each world's root gets a horizontal velocity
 change of U(0, v) m/s in a random direction. The start noise (`noise`, rad) can be changed between steps; it
@@ -85,6 +98,14 @@ NECK_MAX = tuple(math.radians(x) for x in (15.0, 10.0))
 # The head's yaw rate in space may also turn the cat toward its goal: the heading error spread over this, s [E].
 TURN_S = 1.0
 DOWN = 0.05
+# Terrain boxes, half extents (x, y, z) m, fixed per box (the placement is per world): platforms and tiles,
+# each 5 cm deep below its top, so a top of h puts the box's centre at h - 0.05.
+_TG = np.random.default_rng(5)
+STEPS = [(x, 0.05, z) for x, z in _TG.uniform(0.3, 0.8, (6, 2))]
+ROUGH = [(x, 0.05, z) for x, z in _TG.uniform(0.08, 0.2, (12, 2))]
+STEP_TOP = (0.02, 0.06)
+ROUGH_TOP = (0.005, 0.015)
+TERRAIN_R = 3.5  # m: box centres within this of the spawn
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap",
          "paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise", "imit_pose", "imit_vel", "imit_paw",
@@ -203,6 +224,9 @@ class Envs:
         self.ref_path = extra[extra.index("--imitate") + 1] if "--imitate" in extra else None
         self.rsi = arg(extra, "--rsi", 0.0)
         self.imit_scale = arg(extra, "--imit-scale", 1.0)
+        self.stop_p = arg(extra, "--stop-p", 0.0)
+        self.dr_motor = arg(extra, "--dr-motor", 0.0)
+        self.terrain_p = arg(extra, "--terrain", 0.0)
         if "--push" in extra:
             i = extra.index("--push")
             self.push = tuple(float(x) for x in extra[i + 1:i + 4])
@@ -211,10 +235,12 @@ class Envs:
         self.gen = torch.Generator(device=DEV)
         self.gen.manual_seed(int(seed) * 7919 + 17)
         batch = ["geom_friction", "geom_solref", "body_mass", "body_inertia"]
+        terrain = STEPS + ROUGH if self.terrain_p > 0 else []
         # Contact softness: MuJoCo's solref (time constant s, damping ratio), `GPU_CAT_SOLREF` "0.005 1".
         solref = tuple(float(x) for x in os.environ.get("GPU_CAT_SOLREF", "0.005 1").split())
         body31 = int(arg(extra, "--body", 18)) == 31
-        cat = sim.Cat(MODEL31 if body31 else MODEL, n, batch=batch, solref=solref)
+        cat = sim.Cat(MODEL31 if body31 else MODEL, n, batch=batch, solref=solref, terrain=terrain,
+                      nconmax_per_world=48 if terrain else 24)
         self.cat = cat
         spec = cat.spec
         L = spec["links"]
@@ -282,6 +308,13 @@ class Envs:
         self.fric_t = wp.to_torch(cat.m.geom_friction)
         self.solref_t = wp.to_torch(cat.m.geom_solref)
         self.mass_t = wp.to_torch(cat.m.body_mass)
+        if terrain:
+            # A static geom's world position is MuJoCo Warp's data, set once and never recomputed from the
+            # model's geom_pos, so each world's boxes are placed there.
+            self.tgeoms = torch.tensor(cat.terrain_geoms, device=DEV)
+            self.thalf = torch.tensor(terrain, device=DEV, dtype=torch.float32)
+            self.tpos_t = wp.to_torch(cat.d.geom_xpos)
+            self.tpark = self.tpos_t[0, self.tgeoms].clone()
         self.inertia_t = wp.to_torch(cat.m.body_inertia)
         z = lambda *s: torch.zeros(*s, device=DEV)
         self.t = torch.zeros(n, dtype=torch.long, device=DEV)
@@ -326,6 +359,7 @@ class Envs:
         self.ref = imitate.Ref(self.ref_path, self.info["hinges"], DEV, self.imit_scale) if self.ref_path else None
         if self.ref is not None:
             assert imitate.phase_ok(self.ref.meta), "the reference is not on the env's walk clock"
+            self.ref.set_stand(cat.stand, *cat.rest_root, cat.rest_paws)
 
     # --- helpers ---------------------------------------------------------------------------------------
     def _u(self, *shape):
@@ -341,6 +375,39 @@ class Envs:
         v1, w1 = c.com_vel(self.front)
         return a0, a1, q1, (v0 + v1) * 0.5, w1
 
+    def _draw_speed(self, m):
+        """`m` asked speeds: uniform in `--speeds`, or 0 with chance `--stop-p`."""
+        lo, hi = self.speeds
+        v = lo + (hi - lo) * self._u(m)
+        return torch.where(self._u(m) < self.stop_p, torch.zeros_like(v), v)
+
+    def _terrain(self, idx):
+        """Lays each world in `idx` its terrain (with chance `--terrain`, else parks it): boxes centred uniform
+        in a disc of `TERRAIN_R` about the spawn, clear of the spawn, their tops drawn in their ranges."""
+        m, k = idx.numel(), len(self.tgeoms)
+        pos = self.tpark.expand(m, k, 3).clone()
+        on = self._u(m) < self.terrain_p
+        ns = len(STEPS)
+        top = torch.cat([STEP_TOP[0] + (STEP_TOP[1] - STEP_TOP[0]) * self._u(m, ns),
+                         ROUGH_TOP[0] + (ROUGH_TOP[1] - ROUGH_TOP[0]) * self._u(m, k - ns)], 1)
+        clear = self.thalf[:, [0, 2]].norm(dim=1) + 0.4  # the box's corner 0.4 m from the spawn at least
+        r = clear + (TERRAIN_R - clear).clamp(min=0) * self._u(m, k).sqrt()
+        a = 2 * math.pi * self._u(m, k)
+        x0, z0 = self.cat.qpos0[0], self.cat.qpos0[2]
+        laid = torch.stack([x0 + r * torch.sin(a), top - self.thalf[:, 1], z0 - r * torch.cos(a)], -1)
+        pos[on] = laid[on]
+        self.tpos_t[idx.unsqueeze(1), self.tgeoms.unsqueeze(0)] = pos
+
+    def ground(self, xz):
+        """The ground's height under floor points xz (N × 2): the highest terrain top over it, else 0."""
+        if self.terrain_p <= 0:
+            return torch.zeros(xz.shape[0], device=DEV)
+        c = self.tpos_t[:, self.tgeoms]
+        inside = ((xz[:, None, 0] - c[..., 0]).abs() <= self.thalf[:, 0]) & \
+                 ((xz[:, None, 1] - c[..., 2]).abs() <= self.thalf[:, 2])
+        top = c[..., 1] + self.thalf[:, 1]
+        return torch.where(inside, top, torch.zeros_like(top)).max(1).values.clamp(min=0.0)
+
     def _reset(self, mask):
         idx = mask.nonzero().squeeze(-1)
         m = idx.numel()
@@ -354,8 +421,7 @@ class Envs:
         self.queue[:, idx] = 0
         self.phase[idx] = self._u(m)
         if self.speeds is not None:
-            lo, hi = self.speeds
-            self.v_ask[idx] = lo + (hi - lo) * self._u(m)
+            self.v_ask[idx] = self._draw_speed(m)
         else:
             self.v_ask[idx] = self.ask_speed
         lo, hi = self.friction
@@ -368,6 +434,10 @@ class Envs:
             s = self.dr_stiff ** (2 * self._u(m) - 1)
             self.solref_t[idx, :, 0] = self.solref0[:, 0] * s.unsqueeze(1)
             self.latency[idx] = torch.randint(0, self.dr_latency + 1, (m,), device=DEV, generator=self.gen)
+        if self.dr_motor > 0:
+            c.strength[idx] = (1.0 + self.dr_motor * (2 * self._u(m) - 1)).unsqueeze(1)
+        if self.terrain_p > 0:
+            self._terrain(idx)
         self.air[idx] = 0
         self.stance_t[idx] = 0
         self.load_avg[idx] = 0.25
@@ -395,8 +465,9 @@ class Envs:
 
     def _rsi(self, idx):
         """Reference state initialisation: a share `--rsi` of the reset worlds start on the reference at their
-        drawn clock phase, its rates scaled to the asked speed's clock; the rest keep the stand."""
-        idx = idx[self._u(idx.numel()) < self.rsi]
+        drawn clock phase, its rates scaled to the asked speed's clock; the rest, and every world asked to
+        stand, keep the stand."""
+        idx = idx[(self._u(idx.numel()) < self.rsi) & (self.v_ask[idx] > 0)]
         if idx.numel() == 0:
             return
         c = self.cat
@@ -465,7 +536,7 @@ class Envs:
         d = self._asked(at)
         dx, dz = d[:, 0], d[:, 1]
         o = torch.cat([
-            g, vb, wb * 0.3, ((at[:, 1] - self.cat.stand_height) * 10.0).unsqueeze(1),
+            g, vb, wb * 0.3, ((at[:, 1] - self.ground(at[:, [0, 2]]) - self.cat.stand_height) * 10.0).unsqueeze(1),
             th - self.stand, thd * 0.1, self.loads.clamp(max=2.0),
             torch.stack([torch.sin(p), torch.cos(p)], 1), self.last[:, :self.H], self.v_ask.unsqueeze(1),
             torch.stack([(dx * fwd[:, 2] - dz * fwd[:, 0]) / ln, (dx * fwd[:, 0] + dz * fwd[:, 2]) / ln], 1),
@@ -573,8 +644,7 @@ class Envs:
             due = self.t >= self.speed_until
             if bool(due.any()):
                 idx = due.nonzero().squeeze(-1)
-                lo, hi = self.speeds
-                self.v_ask[idx] = lo + (hi - lo) * self._u(idx.numel())
+                self.v_ask[idx] = self._draw_speed(idx.numel())
                 self.speed_until[idx] = self._hold(self.t[idx])
         f, off, duty = gait(self.v_ask)
         self.phase = torch.frac(self.phase + f * self.dt_ctrl)
@@ -584,10 +654,12 @@ class Envs:
         d = self._asked(at)
         dx, dz = d[:, 0], d[:, 1]
         vx, vz = dx * vel[:, 0] + dz * vel[:, 2], dx * vel[:, 2] - dz * vel[:, 0]
-        height = at[:, 1] / c.stand_height
+        g = self.ground(at[:, [0, 2]])
+        height = (at[:, 1] - g) / c.stand_height
+        still = self.v_ask <= 0  # asked to stand: the gait table's stand, every paw down
         loads = self.loads
         ph = torch.frac(self.phase.unsqueeze(1) - off + 1.0)
-        stance = ph < duty
+        stance = (ph < duty) | still.unsqueeze(1)
         swing_max = (1.0 - duty) / f.unsqueeze(1)
         down = loads > DOWN
         ok = (stance == down).float().sum(1) * 0.25
@@ -626,7 +698,7 @@ class Envs:
             # Turning to the goal: the heading error over TURN_S more yaw rate allowed.
             turn = torch.acos(((dx * fwd_t[:, 0] + dz * fwd_t[:, 2])
                                / torch.hypot(fwd_t[:, 0], fwd_t[:, 2]).clamp(min=1e-9)).clamp(-1, 1)) / TURN_S
-            head_rate[:, 1] = (head_rate[:, 1] - turn).clamp(min=0.0)
+            head_rate[:, 1] = (head_rate[:, 1] - torch.where(still, torch.zeros_like(turn), turn)).clamp(min=0.0)
             nose = rot(qh, self.skull.expand(self.n, 3))
             rv[:, 0] = -torch.asin(nose[:, 1].clamp(-1, 1)) - CARRIAGE[0]  # the carriage's slot: nose-down, in space
             head_c = torch.cat([head_rate, rv.abs()], 1) - self.head_lim
@@ -635,7 +707,7 @@ class Envs:
         self.cons = torch.cat([
             depth.unsqueeze(1) * 1000.0,  # mm
             LOAD_MIN - self.load_avg,
-            stance_t - PHASE_MAX_STRIDES * period,
+            torch.where(still.unsqueeze(1), torch.full_like(stance_t, -1.0), stance_t - PHASE_MAX_STRIDES * period),
             torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl) - PHASE_MAX_STRIDES * period,
             torch.maximum(self.height_min - height, height - HEIGHT_BAND[1]).unsqueeze(1),
             (pitch.abs() - PITCH_MAX).unsqueeze(1),
@@ -676,12 +748,15 @@ class Envs:
         self.back_mm = (dip * 1000.0, rise * 1000.0)
         if self.ref is not None:
             rp, rq = c.body(0)
-            imit = self.ref.terms(self.phase, f / self.ref.f_ref, *c.angles(), rp, rq, paw_p)
+            rp = rp - torch.stack([torch.zeros_like(g), g, torch.zeros_like(g)], 1)
+            imit = self.ref.terms(self.phase, f / self.ref.f_ref, *c.angles(), rp, rq, paw_p, stand=still)
         else:
             imit = torch.zeros(self.n, len(IMIT), device=DEV)
         fwd = a1 - a0
         heading = (dx * fwd[:, 0] + dz * fwd[:, 2]) / torch.clamp(torch.hypot(fwd[:, 0], fwd[:, 2]), min=1e-9)
+        heading = torch.where(still, torch.ones_like(heading), heading)
         reached = self._reach(at, fwd).float() if self.goal_range is not None else torch.zeros_like(vx)
+        reached = reached * ~still
         terms = torch.stack([vx, vz, height, up, power, rate, w1[:, 1], sat, ok, self.v_ask, slip, air, heading,
                              stance_speed, swing_load, reached, touch.float(),
                              torch.zeros_like(vx), paw_width, swing_cap, pitch_track, back_dip, back_rise], 1)
