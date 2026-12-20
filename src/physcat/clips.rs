@@ -233,6 +233,41 @@ impl super::Live {
         (Self(harness), next, report)
     }
 
+    /// The learned walk on the level (`learn::walk::LearnedCat`): the policy drives the 31-body cat, the
+    /// player's intent is its asked speed and heading.
+    pub fn learned(
+        policy: super::learn::walk::Policy,
+        layout: &super::plant::Layout,
+    ) -> Result<(Self, NextLevel), String> {
+        let scene = super::Scene {
+            name: "live",
+            seconds: f32::INFINITY,
+            perturbations: Vec::new(),
+            speed: Vec::new(),
+            yaw: 0.0,
+        };
+        let bare = super::plant::Layout {
+            boxes: Vec::new(),
+            ..layout.clone()
+        };
+        let mut harness = super::Harness::new(
+            super::plant::Engine::Aba,
+            &scene,
+            super::gains(),
+            super::DROP_M,
+            &bare,
+            false,
+        );
+        let next = NextLevel::default();
+        harness.plant = Box::new(super::learn::walk::LearnedCat::new(
+            policy,
+            layout.floor,
+            layout.boxes.clone(),
+            next.clone(),
+        )?);
+        Ok((Self(harness), next))
+    }
+
     /// Test-only `Live::on31` initialized to an explicit `Aba` state (e.g. a seeded fallen pose from
     /// `getup::scenes`) so scene-vs-`Live` parity tests run the exact same starting state through the
     /// live game's `Harness` + `AbaCat31` + `Getup` stack.
@@ -648,6 +683,10 @@ impl Plant for AbaCat31 {
 pub struct NextLevel(Rc<RefCell<Option<Vec<Obstacle>>>>);
 
 impl NextLevel {
+    pub fn take(&self) -> Option<Vec<Obstacle>> {
+        self.0.borrow_mut().take()
+    }
+
     pub fn set(&self, obstacles: Vec<Obstacle>) {
         *self.0.borrow_mut() = Some(obstacles);
     }

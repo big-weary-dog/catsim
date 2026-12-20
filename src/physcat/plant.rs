@@ -111,6 +111,9 @@ pub trait Plant {
     /// A pure torque impulse (N·m·s, world) applied across `bodies` over the next step, through the plant's
     /// external-force path.
     fn torque_impulse(&mut self, _bodies: &[usize], _impulse: Vec3) {}
+    /// The asked speed (m/s) and heading (rad, 0 faces -Z, turning towards -X) for the next steps. Plants that
+    /// have a controller of their own take it from the harness; this is for the ones that don't.
+    fn set_intent(&mut self, _speed: f32, _heading: f32) {}
     /// A steady force through `body`'s centre of mass, until set again, N.
     fn set_force(&mut self, body: usize, force: Vec3);
     /// The skeleton's bone transforms in body world space when the plant has more links than `BODY`

@@ -15,6 +15,12 @@ libs=$(printf '%s\n' "$msgs" | jq -r 'select(.reason == "compiler-artifact" and 
     | select(endswith(".so"))' | xargs -r -n 1 dirname | sort -u | paste -sd:)
 libs="$libs:$(rustc --print target-libdir)"
 
+# The learned walk (docs/play.md): the cat walks under the policy unless an engine or policy is named.
+case " $* " in
+    *" --physcat-policy "*|*" --physcat-engine "*) ;;
+    *) [ -f "$repo/assets/walk/policy.bin" ] && set -- --physcat --physcat-policy "$repo/assets/walk/policy.bin" "$@" ;;
+esac
+
 log="${TMPDIR:-/tmp}/catsim-play.log"
 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 BEVY_ASSET_ROOT="$repo" \
     LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \

@@ -71,6 +71,7 @@ pub mod bench {
     pub use crate::physcat::aba::solver::{Pad, Settings};
     pub use crate::physcat::body::{BODY, Body, Hinge, Segment, Stance};
     pub use crate::physcat::control::SegmentState;
+    pub use crate::physcat::learn::walk;
     pub use crate::physcat::muscle::{Command, Group, strength};
     pub use crate::physcat::plant::{AvianCat, Layout, Plant, Rig, avian_app, ground};
     pub use crate::physcat::{DROP_M, FRICTION, PHYSICS_HZ};
