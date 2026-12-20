@@ -21,8 +21,8 @@ use crate::physcat::clips::NextLevel;
 use crate::physcat::control::SegmentState;
 use crate::physcat::muscle::Command;
 use crate::physcat::plant::{BoxGround, Plant, ground};
-use crate::telemetry::record::GroundProbe;
 use crate::physcat::{DROP_M, PHYSICS_HZ};
+use crate::telemetry::record::GroundProbe;
 
 /// Physics steps per control step: the policy acts at 60 Hz.
 pub const DECIMATION: usize = 4;
@@ -274,13 +274,13 @@ impl Setup {
 }
 
 pub fn observe(
-setup: &Setup,
-cat: &mut AbaCat,
-phase: f64,
-last: &[f64],
-speed: f64,
-asked: impl Fn(DVec3) -> DVec2,
-out: &mut [f32],
+    setup: &Setup,
+    cat: &mut AbaCat,
+    phase: f64,
+    last: &[f64],
+    speed: f64,
+    asked: impl Fn(DVec3) -> DVec2,
+    out: &mut [f32],
 ) {
     let s = cat.aba.states();
     let (rear, front) = (setup.rear, setup.front);
@@ -359,8 +359,6 @@ pub fn activate(setup: &Setup, cat: &mut AbaCat, active: &mut [f64], a: &[f64]) 
     cat.drive(&cmds);
 }
 
-
-
 /// The trained actor: normalise (clamped to ±5), three ELU layers, a linear output. Its weights are a flat
 /// file (`tools/learn/export_walk.py`), so any checkpoint's actor can be dropped in by path.
 pub struct Policy {
@@ -414,7 +412,13 @@ impl Policy {
             let b = floats(&mut at, o)?;
             layers.push((i, o, w, b));
         }
-        Ok(Self { mean, std, stance, tau_s: tau_ms as f64 / 1000.0, layers })
+        Ok(Self {
+            mean,
+            std,
+            stance,
+            tau_s: tau_ms as f64 / 1000.0,
+            layers,
+        })
     }
 
     pub fn obs_len(&self) -> usize {
@@ -435,7 +439,13 @@ impl Policy {
         let last = self.layers.len() - 1;
         for (k, (i, o, w, b)) in self.layers.iter().enumerate() {
             let mut y: Vec<f32> = (0..*o)
-                .map(|r| b[r] + w[r * i..(r + 1) * i].iter().zip(&x).map(|(a, c)| a * c).sum::<f32>())
+                .map(|r| {
+                    b[r] + w[r * i..(r + 1) * i]
+                        .iter()
+                        .zip(&x)
+                        .map(|(a, c)| a * c)
+                        .sum::<f32>()
+                })
                 .collect();
             if k < last {
                 for v in &mut y {
@@ -509,10 +519,10 @@ impl LearnedCat {
                 .ok_or_else(|| format!("no 31-body link {}", s.name))?;
         }
         let d3 = |v: Vec3| v.as_dvec3();
-        let rear_offset = d3(body.segments[crate::physcat::body::REAR].origin)
-            - tree.links[setup.rear].origin;
-        let front_offset = d3(body.segments[crate::physcat::body::FRONT].origin)
-            - tree.links[setup.front].origin;
+        let rear_offset =
+            d3(body.segments[crate::physcat::body::REAR].origin) - tree.links[setup.rear].origin;
+        let front_offset =
+            d3(body.segments[crate::physcat::body::FRONT].origin) - tree.links[setup.front].origin;
         let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * cat.aba.settings.gravity;
         let n = setup.act_len();
         Ok(Self {
@@ -732,25 +742,37 @@ mod tests {
     fn shipped_policy_walks_on_the_game_plant() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin");
         let policy = Policy::load(&path).expect("the shipped policy");
-        let floor = Setup::at_stance(true, policy.stance).proto.aba.obstacles.clone();
+        let floor = Setup::at_stance(true, policy.stance)
+            .proto
+            .aba
+            .obstacles
+            .clone();
         let mut cat = LearnedCat::new(policy, 0.0, floor, NextLevel::default()).expect("a cat");
         let rear = |cat: &mut LearnedCat| cat.states()[crate::physcat::body::REAR].pos;
         let start = rear(&mut cat);
         cat.set_intent(0.4, 0.0);
-        let seconds = std::env::var("WALK_TEST_S").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0);
+        let seconds = std::env::var("WALK_TEST_S")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(60.0);
         let mut fell_at = None;
         for step in 0..(seconds * PHYSICS_HZ) as usize {
             cat.step();
             if step % 4 == 0 {
                 let (at, rot) = cat.setup.trunk(&mut cat.cat);
-                if (at.y < 0.6 * cat.setup.stand_height || (rot * DVec3::Y).y < 0.6) && fell_at.is_none() {
+                if (at.y < 0.6 * cat.setup.stand_height || (rot * DVec3::Y).y < 0.6)
+                    && fell_at.is_none()
+                {
                     fell_at = Some(step as f64 / PHYSICS_HZ);
                 }
             }
         }
         let end = rear(&mut cat);
         let along = f64::from(start.z - end.z);
-        eprintln!("walked {along:.2} m in {seconds} s, fell at {fell_at:?}, sideways {:.2}", end.x - start.x);
+        eprintln!(
+            "walked {along:.2} m in {seconds} s, fell at {fell_at:?}, sideways {:.2}",
+            end.x - start.x
+        );
         assert!(fell_at.is_none(), "fell at {fell_at:?} s");
         assert!(along > 0.25 * seconds, "walked {along} m");
     }

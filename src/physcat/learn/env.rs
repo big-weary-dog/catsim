@@ -30,13 +30,8 @@ use std::io::{BufWriter, Read, Write};
 use avian3d::prelude::{Friction, SimpleCollider};
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::*;
-use catsim::bench::walk::{
-    DECIMATION, EPISODE, FLOOR_M, Setup, activate, gait, observe,
-};
-use catsim::bench::{
-    AbaCat, BODY, PHYSICS_HZ, Plant,
-};
-
+use catsim::bench::walk::{DECIMATION, EPISODE, FLOOR_M, Setup, activate, gait, observe};
+use catsim::bench::{AbaCat, BODY, PHYSICS_HZ, Plant};
 
 /// Reward terms the trainer weights.
 const TERMS: [&str; 18] = [
@@ -85,7 +80,6 @@ impl Rng {
         2.0 * self.next() - 1.0
     }
 }
-
 
 /// The asked heading from `at`: to goal `goal` of `goals`, else the start's (−Z).
 fn asked_at(goals: &[DVec2], goal: usize, at: DVec3) -> DVec2 {
@@ -228,7 +222,15 @@ impl Env {
     fn obs(&mut self, setup: &Setup, out: &mut [f32]) {
         let (goals, goal) = (&self.goals, self.goal);
         let asked = |at: DVec3| asked_at(goals, goal, at);
-        observe(setup, &mut self.cat, self.phase, &self.last, self.speed, asked, out);
+        observe(
+            setup,
+            &mut self.cat,
+            self.phase,
+            &self.last,
+            self.speed,
+            asked,
+            out,
+        );
     }
 
     /// One control step; returns the reward terms and (terminated, truncated).
@@ -733,4 +735,3 @@ fn par_step(
         }
     });
 }
-

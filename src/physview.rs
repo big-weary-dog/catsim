@@ -33,9 +33,9 @@ use crate::cat::{Cat, CatBones, mesh};
 use crate::input::{CatInput, InputSystems, ViewYaw, stick_world};
 use crate::physcat::aba::world::Obstacle;
 use crate::physcat::body::{BODY, FORE_PAW_RADIUS_M, REAR};
-use crate::physcat::learn::walk::Policy;
 use crate::physcat::clips::{GetupHandle, NextLevel};
 use crate::physcat::control::{Intent, SegmentState, paw_centre};
+use crate::physcat::learn::walk::Policy;
 use crate::physcat::plant::{BoxGround, ENGINE_ENV, ENGINE_FLAG, Engine, Layout};
 use crate::physcat::{DROP_M, Live, PHYSICS_HZ, WALK_MPS, gains, standing};
 use crate::telemetry::record::GroundProbe;
@@ -112,9 +112,18 @@ impl Plugin for PhysViewPlugin {
                 .starting_at(Vec3::new(0.0, 0.3, 0.0), 0.0)
                 .following()
                 .with_inputs(vec![
-                    ScriptedInput { move_dir: Vec2::Y, ..ScriptedInput::at(1.0) },
-                    ScriptedInput { move_dir: Vec2::new(-1.0, 1.0).normalize(), ..ScriptedInput::at(5.0) },
-                    ScriptedInput { move_dir: Vec2::new(-1.0, 0.0), ..ScriptedInput::at(7.0) },
+                    ScriptedInput {
+                        move_dir: Vec2::Y,
+                        ..ScriptedInput::at(1.0)
+                    },
+                    ScriptedInput {
+                        move_dir: Vec2::new(-1.0, 1.0).normalize(),
+                        ..ScriptedInput::at(5.0)
+                    },
+                    ScriptedInput {
+                        move_dir: Vec2::new(-1.0, 0.0),
+                        ..ScriptedInput::at(7.0)
+                    },
                 ]),
         )
         // Standing on `ledge-1`'s edge, its fore paws just over it, framed from the side.
@@ -495,7 +504,12 @@ fn switch(
                     let policy = Policy::load(&path).unwrap_or_else(|e| panic!("{e}"));
                     let (live, next) =
                         Live::learned(policy, &layout).unwrap_or_else(|e| panic!("{e}"));
-                    (live, next, None, format!("learned walk from {}", path.display()))
+                    (
+                        live,
+                        next,
+                        None,
+                        format!("learned walk from {}", path.display()),
+                    )
                 }
                 None => {
                     let (live, next, getup) = Live::on31(gains(), &layout);
@@ -667,7 +681,15 @@ fn carry_cat(
     mut live: NonSendMut<LiveCat>,
     mut cats: Query<(&mut Transform, Option<&mut LinearVelocity>), With<Cat>>,
 ) {
-    let (Some(_), Some(Body { live, learned: true, .. })) = (view.root, live.0.as_mut()) else {
+    let (
+        Some(_),
+        Some(Body {
+            live,
+            learned: true,
+            ..
+        }),
+    ) = (view.root, live.0.as_mut())
+    else {
         return;
     };
     let Ok((mut cat, velocity)) = cats.single_mut() else {
@@ -776,14 +798,27 @@ mod tests {
         app.update();
         let intent = app.world().resource::<PhysView>().intent;
         assert!(intent.speed > 0.0);
-        assert!((intent.heading + std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{}", intent.heading);
+        assert!(
+            (intent.heading + std::f32::consts::FRAC_PI_2).abs() < 1e-5,
+            "{}",
+            intent.heading
+        );
         // Released keys keep the heading and ask no speed.
         app.world_mut().resource_mut::<CatInput>().move_dir = Vec2::ZERO;
         app.update();
         assert_eq!(app.world().resource::<PhysView>().intent.speed, 0.0);
-        let policy = Policy::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin")).unwrap();
-        let floor = crate::physcat::learn::walk::Setup::at_stance(true, policy.stance).proto.aba.obstacles.clone();
-        let mut cat = crate::physcat::learn::walk::LearnedCat::new(policy, 0.0, floor, NextLevel::default()).unwrap();
+        let policy = Policy::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
+        )
+        .unwrap();
+        let floor = crate::physcat::learn::walk::Setup::at_stance(true, policy.stance)
+            .proto
+            .aba
+            .obstacles
+            .clone();
+        let mut cat =
+            crate::physcat::learn::walk::LearnedCat::new(policy, 0.0, floor, NextLevel::default())
+                .unwrap();
         for _ in 0..240 {
             cat.set_intent(0.4, -std::f32::consts::FRAC_PI_2);
             cat.step();
