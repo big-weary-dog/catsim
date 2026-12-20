@@ -1,7 +1,7 @@
 """Replay check of library clips: each clip's poses through `tools/gpu-learn/exam_measures.py`, judged against
 the published bands for its skill.
 
-    python tools/motion-data/mann/exam.py <library dir> [--skills walk,trot] [--jobs 8] [--model <model.json>]
+    python tools/motion-data/mann/exam.py <library dir> [--skills walk,trot] [--jobs 1] [--model <model.json>]
 
 Per clip, exam_measures runs unchanged with its env and policy swapped for a replay of the clip
 (`tools/track/ref_exam.py`'s replay, one cat, the clip played once from its first frame; a paw is loaded while
@@ -291,7 +291,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("library")
     ap.add_argument("--skills", default="")
-    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--model", default=os.environ.get("GPU_CAT_MODEL31", os.path.join(ROOT, ".scratch", "gpu31",
                                                                                          "model.json")))
     a = ap.parse_args()
@@ -303,12 +303,20 @@ def main():
     os.makedirs(od, exist_ok=True)
     allp = os.path.join(a.library, "exam.json")
     results = {r["name"]: r for r in (json.load(open(allp))["clips"] if os.path.exists(allp) else [])}
-    with Pool(a.jobs, initializer=_init, initargs=(a.model,)) as pool:
-        for r in pool.imap_unordered(check, paths):
-            json.dump(r, open(os.path.join(od, r["name"] + ".json"), "w"), indent=1)
-            results[r["name"]] = {k: r[k] for k in ("name", "skill", "speed_mps", "seconds", "in_band",
-                                                    "rows_in_band", "rows")}
-            results[r["name"]]["failed"] = [x["measure"] for x in r["table"] if not x["in_band"]]
+    # Serial by default: a 12-worker pool hung (every worker idle) on a full run; one clip takes under a second.
+    if a.jobs > 1:
+        pool = Pool(a.jobs, initializer=_init, initargs=(a.model,))
+        it = pool.imap_unordered(check, paths)
+    else:
+        _init(a.model)
+        pool, it = None, map(check, paths)
+    for r in it:
+        json.dump(r, open(os.path.join(od, r["name"] + ".json"), "w"), indent=1)
+        results[r["name"]] = {k: r[k] for k in ("name", "skill", "speed_mps", "seconds", "in_band",
+                                                "rows_in_band", "rows")}
+        results[r["name"]]["failed"] = [x["measure"] for x in r["table"] if not x["in_band"]]
+    if pool is not None:
+        pool.close()
     clips = sorted(results.values(), key=lambda x: x["name"])
     json.dump({"clips": clips}, open(allp, "w"), indent=1)
     with open(os.path.join(a.library, "exam.md"), "w") as f:

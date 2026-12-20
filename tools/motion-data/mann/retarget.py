@@ -15,8 +15,9 @@ Per BVH file (60 Hz, cm, Y up):
    percentile over the file) and moving slower than `STILL_CM_S`; runs shorter than 3 frames are dropped.
 3. Targets, all following the dog's heading:
    - the pelvis at the dog's hip midpoint (scaled), turned as the dog's pelvis (Hips -> Spine1, UpLeg L -> R)
-     turns away from its quiet-stance pitch; the front thorax turned as the dog's chest (Spine1 -> Neck,
-     Arm L -> R), the head as the dog's (Head -> Head_end); the tail's points swung by the dog tail's direction
+     turns away from its quiet-stance pitch; the withers (scapula pivots) where the cat's rest back, turned with
+     that pelvis, puts them once swung as the dog's hip -> withers line swings against its pelvis (the back's
+     bend); the front thorax turned as the dog's chest (Spine1 -> Neck, Arm L -> R), the head as the dog's (Head -> Head_end); the tail's points swung by the dog tail's direction
      against the pelvis;
    - each paw at the cat girdle's midpoint plus the dog paw's offset from its own girdle midpoint, scaled by
      that limb's ratio, but across the girdle scaled so the dog's median step width becomes the cat's
@@ -76,7 +77,7 @@ _WALK = json.load(open(os.path.join(ROOT, "assets", "reference", "cat-reference.
 CAT_WIDTH = {"F": sum(_WALK["step_width_m"]["fore"]) / 2, "H": sum(_WALK["step_width_m"]["hind"]) / 2}
 TAIL = ["tail_%d" % i for i in range(2, 7)]
 # Target weights (per m of position error, per rad of orientation error).
-W = {"paw_stance": 60.0, "paw_swing": 20.0, "mid": 3.0, "pelvis_pos": 30.0, "pelvis_rot": 3.0, "chest_rot": 2.0,
+W = {"paw_stance": 60.0, "paw_swing": 20.0, "mid": 3.0, "pelvis_pos": 30.0, "withers": 10.0, "pelvis_rot": 3.0, "chest_rot": 2.0,
      "head_rot": 1.0, "head_pos": 3.0, "tail": 1.0, "rest": 0.15, "prev": 0.3}
 
 
@@ -205,6 +206,27 @@ class Cat(walkref.Ref):
         return self.d.xmat[self.bid(name)].reshape(3, 3).copy()
 
 
+def swing_from(u0, u):
+    """The smallest rotations taking unit vector u0 to the unit vectors u (T, 3)."""
+    out = np.broadcast_to(np.eye(3), (len(u), 3, 3)).copy()
+    for t, v in enumerate(u):
+        ax = np.cross(u0, v)
+        sa, ca = np.linalg.norm(ax), float(u0 @ v)
+        if sa > 1e-9:
+            ax = ax / sa
+            K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+            out[t] = np.eye(3) + sa * K + (1 - ca) * K @ K
+    return out
+
+
+def in_frame(F, v):
+    """Unit vectors v (T, 3) in the frames F (T, 3, 3), and their median direction."""
+    u = np.einsum("tji,tj->ti", F, v)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    u0 = np.median(u, 0)
+    return u, u0 / np.linalg.norm(u0)
+
+
 def rotvec(R):
     """Axis-angle vector of a rotation matrix."""
     c = np.clip((np.trace(R) - 1) / 2, -1, 1)
@@ -248,6 +270,9 @@ def solve(cat, T, q0, iters=8):
         rows.append(W["pelvis_pos"] * 0.5 * (cat.jac_point(cat.bid("femur_l"), d.xpos[cat.bid("femur_l")].copy())
                                              + cat.jac_point(cat.bid("femur_r"), d.xpos[cat.bid("femur_r")].copy())))
         res.append(W["pelvis_pos"] * (T["hip"] - hip))
+        wl, wr = d.xpos[cat.bid("scapula_l")].copy(), d.xpos[cat.bid("scapula_r")].copy()
+        rows.append(W["withers"] * 0.5 * (cat.jac_point(cat.bid("scapula_l"), wl) + cat.jac_point(cat.bid("scapula_r"), wr)))
+        res.append(W["withers"] * (T["withers"] - 0.5 * (wl + wr)))
         point(cat.bid("head"), d.xpos[cat.bid("head")].copy(), T["head_pos"], W["head_pos"])
         for name, key in (("pelvis", "pelvis_rot"), ("thorax_2", "chest_rot"), ("head", "head_rot")):
             b = cat.bid(name)
@@ -350,7 +375,12 @@ def retarget_file(cat, path, dref):
     Rc = Fc @ rotx(-np.full(n, pit["chest"]))
     Rh = Fh @ rotx(-np.full(n, pit["head"]))
     # Cat girdle midpoints at the target pelvis pose.
-    sho_cat = T_hip + np.einsum("tij,j->ti", Rp, cat.sho_mid0 - cat.hip_mid0)
+    # The cat's withers (scapula pivots' midpoint): its rest offset from the hips, turned with the pelvis and then
+    # swung as the dog's hip -> withers line swings in its pelvis frame away from that line's median (the back's
+    # bend), so the fore paws are placed from where the dog's shoulders are, not where a rigid trunk would be.
+    u, u0 = in_frame(Fp, shom_w - hipm_w)
+    Rb = swing_from(u0, u)
+    sho_cat = T_hip + np.einsum("tij,tjk,k->ti", Rp, Rb, cat.sho_mid0 - cat.hip_mid0)
     out_paw, out_mid, out_low = {}, {}, {}
     lat = {}
     for leg in LEGS:
@@ -395,23 +425,12 @@ def retarget_file(cat, path, dref):
     # Head joint: the cat shoulder midpoint plus the dog's shoulder-to-head vector, scaled by the hind ratio.
     T_head = sho_cat + s_h * (world(g("Head")) - shom_w)
     # Tail: the cat's rest tail turned with the dog tail's direction against its pelvis.
-    td = world(g("Tail1_end")) - world(g("Tail"))
-    td_p = np.einsum("tji,tj->ti", Fp, td)  # in the dog pelvis frame
-    td0 = np.median(td_p / np.linalg.norm(td_p, axis=1, keepdims=True), 0)
-    td0 /= np.linalg.norm(td0)
+    u, u0 = in_frame(Fp, world(g("Tail1_end")) - world(g("Tail")))
+    Rt = swing_from(u0, u)
     tails = []
     for t in range(n):
-        v = td_p[t] / np.linalg.norm(td_p[t])
-        ax = np.cross(td0, v)
-        sa, ca = np.linalg.norm(ax), float(td0 @ v)
-        if sa < 1e-9:
-            Rt = np.eye(3)
-        else:
-            ax = ax / sa
-            K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
-            Rt = np.eye(3) + sa * K + (1 - ca) * K @ K
         base = T_hip[t] + Rp[t] @ (cat.rest["tail_1"] - cat.hip_mid0)
-        tails.append([base + Rp[t] @ Rt @ (cat.rest[nm] - cat.rest["tail_1"]) for nm in TAIL])
+        tails.append([base + Rp[t] @ Rt[t] @ (cat.rest[nm] - cat.rest["tail_1"]) for nm in TAIL])
     # IK, frame by frame, warm-started.
     q = np.zeros(cat.m.nq)
     q[3] = 1.0
@@ -422,7 +441,7 @@ def retarget_file(cat, path, dref):
         T = {"paw": {leg: tgt[leg][t] for leg in LEGS},
              "w_paw": {leg: W["paw_stance"] if C[t, k] else W["paw_swing"] for k, leg in enumerate(LEGS)},
              "mid": {leg: out_mid[leg][t] for leg in LEGS}, "low": {leg: out_low[leg][t] for leg in DOG_LOW},
-             "hip": T_hip[t], "pelvis": Rp[t], "thorax_2": Rc[t], "head": Rh[t], "head_pos": T_head[t],
+             "hip": T_hip[t], "withers": sho_cat[t], "pelvis": Rp[t], "thorax_2": Rc[t], "head": Rh[t], "head_pos": T_head[t],
              "tail": tails[t]}
         q = solve(cat, T, q, iters=20 if t == 0 else 10)
         Q[t] = q

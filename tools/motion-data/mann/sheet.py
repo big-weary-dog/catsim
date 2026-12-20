@@ -2,7 +2,7 @@
 
     python tools/motion-data/mann/sheet.py <clip.json> [...] --out <dir> [--model <model.json>]
 
-One PNG per clip (`<name>.png`): a side-view strip of the cat at 10 evenly spaced frames, seen from its left in its own heading frame
+One PNG per clip (`<name>.png`): two side-view rows of the cat at 10 evenly spaced frames, seen from its left in its own heading frame
 (near-side legs dark, stance paws filled),
 a top view of the paw prints and the pelvis path, the four paws' heights over time with the planted runs
 shaded, and the pelvis height, trunk pitch and nose-down angle. The poses come from the clip's root and hinges
@@ -56,11 +56,11 @@ def draw(ref, path, out):
     d = json.load(open(path))
     F, H, meta = d["frames"], d["hinges"], d["meta"]
     n = len(F)
-    fig = plt.figure(figsize=(18, 11))
-    gs = fig.add_gridspec(4, 10, height_ratios=[1.3, 1.1, 1, 1])
+    fig = plt.figure(figsize=(18, 15))
+    gs = fig.add_gridspec(5, 10, height_ratios=[1.4, 1.4, 1.1, 1, 1])
     picks = np.linspace(0, n - 1, 10).round().astype(int)
     for c, k in enumerate(picks):
-        ax = fig.add_subplot(gs[0, c])
+        ax = fig.add_subplot(gs[c // 5, 2 * (c % 5):2 * (c % 5) + 2])
         segs, paws = pose(ref, F[k], H)
         # Seen from the cat's left, in its heading frame (forward to the right).
         o = np.array(F[k]["root_pos"])
@@ -80,10 +80,10 @@ def draw(ref, path, out):
         ax.set_ylim(-0.02, 0.42)
         ax.set_aspect("equal")
         ax.set_xticks([])
-        ax.set_yticks([] if c else [0, 0.2, 0.4])
+        ax.set_yticks([] if c % 5 else [0, 0.2, 0.4])
         ax.set_title(f"{k / meta['hz']:.2f} s", fontsize=8)
     # Top view: pelvis path and paw positions (stance frames only).
-    ax = fig.add_subplot(gs[1, :4])
+    ax = fig.add_subplot(gs[2, :4])
     R = np.array([f["root_pos"] for f in F])
     ax.plot(R[:, 0], -R[:, 2], color="k", lw=1, label="pelvis")
     P = np.array([f["paws"] for f in F])
@@ -94,7 +94,7 @@ def draw(ref, path, out):
     ax.set_title("top view: pelvis path, planted paws (m; forward up)", fontsize=9)
     ax.legend(fontsize=7, loc="best")
     # Footfall diagram.
-    ax = fig.add_subplot(gs[1, 4:])
+    ax = fig.add_subplot(gs[2, 4:])
     t = np.arange(n) / meta["hz"]
     for j, leg in enumerate(walkref.LEGS):
         ax.fill_between(t, j + 0.1, j + 0.9, where=S[:, j], color=COL[leg], step="mid")
@@ -102,13 +102,13 @@ def draw(ref, path, out):
     ax.set_yticklabels(walkref.LEGS)
     ax.set_xlim(0, t[-1])
     ax.set_title("planted (stance) per paw", fontsize=9)
-    ax = fig.add_subplot(gs[2, :])
+    ax = fig.add_subplot(gs[3, :])
     for j, leg in enumerate(walkref.LEGS):
         ax.plot(t, 1000 * (P[:, j, 1] - ref.paw_r[leg]), color=COL[leg], lw=1, label=leg)
     ax.set_ylabel("paw height, mm")
     ax.set_xlim(0, t[-1])
     ax.legend(fontsize=7, ncol=4)
-    ax = fig.add_subplot(gs[3, :])
+    ax = fig.add_subplot(gs[4, :])
     ax.plot(t, 1000 * R[:, 1], color="k", label="pelvis height, mm")
     ax2 = ax.twinx()
     ax2.plot(t, [f["trunk_pitch_deg"] for f in F], color="tab:green", label="trunk pitch, deg (+ nose up)")
