@@ -31,6 +31,7 @@ constraint: every torque is already boxed at its Hill cap, and a muscle at its c
 use. Measured before resets, so a world's last step counts.
 """
 
+import json
 import math
 import os
 import sys
@@ -41,6 +42,7 @@ import warp as wp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim  # noqa: E402
+from exam_measures import back_points, back_shape  # noqa: E402
 
 DEV = sim.DEV
 DECIMATION = 4
@@ -79,7 +81,28 @@ NECK_MAX = tuple(math.radians(x) for x in (15.0, 10.0))
 TURN_S = 1.0
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
-         "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap"]
+         "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap",
+         "paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise"]
+TRACK = TERMS[-5:]
+# Tracking toward the published walk (exp kernels, each in [0, 1], 1 on target; rewarded by the stage's weights
+# of the same names, 0 by default). `paw_width`: each loaded paw's lateral offset, across the asked heading, from
+# its girdle's midline (pelvis or front thorax link origin) against half `gaits.walk.step_width_m` (fore, hind;
+# the band's middle); `swing_cap`: each paw off the floor, its lowest point's height over `paw_clearance_m`;
+# `pitch_track`: the trunk line's pitch about its stride mean (an EMA over a stride period) against
+# `cat-gait-angles.json` walk trunk_pitch at the clock's LH phase; `back_dip`, `back_rise`: the back line's dip
+# at the withers and rise over the loin (`exam_measures.back_shape`) against `body_shape.measures` (their values).
+REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "reference")
+_REF = json.load(open(os.path.join(REF, "cat-reference.json")))
+_WALK = _REF["gaits"]["walk"]
+PAW_HALF = tuple(0.25 * sum(_WALK["step_width_m"][k]) for k in ("fore", "fore", "hind", "hind"))  # LF RF LH RH
+PAW_HALF_SIGMA = 0.04  # m; `--paw-sigma-mm` sets it per run
+CLEARANCE = _WALK["paw_clearance_m"]["value"]
+CLEARANCE_SIGMA = 0.04
+PITCH_CURVE = json.load(open(os.path.join(REF, "cat-gait-angles.json")))["gaits"]["walk"]["joints"]["trunk_pitch"]
+PITCH_SIGMA = math.radians(PITCH_CURVE["sd"][0])
+_SHAPE = _REF["body_shape"]["measures"]
+BACK_DIP = (_SHAPE["back_dip_at_withers_m"]["value"], 0.006)  # target, kernel width, m
+BACK_RISE = (_SHAPE["back_rise_over_loin_m"]["value"], 0.01)
 SCRATCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".scratch")
 # The exporter's model (`catsim-gpu-export [--body 31] model`): `GPU_CAT_MODEL`, or `GPU_CAT_MODEL31` with
 # `--body 31`, else the scratch copies.
@@ -154,6 +177,7 @@ class Envs:
         # (1.5 mm) keeps the limb capsules off the ABA's floor.
         self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
         self.clear_m = arg(extra, "--clear-mm", CLEAR_MIN * 1000.0) / 1000.0
+        self.paw_sigma = arg(extra, "--paw-sigma-mm", PAW_HALF_SIGMA * 1000.0) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
         self.speeds = pair(extra, "--speeds")
         self.speed_hold = pair(extra, "--speed-hold")
@@ -274,6 +298,14 @@ class Envs:
         self.reached = torch.zeros(n, dtype=torch.long, device=DEV)
         self.course_xz = torch.full((n, max(self.course_len, 1), 2), math.nan, device=DEV)
         self.speed_until = torch.full((n,), 2 ** 62, dtype=torch.long, device=DEV)
+        # Tracking terms: paw radii, the back line's points, the pitch curve and each env's stride-mean pitch.
+        self.paw_r = torch.tensor([paws[l][3] for l in self.paw_link], device=DEV)
+        self.paw_half = torch.tensor(PAW_HALF, device=DEV)
+        bp = back_points(L)
+        self.back_link = [i for i, _ in bp]
+        self.back_off = torch.tensor(np.array([o for _, o in bp]), device=DEV, dtype=torch.float32)
+        self.pitch_curve = torch.tensor(np.radians(PITCH_CURVE["mean"]), device=DEV, dtype=torch.float32)
+        self.pitch_mean = z(n)
 
     # --- helpers ---------------------------------------------------------------------------------------
     def _u(self, *shape):
@@ -577,12 +609,40 @@ class Envs:
         self.stance_t = stance_t
         self.air = torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl)
         self.was_down = down
+        # Tracking toward the published walk (`TERMS`' last five).
+        lat_ax = torch.stack([-dz, torch.zeros_like(dx), dx], 1)
+        paw_p = []
+        for leg, link in enumerate(self.paw_link):
+            p, q = c.body(link)
+            paw_p.append(p + rot(q, self.paw_off[leg].expand_as(p)))
+        paw_p = torch.stack(paw_p, 1)
+        mid = torch.stack([a1, a1, a0, a0], 1)
+        lat = ((paw_p - mid) * lat_ax.unsqueeze(1)).sum(-1).abs()
+        k_w = torch.exp(-((lat - self.paw_half) / self.paw_sigma) ** 2)
+        nd = down.float().sum(1)
+        paw_width = torch.where(nd > 0, (k_w * down).sum(1) / nd.clamp(min=1), torch.zeros_like(nd))
+        over = (paw_p[..., 1] - self.paw_r - CLEARANCE).clamp(min=0)
+        k_c = torch.exp(-(over / CLEARANCE_SIGMA) ** 2)
+        ns = (~down).float().sum(1)
+        swing_cap = torch.where(ns > 0, (k_c * ~down).sum(1) / ns.clamp(min=1), torch.ones_like(ns))
+        self.pitch_mean = torch.where(self.t == 1, pitch,
+                                      self.pitch_mean + (pitch - self.pitch_mean) * (self.dt_ctrl / period[:, 0]).clamp(max=1.0))
+        want = self.pitch_curve[(self.phase * (len(self.pitch_curve) - 1)).round().long()]
+        pitch_track = torch.exp(-((pitch - self.pitch_mean - want) / PITCH_SIGMA) ** 2)
+        bpts = []
+        for link, off_b in zip(self.back_link, self.back_off):
+            p, q = c.body(link)
+            bpts.append(p + rot(q, off_b.expand_as(p)))
+        dip, rise = back_shape(torch.stack(bpts, 1))
+        back_dip = torch.exp(-((dip - BACK_DIP[0]) / BACK_DIP[1]) ** 2)
+        back_rise = torch.exp(-((rise - BACK_RISE[0]) / BACK_RISE[1]) ** 2)
+        self.back_mm = (dip * 1000.0, rise * 1000.0)
         fwd = a1 - a0
         heading = (dx * fwd[:, 0] + dz * fwd[:, 2]) / torch.clamp(torch.hypot(fwd[:, 0], fwd[:, 2]), min=1e-9)
         reached = self._reach(at, fwd).float() if self.goal_range is not None else torch.zeros_like(vx)
         terms = torch.stack([vx, vz, height, up, power, rate, w1[:, 1], sat, ok, self.v_ask, slip, air, heading,
                              stance_speed, swing_load, reached, touch.float(),
-                             torch.zeros_like(vx)], 1)
+                             torch.zeros_like(vx), paw_width, swing_cap, pitch_track, back_dip, back_rise], 1)
         self.checked += self.n * H * self.subs
         self.steps += self.n
         fallen = (height < 0.6) | (up < 0.6) | ~torch.isfinite(at).all(1)

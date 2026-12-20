@@ -17,7 +17,10 @@ through their `train.Envs`), read every control step from the link poses (`Envs.
   both inside `checks` walk_LF_phase and walk_RH_phase, and the pelvis's vertical peak-to-peak in a stride (its
   origin, the hip; each LH stride's range after removing the stride's straight trend, median) against
   walk_com_bob_pp;
-- the back's shape, not counted: the walk prior's sagittal angles (`tools/motion-data/features.py`) of the trunk
+- the back's line against `body_shape.measures` back_dip_at_withers_m and back_rise_over_loin_m (`back_shape`,
+  median, mm): its points (`back_points`) are the lumbar and front-thorax link origins, a mid-thorax point and the
+  withers (the scapulae's dorsal pivots), measured across the sacrum-withers chord;
+- the back's sagittal angles, not counted: the walk prior's sagittal angles (`tools/motion-data/features.py`) of the trunk
   line and the five spine segments, mean and 5–95 % range, degrees, against walk_spine_pitch_pp (5°).
 
     python exam_measures.py <ckpt> --env-args "..." [--model <exporter model.json>]
@@ -54,6 +57,44 @@ def rot(q, v):
     u, w = q[..., :3], q[..., 3:4]
     t = 2.0 * np.cross(u, v)
     return v + w * t + np.cross(u, t)
+
+
+def back_points(links):
+    """The back line's points as (link index, offset in the link's rest axes), sacrum first, withers last:
+    the lumbar and front-thorax link origins, a mid-thorax point on the rest line from the front thorax to the
+    withers, and the withers (the scapulae's dorsal pivots, midline). `links` is the exporter model's."""
+    idx = {l["name"]: i for i, l in enumerate(links)}
+    o = {n: np.array(links[idx[n]]["origin"], float) for n in idx}
+    t2 = o["thorax_2"]
+    wit = 0.5 * (o["scapula_l"] + o["scapula_r"])
+    wit[0] = 0.0
+    t1 = o["thorax_1"]
+    mid = t1 + (wit - t1) * (t2[2] - t1[2]) / (wit[2] - t1[2])
+    pts = [(idx[n], np.zeros(3)) for n in ("lumbar_1", "lumbar_2", "lumbar_3", "thorax_1")]
+    return pts + [(idx["thorax_2"], mid - t2), (idx["thorax_2"], wit - t2)]
+
+
+def back_shape(p):
+    """(dip at the withers, rise over the loin), m, from back points p (..., k, 3), sacrum first, withers
+    last, Y up (`cat-reference.json` body_shape): each point's height above the sacrum-withers chord (across
+    it, in its vertical plane); the dip is the deepest point under it in the front 40 % (negative: none, the
+    back humps there), the rise the highest over it in the rear 60 %. numpy or torch."""
+    s, w = p[..., :1, :], p[..., -1:, :]
+    c = w - s
+    cc = (c * c).sum(-1)
+    t = ((p - s) * c).sum(-1) / cc
+    off = p - s - t[..., None] * c
+    up = -c[..., 1:2] * c / cc[..., None]  # world up minus its part along the chord
+    up[..., 1] += 1.0
+    up = up / ((up * up).sum(-1)[..., None] ** 0.5)
+    h = (off * up).sum(-1)[..., 1:-1]
+    t = t[..., 1:-1]
+    big = 1.0
+    dip = (-h - big * (t < 0.6)).max(-1)
+    rise = (h - big * (t >= 0.6)).max(-1)
+    dip = dip.values if hasattr(dip, "values") else dip
+    rise = rise.values if hasattr(rise, "values") else rise
+    return dip, rise
 
 
 def main():
@@ -99,12 +140,19 @@ def main():
     downs, pelvis, backs = [], [], []
     pts = prior.PlantPoints(model, list(range(len(model["links"]))), "cpu")
     back = [features.NAMES.index(x) for x in ["trunk_pitch"] + [f"spine_{i}" for i in range(1, 6)]]
+    bp = back_points(model["links"])
+    bp_link = [i for i, _ in bp]
+    bp_off = np.array([o for _, o in bp])
+    dips, rises = [], []
     for t in range(steps):
         pose = envs.pose()
         pelvis.append(pose[:, names.index("pelvis"), 1])
         pt = torch.tensor(pose)
         f = features.sagittal_angles(pts(pt[..., :3], torch.cat([pt[..., 6:], pt[..., 3:6]], -1))).numpy()
         backs.append(np.degrees(f[alive][:, back]))
+        dip, rise = back_shape(pose[:, bp_link, :3] + rot(pose[:, bp_link, 3:], bp_off[None]))
+        dips.append(dip[alive])
+        rises.append(rise[alive])
         q_h = pose[:, head, 3:]
         fwd = pose[:, front, :3] - pose[:, rear, :3]
         hf = fwd * np.array([1.0, 0.0, 1.0])
@@ -156,6 +204,7 @@ def main():
 
     ref = json.load(open(REF))
     chk = {c["id"]: c for c in ref["checks"]}
+    shape = ref["body_shape"]["measures"]
     D, P = np.array(downs), np.array(pelvis)
     phase = footfall_phase(D, t_fall, dt)
     bob = []
@@ -191,6 +240,10 @@ def main():
         "literature_in_band": sum(int(v["in_band"]) for v in lit.values()),
         "back_deg": {x: {"mean": round(float(B[:, i].mean()), 1), "p5_95": [q(B[:, i], 5), q(B[:, i], 95)]}
                      for i, x in enumerate(["trunk_pitch"] + [f"spine_{i}" for i in range(1, 6)])},
+        "back_shape_mm": {"dip_at_withers": round(1000 * float(np.median(np.concatenate(dips))), 1),
+                          "rise_over_loin": round(1000 * float(np.median(np.concatenate(rises))), 1),
+                          "band_dip": [1000 * x for x in shape["back_dip_at_withers_m"]["range"]],
+                          "band_rise": [1000 * x for x in shape["back_rise_over_loin_m"]["range"]]},
     }
     print(json.dumps(out))
 
