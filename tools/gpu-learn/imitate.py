@@ -2,23 +2,28 @@
 Reinforcement Learning of Physics-Based Character Skills", ACM TOG 37(4)): whole-pose tracking terms and
 reference state initialisation.
 
-The reference (`tools/track/walk-ref.json` on track-ref's branch; `--imitate <file>` in the env's args) is one
-seamless stride on the env's gait clock at 60 Hz: the pelvis's pose and every hinge's angle and rate per frame,
-and the paw centres. It is read at the env's clock phase (so its timing follows the asked speed: rates scale by
-the clock's frequency over the reference's) in the cat's own heading frame (yaw removed: the cat walks to goals
-in any direction).
+The reference (`walk-ref-headtail.json` in the fleet's baselines: track-ref's stride with #171's measured head,
+neck and spine curves; `--imitate <file>` in the env's args) is one seamless stride on the env's gait clock at
+60 Hz: the pelvis's pose and every hinge's angle and rate per frame, and the paw centres. It is read at the env's
+clock phase (so its timing follows the asked speed: the clock runs at the game's stride frequency for that speed,
+and rates scale by it over the reference's) in the cat's own heading frame (yaw removed: the cat walks to goals
+in any direction). Its stride length is the reference's at every speed: below 0.553 m/s its stance paws sweep
+faster than the body moves (0.30 m/s at an asked 0.2). Scaling the fore-aft limb hinges about their means to
+shorten it sinks the stance paw up to 20 mm into the floor at 0.2 m/s, so a shorter stride needs a retarget (IK).
 
-The four kernels, each in [0, 1] and 1 on the reference (DeepMimic's eq. 5-8). Their scales are set so that c7c
-it8200's walk scores 0.25-0.3 on pose and paw (the paper's paw scale, 40; pose and rate scaled together by 0.3):
-the paper's pose scale and its paw scale times (0.9 m / 0.2 m)^2 for the cat's leg gave c7c 0.02 pose and 0.0004
-paw, flat for a warm start.
+The four kernels, each in [0, 1] and 1 on the reference (DeepMimic's eq. 5-8). Their scales are set so that the
+first round's best from-scratch imitation walk (f8h6s it1410, on the Rust env at 0.553 m/s, every hinge but the
+tail at weight 1) scores about 0.6-0.7 on each, so each still pays for getting closer. The first round's
+scales, set on c7c's warm start, left f8h6s's rate kernel flat (0.007) and its paw and pelvis-height kernels
+saturated (0.85, 0.98): its pelvis bobbed 29 mm (the reference 15) and its hind landed with a one-step jolt that
+unloaded the other hind paw in late stance (a re-tap at every hind touchdown), at no cost in reward.
 
 - pose: exp(-0.6 sum_j w_j dq_j^2), every hinge's angle error and the pelvis's tilt (its rotation with the yaw
-  removed, the angle between the two); limb hinges and the tilt weigh 1, the spine, neck, head and tail
-  `AXIAL_W` (the reference holds them at placeholders);
-- vel: exp(-0.03 sum_j w_j dqd_j^2), the hinge rates, same weights;
-- paw: exp(-40 sum_e |dp_e|^2), each paw centre from the pelvis, in the heading frame (m);
-- root: exp(-800 dh^2), the pelvis's height (m).
+  removed, the angle between the two); every hinge and the tilt weigh 1 but the tail, `TAIL_W` (its curve is
+  still a placeholder);
+- vel: exp(-0.003 sum_j w_j dqd_j^2), the hinge rates, same weights;
+- paw: exp(-100 sum_e |dp_e|^2), each paw centre from the pelvis, in the heading frame (m);
+- root: exp(-20000 dh^2), the pelvis's height (m).
 
 The reward mixes them as the paper does (0.65, 0.1, 0.15, 0.1; `MIX`).
 """
@@ -28,9 +33,8 @@ import math
 
 import torch
 
-LIMB = ("scapula", "fore_carrier", "humerus", "forearm", "hind_carrier", "femur", "tibia", "tarsus")
-AXIAL_W = 0.1
-SCALE = {"pose": 0.6, "vel": 0.03, "paw": 40.0, "root": 800.0}
+TAIL_W = 0.1
+SCALE = {"pose": 0.6, "vel": 0.003, "paw": 100.0, "root": 20000.0}
 MIX = {"pose": 0.65, "vel": 0.1, "paw": 0.15, "root": 0.1}
 NAMES = list(MIX)
 
@@ -80,7 +84,7 @@ class Ref:
         self.root_vel, self.root_angvel = t("root_vel"), t("root_angvel")
         self.paws_world = t("paws")
         self.paws, self.tilt = local(self.root_pos, self.root_quat, self.paws_world)
-        self.w = torch.tensor([1.0 if n.startswith(LIMB) else AXIAL_W for n in hinge_names], device=device)
+        self.w = torch.tensor([TAIL_W if n.startswith("tail") else 1.0 for n in hinge_names], device=device)
         self.device = device
         self.scale = {k: v * sharp for k, v in SCALE.items()}
 

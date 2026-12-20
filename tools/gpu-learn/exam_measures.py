@@ -16,7 +16,8 @@ through their `train.Envs`), read every control step from the link poses (`Envs.
   footfall sequence LH, LF, RH, RF (`gaits.walk.sequence`), the LF and RH touchdown phases in an LH stride
   both inside `checks` walk_LF_phase and walk_RH_phase, and the pelvis's vertical peak-to-peak in a stride (its
   origin, the hip; each LH stride's range after removing the stride's straight trend, median) against
-  walk_com_bob_pp;
+  walk_com_bob_pp; a touchdown after less than one of the gait table's swings in the air is a re-tap and starts
+  no stride (`eval.touchdowns`);
 - the back's line against `body_shape.measures` back_dip_at_withers_m and back_rise_over_loin_m (`back_shape`,
   median, mm): its points (`back_points`) are the lumbar and front-thorax link origins, a mid-thorax point and the
   withers (the scapulae's dorsal pivots), measured across the sacrum-withers chord;
@@ -41,7 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
-from eval import footfall_phase  # noqa: E402
+from eval import footfall_phase, swing_steps, touchdowns  # noqa: E402
 from train import ActorCritic, Envs, load_net  # noqa: E402
 
 import prior  # noqa: E402
@@ -127,6 +128,7 @@ def main():
     envs.speed(ck["stage"]["speed"])
     obs = torch.tensor(envs.reset())
     dt = info["dt"]
+    swing = swing_steps(envs.gait()[0], dt)
     n, steps = a.envs, int(a.seconds / dt)
     alive = np.ones(n, bool)
     rates, carriage, widths = [], [], {"fore": [], "hind": []}
@@ -206,11 +208,11 @@ def main():
     chk = {c["id"]: c for c in ref["checks"]}
     shape = ref["body_shape"]["measures"]
     D, P = np.array(downs), np.array(pelvis)
-    phase = footfall_phase(D, t_fall, dt)
+    phase = footfall_phase(D, t_fall, dt, swing)
     bob = []
     for e in range(n):
         T = int(round(t_fall[e] / dt))
-        lh = np.flatnonzero((~D[:T - 1, e, 2]) & D[1:T, e, 2]) + 1
+        lh = touchdowns(D[:T, e, 2], swing[2])
         for t0, t1 in zip(lh, lh[1:]):
             y = P[t0:t1 + 1, e]
             y = y - np.linspace(y[0], y[-1], len(y))
