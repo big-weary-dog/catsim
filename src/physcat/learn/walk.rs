@@ -791,4 +791,86 @@ mod tests {
         assert!(fell_at.is_none(), "fell at {fell_at:?} s");
         assert!(along > 0.25 * seconds, "walked {along} m");
     }
+
+    /// Twenty courses of 4–6 goals, each 0.5–5 m from the last in any direction, asked at 0.2–0.4 m/s as a
+    /// player steering to each goal would (the asked heading is the way to it; a goal counts within 0.15 m
+    /// of the trunk; 90 s a course). Slow, so run it with `--ignored`; it prints each course's goals and
+    /// falls. It asserts what the shipped policy meets: at most one fall and 95 of the 99 goals (course 6's
+    /// first goal is behind the start, a known gap).
+    #[test]
+    #[ignore = "slow: twenty courses of up to 90 s"]
+    fn shipped_policy_finishes_twenty_courses() {
+        let path = std::env::var("WALK_POLICY").map_or_else(
+            |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
+            Into::into,
+        );
+        let mut seed = 202_u64;
+        let mut rand = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let (mut reached, mut total, mut falls) = (0, 0, 0);
+        for course in 0..20 {
+            let policy = Policy::load(&path).expect("the shipped policy");
+            let floor = Setup::at_stance(true, policy.stance)
+                .proto
+                .aba
+                .obstacles
+                .clone();
+            let mut cat = LearnedCat::new(policy, 0.0, floor, NextLevel::default()).expect("a cat");
+            let speed = 0.2 + 0.1 * (course % 3) as f32;
+            let mut at = DVec2::ZERO;
+            let goals: Vec<DVec2> = (0..4 + course % 3)
+                .map(|_| {
+                    let (r, a) = (0.5 + 4.5 * rand(), std::f64::consts::TAU * rand());
+                    at += DVec2::new(a.cos(), a.sin()) * r;
+                    at
+                })
+                .collect();
+            let (mut next, mut fell_at, mut done_at) = (0, None, None);
+            for step in 0..(90.0 * PHYSICS_HZ) as usize {
+                if step % 4 == 0 {
+                    let (p, rot) = cat.setup.trunk(&mut cat.cat);
+                    let here = DVec2::new(p.x, p.z);
+                    if (p.y < 0.6 * cat.setup.stand_height || (rot * DVec3::Y).y < 0.6)
+                        && fell_at.is_none()
+                    {
+                        fell_at = Some(step as f64 / PHYSICS_HZ);
+                    }
+                    while next < goals.len() && here.distance(goals[next]) < 0.15 {
+                        next += 1;
+                    }
+                    if next == goals.len() {
+                        done_at = Some(step as f64 / PHYSICS_HZ);
+                        break;
+                    }
+                    let d = goals[next] - here;
+                    // Yaw 0 faces -Z; the heading is the turn from it, as the game's stick gives it.
+                    cat.set_intent(speed, (-d.x).atan2(-d.y) as f32);
+                }
+                cat.step();
+            }
+            if fell_at.is_some() {
+                let d = goals[0];
+                eprintln!(
+                    "  first goal at ({:.2}, {:.2}) m from the start, facing -Z",
+                    d.x, d.y
+                );
+            }
+            eprintln!(
+                "course {course}: {speed:.1} m/s, {next}/{} goals, done {done_at:?}, fell {fell_at:?}",
+                goals.len()
+            );
+            reached += next;
+            total += goals.len();
+            falls += usize::from(fell_at.is_some());
+        }
+        eprintln!("courses: {reached}/{total} goals, {falls} falls");
+        assert!(
+            reached >= 95 && falls <= 1,
+            "{reached}/{total}, {falls} falls"
+        );
+    }
 }
