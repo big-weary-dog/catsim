@@ -16,7 +16,7 @@ use super::world::Obstacle;
 use crate::cat::skeleton::{BONES, rest_root_space};
 use crate::physcat::PHYSICS_HZ;
 use crate::physcat::body::BODY;
-use crate::physcat::control::SegmentState;
+use crate::physcat::body::SegmentState;
 use crate::physcat::muscle::{Command, Group};
 use crate::physcat::plant::{BoxGround, Plant};
 use crate::telemetry::joints::{LEGS, Limb, bone_of};
