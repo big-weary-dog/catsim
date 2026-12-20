@@ -24,12 +24,20 @@ pub(crate) const HOME_COURSE: &str = "home";
 
 const SKY: Color = Color::srgb(0.80, 0.88, 0.96);
 
+/// The game flag that starts on the open floor: the ground and nothing else.
+pub const OPEN_FLOOR_FLAG: &str = "--open-floor";
+/// The course `OPEN_FLOOR_FLAG` loads.
+pub(crate) const OPEN_FLOOR_COURSE: &str = "open-floor";
+
 /// The stem of the course to show, in `assets/courses`. Change it to swap courses.
 #[derive(Resource, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActiveCourse(pub String);
 
 impl Default for ActiveCourse {
     fn default() -> Self {
+        if std::env::args().any(|a| a == OPEN_FLOOR_FLAG) {
+            return Self(OPEN_FLOOR_COURSE.into());
+        }
         Self(HOME_COURSE.into())
     }
 }
