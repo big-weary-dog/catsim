@@ -28,7 +28,7 @@
 //! 4. **Stand fore then hind (`Phase::StandFore`, `Phase::StandAll`).** Real cats elevate the forequarters
 //!    first, then the hindquarters, keeping the head clear throughout [E: 0.18 s fore-lead ramp]. Each girdle
 //!    uses a critically damped vertical spring plus gentle horizontal COM stabilization mapped onto grounded
-//!    paws via Jacobian transpose (`−Jᵀ·F`), blended onto the stance hold (`landing::Tuning`'s hold law).
+//!    paws via Jacobian transpose (`−Jᵀ·F`), blended onto the stance hold.
 //! 5. **Hand-off (`Phase::HandOff` / `Status::HandOffToStance`).** Once the stance controller's standing
 //!    criteria hold continuously for `Tuning::settle_s`, `step` returns `Status::HandOffToStance` while
 //!    maintaining the stance hold so `landing` or the game can take over cleanly on any step.
@@ -44,20 +44,19 @@
 pub(crate) mod draw;
 #[cfg(test)]
 mod scenes;
+mod support;
 
 use bevy::math::{DQuat, DVec3};
 
 use super::aba::solver::{Aba, Drive};
-use super::landing::{
-    Leg, Mark, Pose, Role, States, TOUCH_BW, centre_of_mass, ground_under, sternum,
-};
 use super::muscle::{self, Group};
 use crate::analysis::metrics::UPRIGHT_DEG;
 use crate::physcat::body::BODY;
+use support::{Leg, Mark, Pose, Role, States, TOUCH_BW, centre_of_mass, ground_under, sternum};
 
-/// Standing speed threshold, m/s (matches `landing::scenes::STILL_MPS` and `metrics::SETTLED_MPS`).
+/// Standing speed threshold, m/s (matches `metrics::SETTLED_MPS`).
 pub const STILL_MPS: f64 = 0.05;
-/// Standing COM height share over the paws' surface (matches `landing::scenes::HEIGHT_SHARE`).
+/// Standing COM height share over the paws' surface.
 pub const HEIGHT_SHARE: f64 = 0.85;
 #[cfg(test)]
 thread_local! {
@@ -851,7 +850,7 @@ impl Getup {
         self.sense_down(aba, &states).is_down
     }
 
-    /// Stance controller's standing criteria (matches `landing::scenes` standing gate).
+    /// Stance controller's standing criteria.
     pub fn is_standing(&self, aba: &Aba, states: &States) -> bool {
         let (_, com, com_v) = centre_of_mass(aba, states);
         let paws = self.paws(aba, states);
@@ -1797,7 +1796,7 @@ impl Getup {
                 if role == Role::Ankle && heights[1] < self.girdles[1].stand_m * 0.92 {
                     base -= 0.25 * s_joint;
                 }
-                // Do not clamp `base + tau / k` to `[l.lo, l.hi]`: as in `landing::Landing`,
+                // Do not clamp `base + tau / k` to `[l.lo, l.hi]`: as the old landing controller did,
                 // `theta_eq` is a virtual spring target producing gravity-compensation torque `tau`
                 // (capped by `Caps::Hill` in the plant); clamping chops off support torque near limits.
                 let theta_eq = clamp_to_range(base, l.lo, l.hi) + (tau / k).clamp(-1.5, 1.5);

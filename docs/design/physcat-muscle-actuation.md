@@ -7,8 +7,8 @@ already in the reference, the code, or a measurement made for this design.
 ## 1. Why
 
 The ABA engine drives every hinge with a spring-damper law whose torque is boxed by a per-hinge cap
-(`aba/caps.rs`: the lumped `muscle.rs` table, or the Hill units of `physcat/hill`). The jump report (#87,
-`src/physcat/jump/REPORT.md` once #87 lands) and the 17 Dec actuation critique (in the fleet's shots, not
+(`aba/caps.rs`: the lumped `muscle.rs` table, or the Hill units of `physcat/hill`). The jump report (#87, in git history before this cleanup:
+`src/physcat/jump/REPORT.md`) and the 17 Dec actuation critique (in the fleet's shots, not
 in the repo) show
 that per-hinge caps cannot produce a jump, for structural reasons:
 
