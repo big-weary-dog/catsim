@@ -59,7 +59,7 @@ from train import ActorCritic, load_net, mirror_maps  # noqa: E402
 # given as positive weights.
 DEFAULTS = {"track": 1.0, "pull": 0.0, "upright": 0.5, "height": 0.5, "alive": 0.5, "vz": 1.0, "yaw_rate": 0.2,
             "power": 0.02, "rate": 0.05, "slip": 1.0, "air": 3.0, "heading": 0.5, "periodic": 0.0, "reach": 0.0,
-            "cap": 0.0, "touch": 0.0}
+            "cap": 0.0, "touch": 0.0, **{k: 0.0 for k in gpu_env.TRACK}}
 
 
 def reward(terms, names, stage):
@@ -89,6 +89,7 @@ def reward(terms, names, stage):
         + w["reach"] * t["reached"]
         - w["cap"] * t["over_cap"]
         - w["touch"] * t["body_touch"]
+        + sum(w[k] * t[k] for k in gpu_env.TRACK if w[k])
     )
 
 def prior_reward(terms, names, style):
@@ -204,6 +205,9 @@ def main():
     t_start, env_time = time.time(), 0.0
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
     style_sum, ratio_sum, amp_stats, stop = 0.0, 0.0, {}, None
+    track_cols = [names.index(k) for k in gpu_env.TRACK if k in names]
+    track_sum = torch.zeros(len(track_cols), device=dev)
+    back_sum = torch.zeros(2, device=dev)
     for it in range(start_it, 10**9):
         if time.time() - t_start > a.hours * 3600 or env_steps >= a.max_steps or stop:
             break
@@ -248,6 +252,9 @@ def main():
                 else:
                     r = reward(terms, names, stage) * dt * 10.0
                 B_r[s] = r
+                if track_cols:
+                    track_sum += terms[:, track_cols].mean(0) / T
+                    back_sum += torch.stack([x.median() for x in envs.back_mm]) / T
                 B_to[s] = flags[:, 1]
                 B_done[s] = (flags[:, 0] + flags[:, 1]).clamp(max=1)
                 ep_len += 1
@@ -366,6 +373,9 @@ def main():
                 "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
                 "env_share": env_time / (time.time() - t_start), "worst_tau_over_cap": float(chk[0]),
                 "body_touch_steps": int(chk[9]),
+                "track": {**{k: round(float(x) / 10, 4) for k, x in zip(gpu_env.TRACK, track_sum)},
+                          "back_dip_mm": round(float(back_sum[0]) / 10, 2),
+                          "back_rise_mm": round(float(back_sum[1]) / 10, 2)} if track_cols else None,
                 "env_steps": env_steps,
                 "amp": None if amp is None or stage["name"] == "stand" else {
                     **amp_stats, "style": round(style_sum / 10, 4), "speed_ratio": round(ratio_sum / 10, 3),
@@ -394,6 +404,8 @@ def main():
                 if stop:
                     rec["stopped"] = stop
             style_sum = ratio_sum = 0.0
+            track_sum.zero_()
+            back_sum.zero_()
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)

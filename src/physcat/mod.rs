@@ -25,8 +25,6 @@ pub mod gait;
 mod gate;
 pub mod getup;
 pub mod hill;
-pub mod jump;
-pub mod landing;
 pub mod learn;
 #[cfg(test)]
 mod motor_hold;
@@ -35,7 +33,6 @@ pub mod optimise;
 pub mod plant;
 pub mod qp;
 pub mod rates;
-pub mod righting;
 
 use std::collections::BTreeMap;
 use std::time::Instant;
