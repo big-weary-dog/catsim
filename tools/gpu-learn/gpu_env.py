@@ -41,12 +41,16 @@ import torch
 import warp as wp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import imitate  # noqa: E402
 import sim  # noqa: E402
 from exam_measures import back_points, back_shape  # noqa: E402
 
 DEV = sim.DEV
 DECIMATION = 4
 RANGE_RAD = 0.8
+# The tarsus's range (walk.rs `TARSUS_RANGE_RAD`): wide enough for the reference walk's hock at its joint limit
+# (-0.91 rad, stand 0.02).
+TARSUS_RANGE_RAD = 0.95
 HOLD_DAMPING_S = 0.03
 SWING_S = 0.15
 REACH_M = 0.15
@@ -61,7 +65,8 @@ CONS = (["touch"] + [f"load_{l}" for l in LEGS] + [f"stance_{l}" for l in LEGS] 
         + [f"head_rate_{a}" for a in ("pitch", "yaw", "roll")] + ["head_carriage", "neck_yaw", "neck_roll"])
 LOAD_MIN = 0.15            # body weights, each paw, averaged over a stride [E]
 PHASE_MAX_STRIDES = 1.5    # stance and swing each at most this many stride periods
-HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]
+HEIGHT_BAND = (0.85, 1.10)  # × standing height [E]; `--height-min` sets the floor per run (the reference walk
+# carries its trunk at 0.83-0.88)
 PITCH_MAX = math.radians(10.0)  # [E]
 ROLL_MAX = math.radians(8.0)    # [E]
 CLEAR_MIN = 0.005  # m: the exam's "no body on floor" line for links without a paw (learned-walk's eval.py);
@@ -82,8 +87,10 @@ TURN_S = 1.0
 DOWN = 0.05
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap",
-         "paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise"]
-TRACK = TERMS[-5:]
+         "paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise", "imit_pose", "imit_vel", "imit_paw",
+         "imit_root"]
+TRACK = ["paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise"]
+IMIT = TERMS[-4:]
 # Tracking toward the published walk (exp kernels, each in [0, 1], 1 on target; rewarded by the stage's weights
 # of the same names, 0 by default). `paw_width`: each loaded paw's lateral offset, across the asked heading, from
 # its girdle's midline (pelvis or front thorax link origin) against half `gaits.walk.step_width_m` (fore, hind;
@@ -91,6 +98,10 @@ TRACK = TERMS[-5:]
 # `pitch_track`: the trunk line's pitch about its stride mean (an EMA over a stride period) against
 # `cat-gait-angles.json` walk trunk_pitch at the clock's LH phase; `back_dip`, `back_rise`: the back line's dip
 # at the withers and rise over the loin (`exam_measures.back_shape`) against `body_shape.measures` (their values).
+# Imitation (`--imitate <walk-ref.json>`, `imitate.py`): `IMIT`, DeepMimic's four kernels against the reference
+# stride at the clock's phase (0 without a reference); `--rsi p` starts that share of resets on the reference
+# at the drawn clock phase (reference state initialisation), the rest from the stand; `--imit-scale k` multiplies
+# every kernel's scale.
 REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "reference")
 _REF = json.load(open(os.path.join(REF, "cat-reference.json")))
 _WALK = _REF["gaits"]["walk"]
@@ -176,6 +187,7 @@ class Envs:
         # ABA's paws sink about 1 mm deeper while walking than MuJoCo's, so training here with a margin
         # (1.5 mm) keeps the limb capsules off the ABA's floor.
         self.touch_m = arg(extra, "--touch-mm", 0.5) / 1000.0
+        self.height_min = arg(extra, "--height-min", HEIGHT_BAND[0])
         self.clear_m = arg(extra, "--clear-mm", CLEAR_MIN * 1000.0) / 1000.0
         self.paw_sigma = arg(extra, "--paw-sigma-mm", PAW_HALF_SIGMA * 1000.0) / 1000.0
         self.friction = pair(extra, "--friction") or (1.0, 1.0)
@@ -188,6 +200,9 @@ class Envs:
         self.dr_mass = arg(extra, "--dr-mass", 0.0)
         self.dr_stiff = arg(extra, "--dr-stiff", 1.0)
         self.dr_latency = int(arg(extra, "--dr-latency", 0))
+        self.ref_path = extra[extra.index("--imitate") + 1] if "--imitate" in extra else None
+        self.rsi = arg(extra, "--rsi", 0.0)
+        self.imit_scale = arg(extra, "--imit-scale", 1.0)
         if "--push" in extra:
             i = extra.index("--push")
             self.push = tuple(float(x) for x in extra[i + 1:i + 4])
@@ -234,6 +249,8 @@ class Envs:
             skull = next(sh for sh in L[self.head]["shapes"] if sh["kind"] == "capsule")["b"]
             self.skull = torch.nn.functional.normalize(torch.tensor(skull, device=DEV), dim=0)
         self.stand = cat.stand
+        self.range = torch.tensor([TARSUS_RANGE_RAD if L[i]["name"].startswith("tarsus") else RANGE_RAD
+                                   for i in cat.hinges], device=DEV)
         self.k0 = cat.k
         # Paws: link, paw centre and com from the origin (rest axes).
         self.paw_link = [p["link"] for p in spec["paws"]]
@@ -306,6 +323,9 @@ class Envs:
         self.back_off = torch.tensor(np.array([o for _, o in bp]), device=DEV, dtype=torch.float32)
         self.pitch_curve = torch.tensor(np.radians(PITCH_CURVE["mean"]), device=DEV, dtype=torch.float32)
         self.pitch_mean = z(n)
+        self.ref = imitate.Ref(self.ref_path, self.info["hinges"], DEV, self.imit_scale) if self.ref_path else None
+        if self.ref is not None:
+            assert imitate.phase_ok(self.ref.meta), "the reference is not on the env's walk clock"
 
     # --- helpers ---------------------------------------------------------------------------------------
     def _u(self, *shape):
@@ -370,6 +390,23 @@ class Envs:
                 bearing = torch.atan2(to[:, 0] - frm[:, 0], -(to[:, 1] - frm[:, 1]))
                 frm = to
             self.goal[idx] = self.course_xz[idx, 0]
+        if self.ref is not None and self.rsi > 0:
+            self._rsi(idx)
+
+    def _rsi(self, idx):
+        """Reference state initialisation: a share `--rsi` of the reset worlds start on the reference at their
+        drawn clock phase, its rates scaled to the asked speed's clock; the rest keep the stand."""
+        idx = idx[self._u(idx.numel()) < self.rsi]
+        if idx.numel() == 0:
+            return
+        c = self.cat
+        f, _, _ = gait(self.v_ask[idx])
+        xz = c.qpos0[[0, 2]].expand(idx.numel(), 2)
+        qr, qdr, th, thd = imitate.rsi_state(self.ref, self.phase[idx], f / self.ref.f_ref, xz)
+        q, v = c.qpos[idx], c.qvel[idx]
+        q[:, :7], v[:, :6] = qr, qdr
+        q[:, c.qadr], v[:, c.vadr] = th.clamp(c.lo, c.hi), thd
+        c.qpos[idx], c.qvel[idx] = q, v
 
     def _hold(self, t):
         """The control step to draw the asked speed again at: a hold drawn in `--speed-hold` from `t`, or never."""
@@ -474,7 +511,7 @@ class Envs:
             else:
                 a_now = a
             self.active += (a_now - self.active) * follow
-            eq = torch.maximum(torch.minimum(self.stand + RANGE_RAD * self.active[:, :H], c.hi), c.lo)
+            eq = torch.maximum(torch.minimum(self.stand + self.range * self.active[:, :H], c.hi), c.lo)
             k = self.k0 * (1.0 + 0.75 * self.active[:, H:])
             c.apply(c.pd(eq, k, k * HOLD_DAMPING_S))
             c.step()
@@ -600,7 +637,7 @@ class Envs:
             LOAD_MIN - self.load_avg,
             stance_t - PHASE_MAX_STRIDES * period,
             torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl) - PHASE_MAX_STRIDES * period,
-            torch.maximum(HEIGHT_BAND[0] - height, height - HEIGHT_BAND[1]).unsqueeze(1),
+            torch.maximum(self.height_min - height, height - HEIGHT_BAND[1]).unsqueeze(1),
             (pitch.abs() - PITCH_MAX).unsqueeze(1),
             (roll.abs() - ROLL_MAX).unsqueeze(1),
             ((self.clear_m - clear) * 1000.0).unsqueeze(1),
@@ -637,12 +674,18 @@ class Envs:
         back_dip = torch.exp(-((dip - BACK_DIP[0]) / BACK_DIP[1]) ** 2)
         back_rise = torch.exp(-((rise - BACK_RISE[0]) / BACK_RISE[1]) ** 2)
         self.back_mm = (dip * 1000.0, rise * 1000.0)
+        if self.ref is not None:
+            rp, rq = c.body(0)
+            imit = self.ref.terms(self.phase, f / self.ref.f_ref, *c.angles(), rp, rq, paw_p)
+        else:
+            imit = torch.zeros(self.n, len(IMIT), device=DEV)
         fwd = a1 - a0
         heading = (dx * fwd[:, 0] + dz * fwd[:, 2]) / torch.clamp(torch.hypot(fwd[:, 0], fwd[:, 2]), min=1e-9)
         reached = self._reach(at, fwd).float() if self.goal_range is not None else torch.zeros_like(vx)
         terms = torch.stack([vx, vz, height, up, power, rate, w1[:, 1], sat, ok, self.v_ask, slip, air, heading,
                              stance_speed, swing_load, reached, touch.float(),
                              torch.zeros_like(vx), paw_width, swing_cap, pitch_track, back_dip, back_rise], 1)
+        terms = torch.cat([terms, imit], 1)
         self.checked += self.n * H * self.subs
         self.steps += self.n
         fallen = (height < 0.6) | (up < 0.6) | ~torch.isfinite(at).all(1)

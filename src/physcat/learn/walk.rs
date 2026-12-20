@@ -30,6 +30,18 @@ pub const DECIMATION: usize = 4;
 pub const EPISODE: usize = 600;
 /// How far the policy may move a hinge's equilibrium from its standing angle, rad.
 pub const RANGE_RAD: f64 = 0.8;
+/// The tarsus's range, rad: wide enough for the reference walk's hock at its joint limit (-0.91 rad, stand 0.02;
+/// tools/gpu-learn's `TARSUS_RANGE_RAD`).
+pub const TARSUS_RANGE_RAD: f64 = 0.95;
+
+/// How far the policy may move hinge `name`'s equilibrium from its standing angle, rad.
+pub fn range_rad(name: &str) -> f64 {
+    if name.starts_with("tarsus") {
+        TARSUS_RANGE_RAD
+    } else {
+        RANGE_RAD
+    }
+}
 /// The stance hold's stiffness per N·m of the hinge's mean cap (`link_cap`) (the scale bench's `HOLD_STIFFNESS`),
 /// and damping time.
 pub const HOLD_STIFFNESS: f64 = 7.9;
@@ -334,7 +346,7 @@ pub fn observe(
 }
 
 /// Drives every hinge from the action through the activation lag: per hinge a PD law whose equilibrium
-/// is the stand angle ± `RANGE_RAD` and whose stiffness is 0.25–1.75 of the hold's.
+/// is the stand angle ± `range_rad` and whose stiffness is 0.25–1.75 of the hold's.
 pub fn activate(setup: &Setup, cat: &mut AbaCat, active: &mut [f64], a: &[f64]) {
     let follow = if setup.tau > 0.0 {
         1.0 - (-setup.h / setup.tau).exp()
@@ -347,7 +359,8 @@ pub fn activate(setup: &Setup, cat: &mut AbaCat, active: &mut [f64], a: &[f64]) 
     let a = &*active;
     let mut cmds: Vec<Option<Command>> = vec![None; cat.aba.n()];
     for (j, &i) in setup.hinges.iter().enumerate() {
-        let eq = (setup.stand[i] + RANGE_RAD * a[j]).clamp(setup.lo[i], setup.hi[i]);
+        let eq =
+            (setup.stand[i] + range_rad(&setup.names[j]) * a[j]).clamp(setup.lo[i], setup.hi[i]);
         let k = setup.k[i] * (1.0 + 0.75 * a[setup.hinges.len() + j]);
         cmds[i] = Some(Command {
             k: k as f32,
