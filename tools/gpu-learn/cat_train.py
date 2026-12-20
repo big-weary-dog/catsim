@@ -380,7 +380,7 @@ def main():
                 net.norm.update(fo)
         if it % 10 == 0 and done_lens:
             L, S = np.array(done_lens[-2000:]), np.array(done_speeds[-2000:])
-            K = np.array(done_rsi[-2000:], dtype=bool)
+            KS = np.array(done_rsi[-2000:], dtype=bool)
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])
             score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
             if stage["name"] == "stand" and amp is not None and L.mean() > 0.8 * envs.episode and it - start_it > 50:
@@ -414,8 +414,8 @@ def main():
                                "d_fake_acc": round(float(split[j, 1] / split[j, 3].clamp(min=1)), 4),
                                "speed_ratio": round(float(split[j, 2] / split[j, 3].clamp(min=1)), 3),
                                "share": round(float(split[j, 3] / split[:, 3].sum().clamp(min=1)), 3),
-                               "fall_rate": round(float(F[K == j].mean()), 3) if (K == j).any() else None,
-                               "mean_speed": round(float(S[K == j].mean()), 3) if (K == j).any() else None}
+                               "fall_rate": round(float(F[KS == j].mean()), 3) if (KS == j).any() else None,
+                               "mean_speed": round(float(S[KS == j].mean()), 3) if (KS == j).any() else None}
                         for j, kind in enumerate(("stand", "rsi"))} | {
                         "rsi_speed_ratio_2s": round(at2s / at2s_n, 3) if at2s_n else None}},
                 "cat": {

@@ -3,7 +3,7 @@
 Each clip frame (raw, unfiltered: `clips.raw_runs`, as filmed and mirrored) becomes one start:
 
 - hinges: the sagittal hinges (`FIT`: the five spine pitches; per leg scapula, humerus, forearm or femur, tibia,
-  tarsus) by a damped Gauss-Newton fit of the plant's `features.USED` angles to the frame's, within the joint
+  tarsus) by a damped Gauss-Newton fit of the plant's `features.REACHABLE` angles to the frame's, within the joint
   limits and the policy's PD target range (stand ± `RANGE_RAD`), the three dropped spine segments held near the
   stand's; every other hinge at the stand;
 - root: pitched about the side axis so the lowest fore and lowest hind paws are level, then lowered so the lowest
@@ -17,9 +17,9 @@ Each clip frame (raw, unfiltered: `clips.raw_runs`, as filmed and mirrored) beco
     python rsi.py <clips dir> --model <model.json> --out <starts.npz>
 
 Writes `qpos`, `qvel` (N, nq/nv, MuJoCo's order), `speed` (N, m/s), `hist` (N, HIST, len(USED); `clip_hist` the
-clip's own), `resid_deg`
-(N, len(USED)), `outside` (N: a fitted hinge beyond the stand ± `RANGE_RAD`, the policy's PD target range)
-and prints the fit's per-angle errors and the shares at the limits and outside the PD range.
+clip's own), `resid_deg` (N, len(REACHABLE)), `outside` (N: whether the fit within the joint limits alone, before
+the PD range bound, puts a hinge beyond the stand ± `RANGE_RAD`) and prints the fit's per-angle errors and the
+shares at the bounds and outside the PD range.
 """
 
 import argparse
@@ -88,7 +88,8 @@ class Plant:
         for n in jnt:
             self.d.qpos[self.m.jnt_qposadr[jnt[n]]] = L[idx[n]]["stand"]
         self.q0 = self.d.qpos.copy()
-        self.used = [features.NAMES.index(n) for n in features.USED]
+        self.used = [features.NAMES.index(n) for n in features.REACHABLE]  # the fit's targets
+        self.feat = [features.NAMES.index(n) for n in features.USED]  # the discriminator's
         self.held = [features.NAMES.index(n) for n in HELD]
         a, pts = self.angles(self.x_stand)
         self.a_stand = a
@@ -192,7 +193,7 @@ def main():
                 for t in range(len(A)):
                     x, J = P.fit(A[t], x)
                     a_fit, _ = P.angles(x)
-                    fitted.append(a_fit[P.used])
+                    fitted.append(a_fit[P.feat])
                     if t < HIST - 1:
                         continue
                     t0, t1 = max(t - 1, 0), min(t + 1, len(A) - 1)
@@ -206,7 +207,7 @@ def main():
                     qv[0:3] = speed[t] * h / np.linalg.norm(h)
                     Q.append(q), V.append(qv), S.append(speed[t]), PITCH.append(pitch)
                     H.append(np.array(fitted[t - HIST + 1:t + 1]))
-                    C.append(A[t - HIST + 1:t + 1][:, P.used])
+                    C.append(A[t - HIST + 1:t + 1][:, P.feat])
                     R.append(np.degrees(wrap(a_fit[P.used] - A[t][P.used])))
                     OUT.append(bool((np.abs(P.fit_limits(A[t], x) - P.x_stand) > RANGE_RAD).any()))
                     AT.append((x <= P.lo + 1e-4) | (x >= P.hi - 1e-4))
@@ -219,7 +220,7 @@ def main():
         "starts": len(Q), "speed_m_s_p5_50_95": np.percentile(S, [5, 50, 95]).round(3).tolist(),
         "fit_abs_err_deg_median_p90": {n: [round(float(np.median(np.abs(R[:, i]))), 1),
                                            round(float(np.percentile(np.abs(R[:, i]), 90)), 1)]
-                                       for i, n in enumerate(features.USED)},
+                                       for i, n in enumerate(features.REACHABLE)},
         "share_every_angle_within_3_5_10_deg": [round(float((w < k).mean()), 3) for k in (3, 5, 10)],
         "share_outside_pd_range": round(float(OUT.mean()), 3),
         "share_hinge_at_bound": {n: round(float(AT[:, k].mean()), 3) for k, n in enumerate(FIT)

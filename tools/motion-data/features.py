@@ -42,7 +42,13 @@ NAMES = (["trunk_pitch"] + [f"spine_{i}" for i in range(1, 6)]
 # and the SMAL root's fit; the plant walks a flat floor within its +-10 degree pitch constraint) and `spine_1`,
 # `spine_2`, `spine_5` (the SMAL spine dips 10 cm under the hip-shoulder line, so its first, second and last
 # segments sit 40-60 degrees from anything the plant's back can bend to).
-USED = [n for n in NAMES if n not in ("trunk_pitch", "spine_1", "spine_2", "spine_5")]
+# Also dropped: the fore `forearm` and hind `foot` angles. Each is reachable alone, but not with the leg's other
+# angles: the clips' elbow and hock are straighter than the plant's forearm and tarsus hinges allow, so the
+# plant's best fit to a clip frame (`gpu-learn/rsi.py`) misses them by 17 and 23 degrees (median), and a
+# discriminator told the clips from those best fits every time (held-out accuracy 1.00; 0.21 without them).
+# Whether the plant's ranges or the SMAL template is wrong there is open.
+REACHABLE = [n for n in NAMES if n not in ("trunk_pitch", "spine_1", "spine_2", "spine_5")]
+USED = [n for n in REACHABLE if not n.endswith(("_forearm", "_foot"))]
 
 
 def _lib(x):
