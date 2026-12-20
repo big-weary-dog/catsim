@@ -22,6 +22,13 @@ level's real colliders. P again brings the animated cat back; without a policy f
 becomes its asked speed and heading, and O shoves it from the camera's right (0.5 m/s). The log reports its
 physics time per frame every 5 s.
 
+## The open floor
+
+`scripts/play.sh --open-floor` starts on a large flat ground (120 m square) with no boxes, stairs, marks or
+goals, and the same physics cat and learned walk as above; WASD walks it. The flag loads
+`assets/courses/open-floor.ron` instead of the home course. `shipped_policy_walks_on_the_open_floor`
+(`src/physview.rs`) checks that the shipped policy walks 10 s on it without falling.
+
 ## Why it is fast
 
 After a one-line change in `src/` the rebuild takes about 1.5 s and the window is up about 1 s later; with

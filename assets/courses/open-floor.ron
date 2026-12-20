@@ -1,0 +1,8 @@
+// The open floor (`--open-floor`): only the ground slab, no boxes, marks, stairs or goals. Rules: src/world/course.rs.
+(
+    name: "Open floor",
+    start: (at: (0.0, 0.5, 0.0), heading: 0.0),
+    blocks: [],
+    marks: [],
+    route: ["ground"],
+)

@@ -30,3 +30,8 @@ avian3d = { path = "vendor/avian3d" }
 [[bin]]
 name = "physcat-learn-env"
 path = "src/physcat/learn/env.rs"
+
+# The capability battery (tools/battery): scores a learned walk policy on the game plant, one table.
+[[bin]]
+name = "battery"
+path = "tools/battery/main.rs"
