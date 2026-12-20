@@ -15,23 +15,23 @@ use bevy::math::{DQuat, DVec3};
 use bevy::prelude::Vec3;
 
 use super::draw::{Frame, SheetRow, View, write_contact_sheet, write_gif};
+use super::support::{centre_of_mass, ground_under};
 use super::{Getup, HEIGHT_SHARE, MAX_GETUP_S, Phase, STILL_MPS, Status, Tuning};
 use crate::physcat::aba::caps::{CapModel, Caps, HillCaps};
 use crate::physcat::aba::harness;
 use crate::physcat::aba::model::Tree;
 use crate::physcat::aba::solver::{Aba, Drive, Pad, Settings};
 use crate::physcat::aba::world::Obstacle;
-use crate::physcat::landing::{centre_of_mass, ground_under};
 use crate::physcat::{FRICTION, PHYSICS_HZ, plant};
 
-/// Allowed joint-limit slack, rad (matches `landing::scenes::RANGE_SLACK_RAD`).
+/// Allowed joint-limit slack, rad (the old landing scenes).
 const RANGE_SLACK_RAD: f64 = 0.01;
 /// Allowed torque-over-cap numerical tolerance (1% slack for unboxed motor solver residual
 /// between substep start and end joint rates; boxed motors are strictly capped by `Caps::Hill`).
 const CAP_TOL: f64 = 1e-2;
 /// Maximum allowed active downward head impact speed onto the ground after the initial settle, m/s [E].
 const MAX_HEAD_IMPACT_MPS: f64 = 0.65;
-/// Ledge height for the ledge-edge get-up pose, m (matches `landing::scenes::LEDGE_TOP_M`).
+/// Ledge height for the ledge-edge get-up pose, m (the old landing scenes).
 const LEDGE_TOP_M: f64 = 0.30;
 /// How long each seeded pose (and each in-game scenario) runs, s: a window to see whether the cat re-stands,
 /// matching the in-game scenarios' 6 s. Not a timing gate: times are measured against the cited `MAX_GETUP_S`.
@@ -1857,7 +1857,7 @@ fn getup_pose_ensembles() {
 #[test]
 #[ignore = "a measurement: roll duration distribution and gather tuck unloading"]
 fn getup_roll_measurement() {
-    use crate::physcat::landing::TOUCH_BW;
+    use crate::physcat::getup::support::TOUCH_BW;
     let tuning = Tuning::default();
     let rows: Vec<String> = std::thread::scope(|s| {
         let handles: Vec<_> = ALL_POSES
