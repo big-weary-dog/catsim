@@ -42,14 +42,15 @@ after the push over its standing height (mean, and the worst run).
 
 ## Caveats of the plant, which the table inherits
 
-- `LearnedCat::set_intent` clamps the asked speed to 0.2–0.4 m/s (`WALK_SPEEDS`). So "speed 0" is asked as 0.2,
-  and "top speed" cannot exceed what the plant asks for, 0.4; a policy trained faster is not seen above it. Turning
-  "in place" is therefore a turn at the slowest walk, judged by how little the trunk drifts.
+- `LearnedCat::set_intent` asks speed 0 as 0 (a stand) and holds any other asked speed in 0.2–0.4 m/s
+  (`WALK_SPEEDS`). So "top speed" cannot exceed what the plant asks for, 0.4; a policy trained faster is not seen
+  above it. Turning "in place" is a turn at the slowest walk, judged by how little the trunk drifts. A policy
+  trained without a stand walks when asked 0.
 - Friction: the paws' coefficient is 1.0 and avian averages it with the floor's, so the battery gives the test floor
   the multiply rule: the contact's coefficient is the row's number exactly. (Training's `--friction` range uses the
   averaging, so its 0.3 is a contact of 0.65.)
 - Slopes and steps lift or lower the cat's start with the terrain (`LearnedCat::new`'s `floor`). The policy's
-  height input is the trunk's world height over its standing height (`observe`), not its height over the ground,
-  so every row that changes the ground's level also changes what the policy reads. The step and slope rows fail the
-  same way for that reason as for the footing; read them together (3 cm up passes, 6 cm up and 5 % up do not).
+  height input is the trunk's height over the ground under it (`observe`, the highest box top below the trunk), so
+  a raised start or a climb reads as level ground; policies exported before that change were trained on the same
+  number over flat ground, so they read it the same way.
 - Terrain is cuboids cloned from the training floor (a slope is a rotated box).
