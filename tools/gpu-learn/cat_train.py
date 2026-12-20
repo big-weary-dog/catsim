@@ -21,7 +21,8 @@ frozen policy's inputs). Falls and time-outs end episodes as in learned-walk's t
     python cat_train.py --out <dir> --resume <ckpt> --stage '<json>' --env-args "..." [--hours h]
 
 With the stage's `imitate` weight (and `--imitate <walk-ref.json>` in `--env-args`) the reward adds that weight
-times DeepMimic's imitation reward (`imitate.py`: 0.65 pose + 0.1 rate + 0.15 paw + 0.1 pelvis height kernels).
+times DeepMimic's imitation reward (`imitate.py`: 0.65 pose + 0.1 rate + 0.15 paw + 0.1 pelvis height kernels);
+without `--resume` such a stage trains from scratch on itself (no stand stage first), as DeepMimic does.
 
 The walk prior's arm (`--prior <clips.npz>`, `prior.py`): the reward is 0.35 · task + 0.65 · style + 1.5, task
 the mean of the speed match (`track`) and the heading to the goal ((1 + cos) / 2), style the AMP
@@ -179,7 +180,7 @@ def main():
     cut_clock()
     stage = json.loads(a.stage) if a.stage else ck["stage"]
     walk_stage = stage
-    if not ck:
+    if not ck and not stage.get("imitate"):  # imitation starts on its stage, from the reference (RSI)
         stage = dict(STAND)
     start_it = ck.get("it", 0)
     opt = torch.optim.Adam(net.parameters(), lr=1e-4)

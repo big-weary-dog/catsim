@@ -100,7 +100,8 @@ IMIT = TERMS[-4:]
 # at the withers and rise over the loin (`exam_measures.back_shape`) against `body_shape.measures` (their values).
 # Imitation (`--imitate <walk-ref.json>`, `imitate.py`): `IMIT`, DeepMimic's four kernels against the reference
 # stride at the clock's phase (0 without a reference); `--rsi p` starts that share of resets on the reference
-# at the drawn clock phase (reference state initialisation), the rest from the stand.
+# at the drawn clock phase (reference state initialisation), the rest from the stand; `--imit-scale k` multiplies
+# every kernel's scale.
 REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "reference")
 _REF = json.load(open(os.path.join(REF, "cat-reference.json")))
 _WALK = _REF["gaits"]["walk"]
@@ -201,6 +202,7 @@ class Envs:
         self.dr_latency = int(arg(extra, "--dr-latency", 0))
         self.ref_path = extra[extra.index("--imitate") + 1] if "--imitate" in extra else None
         self.rsi = arg(extra, "--rsi", 0.0)
+        self.imit_scale = arg(extra, "--imit-scale", 1.0)
         if "--push" in extra:
             i = extra.index("--push")
             self.push = tuple(float(x) for x in extra[i + 1:i + 4])
@@ -321,7 +323,7 @@ class Envs:
         self.back_off = torch.tensor(np.array([o for _, o in bp]), device=DEV, dtype=torch.float32)
         self.pitch_curve = torch.tensor(np.radians(PITCH_CURVE["mean"]), device=DEV, dtype=torch.float32)
         self.pitch_mean = z(n)
-        self.ref = imitate.Ref(self.ref_path, self.info["hinges"], DEV) if self.ref_path else None
+        self.ref = imitate.Ref(self.ref_path, self.info["hinges"], DEV, self.imit_scale) if self.ref_path else None
         if self.ref is not None:
             assert imitate.phase_ok(self.ref.meta), "the reference is not on the env's walk clock"
 

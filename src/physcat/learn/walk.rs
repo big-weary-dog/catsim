@@ -359,7 +359,8 @@ pub fn activate(setup: &Setup, cat: &mut AbaCat, active: &mut [f64], a: &[f64]) 
     let a = &*active;
     let mut cmds: Vec<Option<Command>> = vec![None; cat.aba.n()];
     for (j, &i) in setup.hinges.iter().enumerate() {
-        let eq = (setup.stand[i] + range_rad(&setup.names[j]) * a[j]).clamp(setup.lo[i], setup.hi[i]);
+        let eq =
+            (setup.stand[i] + range_rad(&setup.names[j]) * a[j]).clamp(setup.lo[i], setup.hi[i]);
         let k = setup.k[i] * (1.0 + 0.75 * a[setup.hinges.len() + j]);
         cmds[i] = Some(Command {
             k: k as f32,

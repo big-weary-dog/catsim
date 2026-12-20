@@ -67,7 +67,7 @@ def local(root_pos, root_quat, paws):
 
 
 class Ref:
-    def __init__(self, path, hinge_names, device="cpu"):
+    def __init__(self, path, hinge_names, device="cpu", sharp=1.0):
         d = json.load(open(path))
         assert d["hinges"] == list(hinge_names), "the reference's hinges are not this model's"
         fr = d["frames"]
@@ -82,6 +82,7 @@ class Ref:
         self.paws, self.tilt = local(self.root_pos, self.root_quat, self.paws_world)
         self.w = torch.tensor([1.0 if n.startswith(LIMB) else AXIAL_W for n in hinge_names], device=device)
         self.device = device
+        self.scale = {k: v * sharp for k, v in SCALE.items()}
 
     def _ix(self, phase):
         x = torch.frac(phase) * self.n
@@ -113,7 +114,7 @@ class Ref:
         vel = (self.w * (thd - r["rates"] * rate_scale.unsqueeze(-1)) ** 2).sum(-1)
         paw = ((paw_l - r["paws"]) ** 2).sum((-1, -2))
         root = (root_pos[:, 1] - r["height"]) ** 2
-        return torch.stack([torch.exp(-SCALE[k] * x) for k, x in zip(NAMES, (pose, vel, paw, root))], -1)
+        return torch.stack([torch.exp(-self.scale[k] * x) for k, x in zip(NAMES, (pose, vel, paw, root))], -1)
 
     def reward(self, k):
         return sum(MIX[n] * k[..., i] for i, n in enumerate(NAMES))
