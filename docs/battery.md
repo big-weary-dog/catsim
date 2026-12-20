@@ -5,7 +5,7 @@ One headless command scores exported walk policies (`CATWALK1` files) on the gam
 breadth and robustness on every export, not a training signal.
 
     HEAVY_NOBROWSER=1 heavy cargo build --release --bin battery
-    /var/tmp/dog/catsim-target/release/battery assets/walk/policy.bin other.bin [--seeds 10] [--jobs 6] [--only text]
+    /var/tmp/dog/catsim-target/release/battery assets/walk/policy.bin other.bin [--seeds 10] [--jobs 6] [--only text] [--getup <file|none>]
 
 CPU only, no window. A full table takes about a minute with 8 jobs (`--jobs`; each job is one cat on one thread).
 `--only` runs the rows whose name contains the text. Source: `tools/battery/main.rs`.
@@ -16,8 +16,16 @@ Each row is a pass rate over 10 seeds, the number of those runs that fell, and o
 runs where it exists). A seed changes the start: a random 0.3–1.2 s warm-up walk before the test (a different gait
 phase and pose), the push's sign, the rough ground's tile heights. The plant itself is deterministic. A **fall** is
 the trunk under 0.6 of its standing height above the ground beneath it, or its up vector under 0.6 from vertical
-(the tests in `walk.rs` use the same limits); a run that falls fails and stops. The standing height is measured per
-policy, walking on flat ground.
+(the tests in `walk.rs` use the same limits). The standing height is measured per policy, walking on flat ground.
+
+**Fall then recover.** The plant runs the get-up policy (`assets/walk/getup.bin`, trained in `tools/getup`;
+`--getup <file>` for another, `--getup none` for none) from the moment the trunk crosses those limits until the
+cat has stood 0.5 s, then hands back to the walk. A fall counts as recovered when, within 5 s, the walk drives
+again and the trunk is over 0.85 of its standing height with its up vector over 0.9. A recovered fall doesn't
+fail the run: the test carries on and is judged by its own pass rule (the time spent down counts against it). A
+fall not recovered within 5 s fails the run and stops it; without a get-up policy a fall fails at once, as before.
+The table's `falls` is how many runs fell at least once, and `recovered in 5 s` how many of those recovered from
+every fall.
 
 Where the policy has no input for a row, the row fails by measurement rather than being skipped.
 
@@ -34,11 +42,12 @@ Where the policy has no input for a row, the row fails by measurement rather tha
 | slope 5 % / 10 % up / down | a 5 m (plan) ramp, then level; asked 0.3 | reach 1 m past its end in 60 s, no fall |
 | step 3 / 6 cm up / down | a step 1 m ahead; asked 0.3 | reach 2 m past it in 60 s, no fall |
 | rough ground 2 cm | 8 m of 0.5 × 0.2 m tiles, heights random 2–20 mm; asked 0.3 | reach its end in 60 s, no fall |
-| get up after a fall | not run | always fails: the policy has no get-up skill (the QP get-up went in #170) |
+| get up after a fall | dropped at rest from 0–0.5 m, uniformly random orientation, each hinge a random blend from standing towards a uniform draw in its range | the get-up policy stands it and hands back to the walk within 5 s |
 
 Key numbers: stand/walk/top/friction/slope/step/rough, the mean speed (m/s); start/stop, cycles passed; turn, mean
 time to turn and how far the trunk drifted meanwhile; course, goals reached of 99; push, the lowest trunk height
-after the push over its standing height (mean, and the worst run).
+after the push over its standing height (mean, and the worst run); get up, the mean time from the drop to the walk
+taking over again.
 
 ## Caveats of the plant, which the table inherits
 
