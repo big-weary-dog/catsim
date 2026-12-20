@@ -12,8 +12,6 @@
 //! Any capture run of `cat-gallery` also writes `<out>/cat-proportions.png`, the proportions page
 //! (`proportions`), with the gallery's side view on it, and `<out>/cat-turntable.png` (`turntable`).
 //!
-//! - `clips`: a recording's clips (`physcat::clips` picks them): stick-figure frames over the footfall
-//!   strip, and the `<scene>-clips.png` page.
 //! - `charts`: what each chart shows, as data.
 //! - `draw`: the layout and the drawing, with `plotters` into a pixel buffer.
 //! - `proportions`: the proportions page, drawn from the rest skeleton and skin.
@@ -23,7 +21,6 @@
 //!   silhouette panel, as `cat-turntable.png`.
 
 mod charts;
-pub mod clips;
 mod draw;
 mod proportions;
 mod skin;

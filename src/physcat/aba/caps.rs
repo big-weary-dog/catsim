@@ -327,6 +327,7 @@ pub fn link_cap(tree: &Tree, i: usize) -> Option<[f64; 2]> {
 
 /// `group`'s Hill caps at full activation, down then up (N·m, ≥ 0), at `theta` from rest and rate
 /// `theta_dot`; `None` for a group with no Hill units. `muscle::cap` reads this.
+#[cfg(test)]
 pub fn hill_cap(group: Group, theta: f64, theta_dot: f64) -> Option<[f64; 2]> {
     let (_, hinge, tables) = GROUPS.iter().find(|(g, ..)| *g == group)?;
     prefill();

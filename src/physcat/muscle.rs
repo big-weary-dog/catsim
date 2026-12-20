@@ -188,6 +188,7 @@ pub struct Command {
 
 /// avian `SpringDamper` frequency (Hz) and damping ratio that make the motor stiffness `k` and damping
 /// `c` on a hinge of inverse inertia `w_sum`, with substep `h`.
+#[cfg(test)]
 pub fn motor_setting(k: f32, c: f32, w_sum: f32, h: f32) -> (f32, f32) {
     let extra = c - k * h;
     assert!(
@@ -204,12 +205,14 @@ pub fn motor_setting(k: f32, c: f32, w_sum: f32, h: f32) -> (f32, f32) {
 
 /// The torque `cmd` pulls with at `theta`, `theta_dot`, before the cap: the damper resists only the rate
 /// away from `theta_dot_ref`.
+#[cfg(test)]
 pub fn torque(cmd: Command, theta: f32, theta_dot: f32) -> f32 {
     cmd.k * (cmd.theta_eq - theta) - cmd.c * (theta_dot - cmd.theta_dot_ref)
 }
 
 /// The most `group`'s muscles can pull the way `tau` points (+ up, − down) at `theta` from rest and rate
 /// `theta_dot`, N·m (≥ 0): the Hill units' net torque where the group has them, `lumped_cap` elsewhere.
+#[cfg(test)]
 pub fn cap(group: Group, tau: f32, theta: f32, theta_dot: f32) -> f32 {
     let up = tau >= 0.0;
     match super::aba::caps::hill_cap(group, f64::from(theta), f64::from(theta_dot)) {

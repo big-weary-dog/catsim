@@ -364,7 +364,7 @@ pub struct CaptureArgs {
 }
 
 /// Reads `--scene <name|all> --out <dir> [--telemetry] [--fixed-hz <n>]` from the arguments after the
-/// program name, skipping `--physcat` and `--physcat-engine <avian|aba>`. No other arguments means this is
+/// program name, skipping `--physcat` and `--physcat-policy <file>`. No other arguments means this is
 /// not a capture run (`Ok(None)`).
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<CaptureArgs>, String> {
     let mut scene = None;
@@ -380,11 +380,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
         }
         // The learned walk's policy file (`physview`).
         if arg == crate::physview::POLICY_FLAG {
-            args.next();
-            continue;
-        }
-        // physcat's engine (`physcat::plant::Engine`), checked by `run` before this.
-        if arg == crate::physcat::plant::ENGINE_FLAG {
             args.next();
             continue;
         }
@@ -926,7 +921,7 @@ mod tests {
     fn args_parse() {
         assert_eq!(args(&[]), Ok(None));
         assert_eq!(args(&["--physcat"]), Ok(None));
-        assert_eq!(args(&["--physcat", "--physcat-engine", "aba"]), Ok(None));
+        assert_eq!(args(&["--physcat", "--physcat-policy", "p.bin"]), Ok(None));
         let all = CaptureArgs {
             scene: "all".into(),
             out: "d".into(),

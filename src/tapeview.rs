@@ -21,7 +21,7 @@ use crate::cat::{Cat, CatBones, mesh};
 use crate::physcat::aba::harness::bones_on;
 use crate::physcat::aba::model::Tree;
 use crate::physcat::body::BODY;
-use crate::physcat::control::SegmentState;
+use crate::physcat::body::SegmentState;
 use crate::physview::bone_locals;
 
 /// The environment variable naming the tape.

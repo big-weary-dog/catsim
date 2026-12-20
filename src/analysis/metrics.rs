@@ -2406,25 +2406,6 @@ mod tests {
     }
 
     #[test]
-    fn a_short_physcat_run_records_the_physics_contact_of_every_paw() {
-        use crate::physcat::{gains, run, scene};
-        let mut stand = scene("p-stand");
-        stand.seconds = 0.5;
-        let telemetry = run(&stand, gains(), true).telemetry.expect("record");
-        assert!(!telemetry.records.is_empty());
-        let last = telemetry.records.last().unwrap();
-        for (name, ..) in LEGS {
-            assert!(last.paws[name].in_contact.is_some(), "{name}");
-        }
-        // A quiet stand has all four paws down, and no rhythm commands anything.
-        assert!(
-            LEGS.iter()
-                .all(|(n, ..)| last.paws[*n].in_contact == Some(true))
-        );
-        assert!(last.gait.is_none() && GaitSample::from_record(last).is_none());
-    }
-
-    #[test]
     fn a_body_on_its_commanded_rhythm_passes_every_tracking_check() {
         let metrics = track_gait(&tracked(1.0, 0.0));
         assert_eq!(metrics.len(), 4);

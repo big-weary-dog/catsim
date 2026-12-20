@@ -15,9 +15,9 @@ libs=$(printf '%s\n' "$msgs" | jq -r 'select(.reason == "compiler-artifact" and 
     | select(endswith(".so"))' | xargs -r -n 1 dirname | sort -u | paste -sd:)
 libs="$libs:$(rustc --print target-libdir)"
 
-# The learned walk (docs/play.md): the cat walks under the policy unless an engine or policy is named.
+# The learned walk (docs/play.md): the cat walks under the policy unless a policy is named.
 case " $* " in
-    *" --physcat-policy "*|*" --physcat-engine "*) ;;
+    *" --physcat-policy "*) ;;
     *) [ -f "$repo/assets/walk/policy.bin" ] && set -- --physcat --physcat-policy "$repo/assets/walk/policy.bin" "$@" ;;
 esac
 
