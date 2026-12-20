@@ -50,16 +50,21 @@ pub struct Live {
 }
 
 impl Live {
-    /// The learned walk on the level (`learn::walk::LearnedCat`): the policy drives the 31-body cat. The
+    /// The learned walk on the level (`learn::walk::LearnedCat`): the policy drives the 31-body cat, and
+    /// `stand`, if given, stops and stands it whenever no speed is asked (`LearnedCat::with_stand`). The
     /// returned `NextLevel` swaps the solver's obstacles for another list before its next step, so the game
     /// can give it only the colliders near the cat.
     pub fn learned(
         policy: learn::walk::Policy,
+        stand: Option<learn::walk::Policy>,
         layout: &Layout,
     ) -> Result<(Self, NextLevel), String> {
         let next = NextLevel::default();
-        let plant =
+        let mut plant =
             learn::walk::LearnedCat::new(policy, layout.floor, layout.boxes.clone(), next.clone())?;
+        if let Some(stand) = stand {
+            plant = plant.with_stand(stand)?;
+        }
         let live = Self {
             plant: Box::new(plant),
             step: 0,

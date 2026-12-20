@@ -42,9 +42,11 @@ after the push over its standing height (mean, and the worst run).
 
 ## Caveats of the plant, which the table inherits
 
-- `LearnedCat::set_intent` clamps the asked speed to 0.2–0.4 m/s (`WALK_SPEEDS`). So "speed 0" is asked as 0.2,
-  and "top speed" cannot exceed what the plant asks for, 0.4; a policy trained faster is not seen above it. Turning
-  "in place" is therefore a turn at the slowest walk, judged by how little the trunk drifts.
+- `LearnedCat::set_intent` holds an asked speed to 0.2–0.4 m/s (`WALK_SPEEDS`) and asks 0 as 0, a stand. So
+  "top speed" cannot exceed what the plant asks for, 0.4; a policy trained faster is not seen above it. Turning
+  "in place" is a turn at the slowest walk (0.2), judged by how little the trunk drifts.
+- `--stand <file>` gives the plant a stop-and-stand policy (`LearnedCat::with_stand`), which drives whenever speed 0
+  is asked, as the game does with `assets/walk/stand.bin`. Without it the walk policy drives at speed 0 too.
 - Friction: the paws' coefficient is 1.0 and avian averages it with the floor's, so the battery gives the test floor
   the multiply rule: the contact's coefficient is the row's number exactly. (Training's `--friction` range uses the
   averaging, so its 0.3 is a contact of 0.65.)

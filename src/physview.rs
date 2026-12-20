@@ -1,7 +1,8 @@
 //! The physics cat in the game: P (or `--physcat` on the command line) swaps the animated cat for the
 //! learned walk's 31-body physcat body (`physcat::Live::learned`, `Tree::anatomy31`), standing where the
 //! animated cat stood. It needs a policy file (`--physcat-policy <file>`, or `CATSIM_WALK_POLICY`; `scripts/play.sh`
-//! gives the shipped one); without one P does nothing. The body steps on the reduced-coordinate solver
+//! gives the shipped one); without one P does nothing. A `stand.bin` beside it (`STAND_FILE`), if there is one,
+//! stops and stands the cat whenever the move keys are released. The body steps on the reduced-coordinate solver
 //! (`physcat::aba`) at `PHYSICS_HZ` in `FixedUpdate`, against the level's own static colliders (`layout`). A second
 //! skinned cat mesh follows its segments. O shoves it sideways (from the camera's right).
 //!
@@ -120,6 +121,8 @@ impl Plugin for PhysViewPlugin {
 /// input is its asked speed and heading.
 pub const POLICY_FLAG: &str = "--physcat-policy";
 const POLICY_ENV: &str = "CATSIM_WALK_POLICY";
+/// The stop-and-stand policy's file name, beside the walk policy's (`LearnedCat::with_stand`).
+const STAND_FILE: &str = "stand.bin";
 
 fn policy_path() -> Option<std::path::PathBuf> {
     let args: Vec<String> = std::env::args().collect();
@@ -384,7 +387,11 @@ fn switch(
     layout.boxes = cull.obstacles();
     let near = layout.boxes.len();
     let policy = Policy::load(&path).unwrap_or_else(|e| panic!("{e}"));
-    let (cat_live, next) = Live::learned(policy, &layout).unwrap_or_else(|e| panic!("{e}"));
+    let stand_path = path.with_file_name(STAND_FILE);
+    let stand = stand_path
+        .exists()
+        .then(|| Policy::load(&stand_path).unwrap_or_else(|e| panic!("{e}")));
+    let (cat_live, next) = Live::learned(policy, stand, &layout).unwrap_or_else(|e| panic!("{e}"));
     cull.next = next;
     let ground = format!(
         "learned walk from {}, {near} of {n} level colliders near",
@@ -730,7 +737,7 @@ mod tests {
         let rear = standing(0.0, DROP_M, layout.floor, Vec3::ZERO).pose[REAR].0;
         let mut cull = Cull::new(std::mem::take(&mut layout.boxes), rear);
         layout.boxes = cull.obstacles();
-        let (mut live, next) = Live::learned(policy, &layout).unwrap();
+        let (mut live, next) = Live::learned(policy, None, &layout).unwrap();
         cull.next = next;
         let seconds = 10.0;
         for step in 0..(seconds * PHYSICS_HZ) as usize {
@@ -817,7 +824,7 @@ mod tests {
                 &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
             )
             .unwrap();
-            let (mut live, next) = Live::learned(policy, &culled).unwrap();
+            let (mut live, next) = Live::learned(policy, None, &culled).unwrap();
             c.next = next;
             for step in 0..(2.0 * PHYSICS_HZ) as usize {
                 if step == PHYSICS_HZ as usize / 2 {

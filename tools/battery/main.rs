@@ -2,7 +2,7 @@
 //! the 31-body cat driven at 60 Hz) over a fixed list of tests, and prints one table: a pass rate over seeds and
 //! one key number per row. See `docs/battery.md` for what each row asks and passes.
 //!
-//!     cargo run --release --bin battery -- assets/walk/policy.bin [more.bin ...] [--seeds 10] [--jobs 6]
+//!     cargo run --release --bin battery -- assets/walk/policy.bin [more.bin ...] [--stand stand.bin] [--seeds 10] [--jobs 6]
 //!                                          [--only <row-name substring>]
 //!
 //! Headless and CPU only. Seeds vary the start (a random warm-up walk of 0.3-1.2 s, so the gait clock and the
@@ -141,6 +141,8 @@ impl Rng {
 /// What a policy's runs share.
 struct Ctx {
     path: PathBuf,
+    /// The stop-and-stand policy (`--stand`), if any.
+    stand: Option<PathBuf>,
     /// The trunk's standing height above the ground while walking, m.
     base: f64,
 }
@@ -163,8 +165,12 @@ impl<'a> Run<'a> {
         let stance = policy.stance;
         let tpl = Setup::at_stance(true, stance).proto.aba.obstacles[0].clone();
         let (start, obstacles, goal_z) = world(&tpl, terrain, seed);
-        let cat = LearnedCat::new(policy, start, obstacles, NextLevel::default())
+        let mut cat = LearnedCat::new(policy, start, obstacles, NextLevel::default())
             .expect("cat fits the policy");
+        if let Some(stand) = &ctx.stand {
+            let stand = Policy::load(stand).expect("stand policy loads");
+            cat = cat.with_stand(stand).expect("stand policy fits");
+        }
         Self {
             cat,
             ctx,
@@ -540,28 +546,31 @@ fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 4] {
 fn main() {
     let mut paths = Vec::new();
     let (mut seeds, mut jobs, mut only) = (10usize, 6usize, String::new());
+    let mut stand = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seeds" => seeds = args.next().and_then(|s| s.parse().ok()).expect("--seeds N"),
             "--jobs" => jobs = args.next().and_then(|s| s.parse().ok()).expect("--jobs N"),
             "--only" => only = args.next().expect("--only text"),
+            "--stand" => stand = Some(PathBuf::from(args.next().expect("--stand file"))),
             p => paths.push(PathBuf::from(p)),
         }
     }
     assert!(
         !paths.is_empty(),
-        "usage: battery <policy.bin>... [--seeds N] [--jobs N] [--only text]"
+        "usage: battery <policy.bin>... [--stand stand.bin] [--seeds N] [--jobs N] [--only text]"
     );
     for path in paths {
         println!("\n### {}\n", path.display());
-        score(&path, seeds, jobs, &only);
+        score(&path, stand.as_deref(), seeds, jobs, &only);
     }
 }
 
-fn calibrate(path: &Path) -> f64 {
+fn calibrate(path: &Path, stand: Option<&Path>) -> f64 {
     let ctx = Ctx {
         path: path.to_path_buf(),
+        stand: stand.map(Path::to_path_buf),
         base: 1e-6,
     };
     let mut r = Run::new(&ctx, Terrain::Flat, 0);
@@ -574,10 +583,11 @@ fn calibrate(path: &Path) -> f64 {
     sum / 60.0
 }
 
-fn score(path: &Path, seeds: usize, jobs: usize, only: &str) {
-    let base = calibrate(path);
+fn score(path: &Path, stand: Option<&Path>, seeds: usize, jobs: usize, only: &str) {
+    let base = calibrate(path, stand);
     let ctx = Ctx {
         path: path.to_path_buf(),
+        stand: stand.map(Path::to_path_buf),
         base,
     };
     let goals = courses();

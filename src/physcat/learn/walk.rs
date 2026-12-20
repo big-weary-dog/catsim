@@ -490,6 +490,9 @@ pub struct LearnedCat {
     setup: Setup,
     cat: AbaCat,
     policy: Policy,
+    /// The policy that drives from the moment no speed is asked (keys released) until one is again: it stops
+    /// the cat and holds it standing. `None`: the walk policy drives throughout.
+    stand: Option<Policy>,
     next: NextLevel,
     active: Vec<f64>,
     last: Vec<f64>,
@@ -549,6 +552,7 @@ impl LearnedCat {
             setup,
             cat,
             policy,
+            stand: None,
             next,
             active: vec![0.0; n],
             last: vec![0.0; n],
@@ -564,6 +568,25 @@ impl LearnedCat {
         })
     }
 
+    /// Hands the stop and stand to `stand` (see the field). It must share the walk policy's sizes, stance
+    /// and activation lag.
+    pub fn with_stand(mut self, stand: Policy) -> Result<Self, String> {
+        let same = (stand.obs_len(), stand.act_len(), stand.stance, stand.tau_s)
+            == (
+                self.policy.obs_len(),
+                self.policy.act_len(),
+                self.policy.stance,
+                self.policy.tau_s,
+            );
+        if !same {
+            return Err(
+                "the stand policy differs from the walk policy in size, stance or lag".into(),
+            );
+        }
+        self.stand = Some(stand);
+        Ok(self)
+    }
+
     /// The policy's action for the control step starting now.
     fn decide(&mut self) {
         let asked = self.asked;
@@ -577,8 +600,11 @@ impl LearnedCat {
             |_| asked,
             &mut obs,
         );
-        self.action = self
-            .policy
+        let policy = match &self.stand {
+            Some(stand) if self.speed == 0.0 => stand,
+            _ => &self.policy,
+        };
+        self.action = policy
             .act(&obs)
             .iter()
             .map(|a| f64::from(*a).clamp(-1.0, 1.0))
@@ -825,7 +851,7 @@ mod tests {
         assert!(along > 0.25 * seconds, "walked {along} m");
     }
 
-    /// The shipped policy on the game's plant stands still when no speed is asked and starts and stops on
+    /// The shipped policies (the walk, and `stand.bin` beside it) on the game's plant stands still when no speed is asked and starts and stops on
     /// cue: it stands 5 s from the spawn, then ten times walks 4 s at 0.3 m/s and stops for 5 s. Its trunk
     /// moves under 5 cm over the first stand and over each stop once 1 s has passed (the halt), and it never
     /// falls. Run it with `--ignored`; it prints each stop's halt and drift.
@@ -843,6 +869,12 @@ mod tests {
             .obstacles
             .clone();
         let mut cat = LearnedCat::new(policy, 0.0, floor, NextLevel::default()).expect("a cat");
+        let stand = path.with_file_name("stand.bin");
+        if stand.exists() {
+            cat = cat
+                .with_stand(Policy::load(&stand).expect("the stand policy"))
+                .expect("the stand policy fits");
+        }
         let mut fell_at = None;
         let mut t = 0usize;
         // Runs `seconds` at `speed`; the trunk's floor point at each control step.
