@@ -12,6 +12,10 @@ cap); its numbers go into the record and the line, with the exam's mean final he
 With `--nose LO HI` the head's median nose-down carriage in space (`exam_measures`, degrees) counts as one more
 item: it ranks snapshots and a pass needs it too.
 
+With `--prior-rank` (the walk prior's runs) the gait table's two items are left out: snapshots rank by the
+7 pass items, then by how many of `exam_measures`' literature checks are in band, and a run stops on the
+plateau only (no clock asks for the table's gait, so passing every item is no reason to stop).
+
 The stop rule: the trainer (`<run>/pid`) is stopped when a snapshot passes every item, or when `--plateau`
 snapshots in a row do not beat `exam-best`; otherwise it runs to its own hours cap.
 
@@ -90,6 +94,24 @@ def measures_line(m):
             f"swing clearance fore/hind {k['fore']['median']}/{k['hind']['median']} mm, at cap {m['share_at_cap']}")
 
 
+def rank(r, a):
+    """A snapshot's rank: its items, plus the nose band's with --nose, plus its literature checks in band with
+    --prior-rank (a pair: items first)."""
+    m = r.get("measures")
+    if a.prior_rank:
+        return r["items"] + ((m or {}).get("literature_in_band") or 0) / 10.0
+    return r["items"] + nose_ok(m, a)
+
+
+def literature_line(m):
+    if not m or "literature" not in m:
+        return ""
+    lit, b = m["literature"], m["back_deg"]
+    return (f"; literature {m['literature_in_band']}/3: order LF/RH/RF {lit['footfall_order']['phase_LF_RH_RF']}, "
+            f"pelvis bob {lit['pelvis_bob_mm']['value']} mm; back trunk/spine 1-5 mean "
+            f"{'/'.join(str(v['mean']) for v in b.values())}°")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
@@ -98,6 +120,8 @@ def main():
     ap.add_argument("--env-args", default="")
     ap.add_argument("--plateau", type=int, default=3)
     ap.add_argument("--log", default="")
+    ap.add_argument("--prior-rank", action="store_true",
+                    help="rank by the 7 pass items, then the literature checks; stop on the plateau only")
     ap.add_argument("--nose", type=float, nargs=2, default=None, metavar=("LO", "HI"),
                     help="the median nose-down carriage band, degrees, as one more item")
     a = ap.parse_args()
@@ -109,7 +133,7 @@ def main():
             r = json.loads(line)
             if "items" in r:
                 last_it = r["it"]
-                n = r["items"] + nose_ok(r.get("measures"), a)
+                n = rank(r, a)
                 if best is None or (n, -r["gait_error"]) > (best[0], -best[1]):
                     best, stale = (n, r["gait_error"]), 0
                 else:
@@ -141,13 +165,18 @@ def main():
             else:
                 items, err, full, failed = verdict(s)
                 m = measures(snap, a)
-                n = items + nose_ok(m, a)  # the rank's items: the exam's, and the nose band's with --nose
+                if a.prior_rank:
+                    items, err = sum(s["pass"].values()), 0.0
+                    failed = [k for k, v in s["pass"].items() if not v]
+                    full = False
+                n = rank({"items": items, "measures": m}, a)
                 if a.nose and not nose_ok(m, a):
                     full, failed = False, failed + ["nose"]
                 rec = {"it": last_it, "items": items, "gait_error": round(err, 3), "passes": full, "failed": failed,
                        "falls": s["falls"], "speed": s["mean_speed"], "duty": s["duty"],
                        "touchdown_phase": s["touchdown_phase"], "measures": m,
-                       "heading_deg": s.get("mean_final_heading_deg"), "sideways_m": s.get("mean_abs_sideways_m")}
+                       "heading_deg": s.get("mean_final_heading_deg"), "sideways_m": s.get("mean_abs_sideways_m"),
+                       "literature_in_band": (m or {}).get("literature_in_band")}
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -164,12 +193,14 @@ def main():
             if a.log:
                 with open(a.log, "a") as f:
                     if "items" in rec:
-                        f.write(f"- exam {os.path.basename(os.path.normpath(a.run))} it {rec['it']}: {rec['items']}/9 "
+                        f.write(f"- {time.strftime('%H:%M')} exam {os.path.basename(os.path.normpath(a.run))} it {rec['it']}: "
+                                f"{rec['items']}/{7 if a.prior_rank else 9} "
                                 f"items, gait error {rec['gait_error']}, falls {rec['falls']}, {rec['speed']} m/s, duty "
                                 f"{' '.join(f'{l} {v:.2f}' for l, v in rec['duty'].items())}"
                                 f"{', failed ' + ' '.join(rec['failed']) if rec['failed'] else ''}"
                                 f"{(', nose in band' if nose_ok(m, a) else '') if a.nose else ''}"
                                 f"{measures_line(rec['measures'])}"
+                                f"{literature_line(rec['measures'])}"
                                 f", final heading {rec['heading_deg']}°, sideways {rec['sideways_m']} m"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
