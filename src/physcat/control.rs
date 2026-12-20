@@ -198,6 +198,7 @@ impl Gains {
 
     /// These gains with the height and pitch loops' frequencies raised (each ζ kept) until their slowest
     /// decay is at least `decay`: a start the trunk-loop bounds admit.
+    #[cfg(test)]
     pub fn with_trunk_decay(mut self, decay: f32) -> Self {
         for (hz, zeta) in [
             (&mut self.height_hz, self.height_zeta),

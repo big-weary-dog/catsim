@@ -41,15 +41,6 @@ impl Score {
         let (a, b) = (key(self), key(other));
         a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
     }
-
-    /// One number for logs (§6.2): 10⁶ + V when infeasible, else J. Never used to rank.
-    pub fn logged(&self) -> f64 {
-        if self.violation > 0.0 {
-            1.0e6 + self.violation
-        } else {
-            self.effort
-        }
-    }
 }
 
 /// The search state.

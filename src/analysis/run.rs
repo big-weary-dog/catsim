@@ -4,8 +4,9 @@
 //!
 //! `run_scene` plays the scene for `RunOpts::seconds` of game time from the frame the cat is placed;
 //! `cached` runs each (scene, options) once per process, so many checks share one run. Both are for tests;
-//! `Slot`, which caps how many runs go at once, is shared with the physcat optimiser.
+//! `Slot`, which caps how many runs go at once, stays test-only.
 
+#[cfg(test)]
 use std::sync::{Condvar, Mutex};
 #[cfg(test)]
 use std::{collections::HashMap, sync::OnceLock, time::Duration};
@@ -36,6 +37,7 @@ use crate::{camera_rig, cat, input, movement, pose, telemetry, tuning, world};
 #[cfg(test)]
 const MAX_START_FRAMES: u32 = 10;
 /// Most scenes run at once: tests run in parallel, and each app holds a few hundred MB.
+#[cfg(test)]
 const MAX_PARALLEL_RUNS: usize = 4;
 
 /// How a scene is run.
@@ -150,10 +152,13 @@ pub fn cached(name: &str, opts: RunOpts) -> &'static Telemetry {
 }
 
 /// One of `MAX_PARALLEL_RUNS` places to run a scene (or a physcat rollout), held until dropped.
+#[cfg(test)]
 pub(crate) struct Slot;
 
+#[cfg(test)]
 static SLOTS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
+#[cfg(test)]
 impl Slot {
     pub(crate) fn take() -> Self {
         let (busy, freed) = &SLOTS;
@@ -167,6 +172,7 @@ impl Slot {
     }
 }
 
+#[cfg(test)]
 impl Drop for Slot {
     fn drop(&mut self) {
         let (busy, freed) = &SLOTS;
