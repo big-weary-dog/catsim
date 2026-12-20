@@ -13,9 +13,10 @@ What changes:
 - Ends: no fall ends an episode (the fall is the start); only the time limit (`--episode`, control steps) or a
   non-finite state does.
 - Terms: the walk's `TERMS` plus `GETUP` (below), which `train_getup.py`'s reward reads.
-- Constraints: the walk's measures, but only from the first moment the cat stands in an episode (lying down
-  breaks every one of them by definition); the stride and head measures are left out by the trainer
-  (`--skip`).
+- Constraints: the walk's measures, live only once the cat has stood in an episode (lying down breaks every
+  one of them by definition). The trainer runs with all of them off (`run.sh`'s `--skip`): with them on,
+  standing was the only state CaT could end, and the policy learned to lie down again (g3, 20 Dec). The
+  torque caps stay, and stable standing is the success test itself.
 - Standing (`standing`): trunk up vector over `UP_MIN` from vertical, trunk height over `HEIGHT_MIN` of
   standing, every paw carrying over `LOAD_MIN` body weights, no other shape on the floor, trunk speed under
   `SPEED_MAX`. A get-up succeeds when the cat starts standing within `WITHIN_S` and stays standing `HOLD_S`.

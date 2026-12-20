@@ -32,7 +32,7 @@ Where the policy has no input for a row, the row fails by measurement rather tha
 | row | what is run | pass |
 |---|---|---|
 | stand still | speed 0 for 10 s | no fall, under 0.05 m/s over the last 5 s |
-| start/stop x10 | 10 × (3 s at 0.3, 3 s at 0) | every cycle goes over 0.15 m/s and stops under 0.05 m/s; no fall |
+| start/stop x10 | 10 × (1–4 s at 0.3, drawn each cycle, then 3 s at 0) | every cycle goes over 0.15 m/s (over the walk's second half) and stops under 0.05 m/s; no fall |
 | walk 0.2 / 0.3 / 0.4 | 15 s straight | no fall, speed over the last 10 s within ±30 % of asked, yaw within 30° |
 | top speed | asked 1.0 m/s for 10 s | no fall, speed over the last 5 s ≥ 0.36 m/s |
 | turn in place 90 / 180 | asked heading ±90° / ±180° at 0.2 m/s | within 20° of it in 15 s, trunk within 0.75 m of where it began turning, no fall |

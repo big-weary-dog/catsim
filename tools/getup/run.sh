@@ -10,7 +10,7 @@ R=$PWD/.scratch/runs/$N
 mkdir -p $R
 ENV="--body 31 --tau-ms 20 --friction 300 1200 --speeds 0 400 --dr --dr-mass 0.1 --dr-latency 2 --pool $POOL --pool-p 0.4 --upright-p 0.3 --getup-log $R/getup.jsonl"
 $PY tools/getup/train_getup.py --out $R --envs ${ENVS:-4096} --episode 5 --hours ${HOURS:-4} \
-  --skip load_,stance_,swing_,head_,neck_ --env-args "$ENV" "$@" > $R/stdout.log 2>&1 &
+  --skip touch,load_,stance_,swing_,height,pitch,roll,clearance,head_,neck_ --env-args "$ENV" "$@" > $R/stdout.log 2>&1 &
 TP=$!
 k=0
 while kill -0 $TP 2>/dev/null; do

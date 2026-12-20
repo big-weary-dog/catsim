@@ -437,10 +437,12 @@ fn run_job(ctx: &Ctx, kind: Kind, seed: u64) -> Outcome {
             let mut r = Run::new(ctx, Terrain::Flat, seed);
             let mut ok = 0;
             for _ in 0..10 {
-                r.hold(1.0, CRUISE, 0.0);
+                // Each walk 1-4 s, drawn, so the stop comes at any gait phase; its speed over its second half.
+                let half = (1.0 + 3.0 * rng.next()) / 2.0;
+                r.hold(half, CRUISE, 0.0);
                 let a = r.xz();
-                r.hold(2.0, CRUISE, 0.0);
-                let going = (r.xz() - a).length() / 2.0;
+                r.hold(half, CRUISE, 0.0);
+                let going = (r.xz() - a).length() / half;
                 r.hold(1.5, 0.0, 0.0);
                 let a = r.xz();
                 r.hold(1.5, 0.0, 0.0);
