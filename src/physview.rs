@@ -660,11 +660,24 @@ mod tests {
     /// for 1 s, then forward, a half turn left at 5 s and a full one at 7 s. It walks the 10 s standing.
     #[test]
     fn shipped_policy_walks_on_the_home_course() {
+        let file = crate::world::load_or_home(crate::world::HOME_COURSE).expect("the home course");
+        shipped_policy_walks_the_scene_course(&file);
+    }
+
+    /// The same walk on the open floor (`--open-floor`): the ground and nothing else.
+    #[test]
+    fn shipped_policy_walks_on_the_open_floor() {
+        let file =
+            crate::world::load_or_home(crate::world::OPEN_FLOOR_COURSE).expect("the open floor");
+        assert!(file.blocks.is_empty(), "the open floor has no boxes");
+        shipped_policy_walks_the_scene_course(&file);
+    }
+
+    fn shipped_policy_walks_the_scene_course(file: &crate::world::CourseFile) {
         let policy = Policy::load(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
         )
         .unwrap();
-        let file = crate::world::load_or_home(crate::world::HOME_COURSE).expect("the home course");
         let ground = Vec3::new(
             crate::world::GROUND_HALF * 2.0,
             crate::world::GROUND_THICKNESS,

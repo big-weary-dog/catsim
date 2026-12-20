@@ -375,7 +375,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Captu
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         // A game flag (`physview`), not a capture argument: the game stays windowed with it.
-        if arg == "--physcat" {
+        if arg == "--physcat" || arg == crate::world::OPEN_FLOOR_FLAG {
             continue;
         }
         // The learned walk's policy file (`physview`).
@@ -921,6 +921,7 @@ mod tests {
     fn args_parse() {
         assert_eq!(args(&[]), Ok(None));
         assert_eq!(args(&["--physcat"]), Ok(None));
+        assert_eq!(args(&["--open-floor"]), Ok(None));
         assert_eq!(args(&["--physcat", "--physcat-policy", "p.bin"]), Ok(None));
         let all = CaptureArgs {
             scene: "all".into(),
