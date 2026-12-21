@@ -17,7 +17,7 @@ sys.path.insert(1, LEARN)
 
 import cat_train  # noqa: E402
 import exam_watch  # noqa: E402
-from train import ActorCritic, ENT_COEF, LOG_STD_MAX, LOG_STD_MIN, entropy_coef  # noqa: E402
+from train import ActorCritic, ENT_COEF, LOG_STD_MAX, LOG_STD_MIN, entropy_coef, sample_action  # noqa: E402
 
 
 class TestStdClamp(unittest.TestCase):
@@ -34,7 +34,7 @@ class TestStdClamp(unittest.TestCase):
         for step in range(2000):
             with torch.no_grad():
                 d_old = net.dist(obs)
-                act = d_old.sample().clamp(-1.0, 1.0)
+                act, _ = sample_action(d_old)
                 old_logp = d_old.log_prob(act).sum(-1)
             adv = torch.randn(batch)
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
@@ -61,18 +61,19 @@ class TestStdClamp(unittest.TestCase):
             self.assertGreaterEqual(float(cur_std.min()), min_std - 1e-6)
             self.assertLessEqual(float(net.dist(obs).stddev.detach().max()), max_std + 1e-6)
 
-    def test_clamped_action_log_prob_consistency(self):
+    def test_log_prob_is_of_the_raw_sample_and_env_gets_the_clamped_copy(self):
         torch.manual_seed(1)
         net = ActorCritic(16, 12)
-        obs = torch.randn(8, 16)
+        with torch.no_grad():
+            net.actor[-1].bias.fill_(0.95)  # a mean near the bound: many samples past it
+        obs = torch.randn(256, 16)
         d = net.dist(obs)
-        act = d.sample().clamp(-1.0, 1.0)
-        self.assertLessEqual(float(act.max()), 1.0)
-        self.assertGreaterEqual(float(act.min()), -1.0)
-        lp1 = d.log_prob(act).sum(-1)
-        lp2 = net.dist(obs).log_prob(act).sum(-1)
-        self.assertTrue(torch.isfinite(lp1).all())
-        self.assertTrue(torch.allclose(torch.exp(lp2 - lp1), torch.ones_like(lp1)))
+        act, act_env = sample_action(d)
+        self.assertGreater(float((act.abs() > 1.0).float().mean()), 0.1)
+        self.assertLessEqual(float(act_env.abs().max()), 1.0)
+        self.assertTrue(torch.equal(act_env, act.clamp(-1.0, 1.0)))
+        inside = act.abs() <= 1.0
+        self.assertTrue(torch.equal(act[inside], act_env[inside]))
 
     def test_entropy_coef_stops_above_start(self):
         self.assertEqual(entropy_coef(0.15, 0.20), ENT_COEF)

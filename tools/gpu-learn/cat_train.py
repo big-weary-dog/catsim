@@ -57,7 +57,7 @@ import prior  # noqa: E402
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
-from train import ActorCritic, entropy_coef, load_net, mirror_maps  # noqa: E402
+from train import ActorCritic, entropy_coef, load_net, mirror_maps, sample_action  # noqa: E402
 
 # Every reward weight is the stage's; a weight the stage leaves out is learned-walk's (`train.reward`, where
 # upright, height, alive, vz, yaw_rate and power are fixed), so their stages score the same here. Penalties are
@@ -297,11 +297,11 @@ def main():
         with torch.no_grad():
             for s in range(T):
                 d = net.dist(obs)
-                act = d.sample().clamp(-1, 1)
+                act, act_env = sample_action(d)
                 B_obs[s], B_act[s], B_logp[s], B_mu[s] = obs, act, d.log_prob(act).sum(-1), d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
-                o2, terms, flags = envs.step_t(act)
+                o2, terms, flags = envs.step_t(act_env)
                 env_time += time.time() - t0
                 con = envs.cons
                 if a.limits:
