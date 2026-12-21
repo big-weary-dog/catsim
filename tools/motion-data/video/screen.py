@@ -11,7 +11,7 @@ right edge. A segment is a run of side-on samples at least 2 s long (gaps of one
 (start, end s, median box width over frame width, box centre travel over the segment in box widths).
 A segment that is a cat sitting side-on still passes here: the tracker and the gait checks decide what moves.
 """
-import argparse, json, os, subprocess, sys, glob
+import argparse, time, json, os, subprocess, sys, glob
 import numpy as np
 
 SR = 4.0  # samples per second
@@ -57,6 +57,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("list"); ap.add_argument("out")
     ap.add_argument("--max-s", type=float, default=300); ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--pace", type=float, default=0, help="least seconds between downloads (YouTube: 30)")
     a = ap.parse_args()
     import torch, torchvision, imageio_ffmpeg
     torch.set_num_threads(a.threads)
@@ -66,16 +67,21 @@ def main():
     os.makedirs(f"{a.out}/keep", exist_ok=True); os.makedirs(f"{a.out}/tmp", exist_ok=True)
     log = f"{a.out}/screen.jsonl"
     done = {json.loads(l)["id"] for l in open(log)} if os.path.exists(log) else set()
+    last = 0.0
     for line in open(a.list):
         c = line.rstrip("\n").split("\t")
         vid = c[0]
         url = vid if "://" in vid else f"https://www.dailymotion.com/video/{vid}"
-        key = vid.rsplit("/", 1)[-1]
+        key = vid.split("v=", 1)[1].split("&")[0] if "v=" in vid else vid.rsplit("/", 1)[-1]
         if key in done:
             continue
         row = {"id": key, "url": url, "title": c[2] if len(c) > 2 else "", "hint": c[3] if len(c) > 3 else ""}
         for f in glob.glob(f"{a.out}/tmp/*"):
             os.remove(f)
+        wait = last + a.pace - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        last = time.time()
         r = subprocess.run([sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "-f",
                             "best[height<=480]/bv*[height<=480]/best", "--download-sections", f"*0-{int(a.max_s)}",
                             "--ffmpeg-location", ff, "-o", f"{a.out}/tmp/{key}.%(ext)s", url],
