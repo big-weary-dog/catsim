@@ -17,10 +17,16 @@ Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - motor strength: every hinge's Hill caps × U(1 − s, 1 + s), `--dr-motor s` (any run, not only `--dr`).
 
 Terrain (`--terrain p`): a share p of resets lays static boxes about the spawn, each world its own: `STEPS`
-platforms (tops 2-6 cm) to step up onto and down off, and `ROUGH` tiles (tops 0.5-1.5 cm) as roughness. The
-rest keep the flat floor (the boxes parked far away). Measures of height (the trunk-height band and the fall,
+platforms (tops 2-6 cm) to step up onto and down off, and `ROUGH` tiles (tops 0.5-1.5 cm) as roughness. `--rough-mm lo hi`
+draws the tiles' tops in [lo, hi] mm instead. The rest keep the flat floor (the boxes parked far away).
+
+Slopes (`--slope p g`): a share p of resets tilts the floor plane itself into an incline of grade U(0, g)
+rising toward a uniform direction, through a point 0.2 m × grade below the spawn (so the cat lands on it);
+those worlds lay no terrain boxes. Gravity stays along -Y, as on the game's ramps. Measures of height (the trunk-height band and the fall,
 the `height` term, the imitation's pelvis-height kernel) and the observed trunk height are over the ground
-under the trunk, as the game's (`walk.rs` `observe`).
+under the trunk, as the game's (`walk.rs` `observe`); so are the body-touch and clearance lines and the swing
+paws' clearance (each shape over the ground under it), and the trunk's pitch and roll bands are over the
+incline's own pitch and roll along the trunk's heading.
 
 Standing (`--stop-p p`): each draw of the asked speed (`--speeds`, at reset and at each `--speed-hold`) is 0
 with chance p. At speed 0 the gait table asks every paw to stand (`contact_ok`, `stance_speed`, `swing_load`
@@ -49,6 +55,7 @@ import math
 import os
 import sys
 
+import mujoco
 import numpy as np
 import torch
 import warp as wp
@@ -106,6 +113,7 @@ ROUGH = [(x, 0.05, z) for x, z in _TG.uniform(0.08, 0.2, (12, 2))]
 STEP_TOP = (0.02, 0.06)
 ROUGH_TOP = (0.005, 0.015)
 TERRAIN_R = 3.5  # m: box centres within this of the spawn
+SLOPE_LIFT = 0.2  # m: the incline passes this × its grade under the spawn
 TERMS = ["vx", "vz", "height", "up", "power", "act_rate", "yaw_rate", "saturated", "contact_ok", "speed_ask",
          "slip", "air", "heading", "stance_speed", "swing_load", "reached", "body_touch", "over_cap",
          "paw_width", "swing_cap", "pitch_track", "back_dip", "back_rise", "imit_pose", "imit_vel", "imit_paw",
@@ -227,6 +235,12 @@ class Envs:
         self.stop_p = arg(extra, "--stop-p", 0.0)
         self.dr_motor = arg(extra, "--dr-motor", 0.0)
         self.terrain_p = arg(extra, "--terrain", 0.0)
+        self.rough_top = pair(extra, "--rough-mm") or ROUGH_TOP
+        if "--slope" in extra:
+            i = extra.index("--slope")
+            self.slope = (float(extra[i + 1]), float(extra[i + 2]))
+        else:
+            self.slope = None
         if "--push" in extra:
             i = extra.index("--push")
             self.push = tuple(float(x) for x in extra[i + 1:i + 4])
@@ -317,6 +331,11 @@ class Envs:
             self.tpark = self.tpos_t[0, self.tgeoms].clone()
         self.inertia_t = wp.to_torch(cat.m.body_inertia)
         z = lambda *s: torch.zeros(*s, device=DEV)
+        # Each world's incline (`--slope`): grade, uphill direction (x, z) and height at the spawn; 0 is flat.
+        self.sl_g, self.sl_u, self.sl_y0 = z(n), z(n, 2), z(n)
+        if self.slope is not None:
+            self.floor = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+            self.floor_q0 = self.geom_xquat[0, self.floor].clone()
         self.t = torch.zeros(n, dtype=torch.long, device=DEV)
         self.push_at = torch.full((n,), 2 ** 62, dtype=torch.long, device=DEV)
         self.last = z(n, self.na)
@@ -386,10 +405,11 @@ class Envs:
         in a disc of `TERRAIN_R` about the spawn, clear of the spawn, their tops drawn in their ranges."""
         m, k = idx.numel(), len(self.tgeoms)
         pos = self.tpark.expand(m, k, 3).clone()
-        on = self._u(m) < self.terrain_p
+        on = (self._u(m) < self.terrain_p) & (self.sl_g[idx] == 0)
         ns = len(STEPS)
+        r_lo, r_hi = self.rough_top
         top = torch.cat([STEP_TOP[0] + (STEP_TOP[1] - STEP_TOP[0]) * self._u(m, ns),
-                         ROUGH_TOP[0] + (ROUGH_TOP[1] - ROUGH_TOP[0]) * self._u(m, k - ns)], 1)
+                         r_lo + (r_hi - r_lo) * self._u(m, k - ns)], 1)
         clear = self.thalf[:, [0, 2]].norm(dim=1) + 0.4  # the box's corner 0.4 m from the spawn at least
         r = clear + (TERRAIN_R - clear).clamp(min=0) * self._u(m, k).sqrt()
         a = 2 * math.pi * self._u(m, k)
@@ -398,15 +418,41 @@ class Envs:
         pos[on] = laid[on]
         self.tpos_t[idx.unsqueeze(1), self.tgeoms.unsqueeze(0)] = pos
 
+    def _slope(self, idx):
+        """Tilts each world in `idx`'s floor plane (with chance `--slope`'s p, else levels it): grade U(0, g)
+        rising toward a uniform direction, through the point `SLOPE_LIFT` × grade under the spawn."""
+        m = idx.numel()
+        p, g_max = self.slope
+        g = g_max * self._u(m) * (self._u(m) < p).float()
+        a = 2 * math.pi * self._u(m)
+        self.lay_slope(idx, g, torch.sin(a), -torch.cos(a))
+
+    def lay_slope(self, idx, g, ux, uz):
+        """Tilts the floor of each world in `idx` to grade g (m) rising toward (ux, uz), each a tensor of m."""
+        m = idx.numel()
+        self.sl_g[idx], self.sl_u[idx], self.sl_y0[idx] = g, torch.stack([ux, uz], 1), -SLOPE_LIFT * g
+        # The plane's normal (local z) from +Y, tilted by atan(g) about (−uz, 0, ux): (−ux, 1, −uz) × sin, cos.
+        h = 0.5 * torch.atan(g)
+        q = torch.stack([torch.cos(h), -uz * torch.sin(h), torch.zeros_like(h), ux * torch.sin(h)], 1)
+        self.geom_xquat[idx, self.floor] = qmul(q, self.floor_q0.expand(m, 4))
+        x0, z0 = self.cat.qpos0[0], self.cat.qpos0[2]
+        self.geom_xpos[idx, self.floor] = torch.stack([x0.expand(m), -SLOPE_LIFT * g, z0.expand(m)], 1)
+
     def ground(self, xz):
-        """The ground's height under floor points xz (N × 2): the highest terrain top over it, else 0."""
-        if self.terrain_p <= 0:
-            return torch.zeros(xz.shape[0], device=DEV)
-        c = self.tpos_t[:, self.tgeoms]
-        inside = ((xz[:, None, 0] - c[..., 0]).abs() <= self.thalf[:, 0]) & \
-                 ((xz[:, None, 1] - c[..., 2]).abs() <= self.thalf[:, 2])
-        top = c[..., 1] + self.thalf[:, 1]
-        return torch.where(inside, top, torch.zeros_like(top)).max(1).values.clamp(min=0.0)
+        """The ground's height under floor points xz (N × ... × 2, per world): the highest terrain top over it,
+        else the floor's (the world's incline, 0 when flat)."""
+        shape = xz.shape[:-1]
+        p = xz.reshape(self.n, -1, 2)
+        x0, z0 = self.cat.qpos0[0], self.cat.qpos0[2]
+        h = self.sl_y0[:, None] + self.sl_g[:, None] * ((p[..., 0] - x0) * self.sl_u[:, None, 0]
+                                                        + (p[..., 1] - z0) * self.sl_u[:, None, 1])
+        if self.terrain_p > 0:
+            c = self.tpos_t[:, None, self.tgeoms]
+            inside = ((p[..., None, 0] - c[..., 0]).abs() <= self.thalf[:, 0]) & \
+                     ((p[..., None, 1] - c[..., 2]).abs() <= self.thalf[:, 2])
+            top = c[..., 1] + self.thalf[:, 1]
+            h = torch.maximum(h, torch.where(inside, top, torch.full_like(top, -math.inf)).max(-1).values)
+        return h.reshape(shape)
 
     def _reset(self, mask):
         idx = mask.nonzero().squeeze(-1)
@@ -436,6 +482,8 @@ class Envs:
             self.latency[idx] = torch.randint(0, self.dr_latency + 1, (m,), device=DEV, generator=self.gen)
         if self.dr_motor > 0:
             c.strength[idx] = (1.0 + self.dr_motor * (2 * self._u(m) - 1)).unsqueeze(1)
+        if self.slope is not None:
+            self._slope(idx)
         if self.terrain_p > 0:
             self._terrain(idx)
         self.air[idx] = 0
@@ -551,7 +599,8 @@ class Envs:
         hl = self.geom_size[:, 1]
         q = self.geom_xquat[:, g]  # w x y z
         axis_y = 2.0 * (q[..., 2] * q[..., 3] - q[..., 0] * q[..., 1])  # world y of the geom's local z axis
-        low = xp[..., 1] - r - torch.where(self.np_caps, hl * axis_y.abs(), torch.zeros_like(axis_y))
+        low = xp[..., 1] - r - torch.where(self.np_caps, hl * axis_y.abs(), torch.zeros_like(axis_y)) \
+            - self.ground(xp[..., [0, 2]])
         depth = self.touch_m - low.min(1).values  # > 0: how far the lowest shape is under the touch line
         clear = torch.where(self.np_carries, torch.full_like(low, math.inf), low).min(1).values
         return depth > 0, clear, depth
@@ -685,6 +734,10 @@ class Envs:
         pitch = torch.atan2(fwd_t[:, 1], torch.hypot(fwd_t[:, 0], fwd_t[:, 2]))
         side = rot(q1, torch.tensor([1.0, 0.0, 0.0], device=DEV).expand_as(at))
         roll = torch.asin(side[:, 1].clamp(-1, 1))
+        # Over the incline's own pitch and roll along the trunk (0 on the flat).
+        incline = lambda v: torch.atan(self.sl_g * (self.sl_u[:, 0] * v[:, 0] + self.sl_u[:, 1] * v[:, 2])
+                                       / torch.hypot(v[:, 0], v[:, 2]).clamp(min=1e-9))
+        pitch_band, roll_band = pitch - incline(fwd_t), roll - incline(side)
         if self.head is not None:
             _, qh = c.body(self.head)
             _, wh = c.com_vel(self.head)
@@ -710,8 +763,8 @@ class Envs:
             torch.where(still.unsqueeze(1), torch.full_like(stance_t, -1.0), stance_t - PHASE_MAX_STRIDES * period),
             torch.where(down, torch.zeros_like(self.air), self.air + self.dt_ctrl) - PHASE_MAX_STRIDES * period,
             torch.maximum(self.height_min - height, height - HEIGHT_BAND[1]).unsqueeze(1),
-            (pitch.abs() - PITCH_MAX).unsqueeze(1),
-            (roll.abs() - ROLL_MAX).unsqueeze(1),
+            (pitch_band.abs() - PITCH_MAX).unsqueeze(1),
+            (roll_band.abs() - ROLL_MAX).unsqueeze(1),
             ((self.clear_m - clear) * 1000.0).unsqueeze(1),
             head_c,
         ], 1)
@@ -730,7 +783,7 @@ class Envs:
         k_w = torch.exp(-((lat - self.paw_half) / self.paw_sigma) ** 2)
         nd = down.float().sum(1)
         paw_width = torch.where(nd > 0, (k_w * down).sum(1) / nd.clamp(min=1), torch.zeros_like(nd))
-        over = (paw_p[..., 1] - self.paw_r - CLEARANCE).clamp(min=0)
+        over = (paw_p[..., 1] - self.ground(paw_p[..., [0, 2]]) - self.paw_r - CLEARANCE).clamp(min=0)
         k_c = torch.exp(-(over / CLEARANCE_SIGMA) ** 2)
         ns = (~down).float().sum(1)
         swing_cap = torch.where(ns > 0, (k_c * ~down).sum(1) / ns.clamp(min=1), torch.ones_like(ns))
