@@ -102,8 +102,12 @@ pub struct Opts {
     pub arm_actual: bool,
     /// `arm=boxed`: and is dropped while the hinge is at its cap, as the game's.
     pub arm_boxed: bool,
-    /// `cone=elliptic`: a round friction cone.
-    pub elliptic: bool,
+    /// `cone=<impratio>`: a round friction cone, and how much stiffer friction is than the normal (MuJoCo's 1).
+    pub elliptic: Option<f64>,
+    /// `mu=<scale>`: every friction coefficient scaled.
+    pub mu: Option<f64>,
+    /// `loads=step`: the policy reads the paw loads of the last substep, as the game's, not at the state it ends in.
+    pub loads_step: bool,
 }
 
 impl Opts {
@@ -121,7 +125,9 @@ impl Opts {
                 ("caps", "moving") => o.caps_moving = true,
                 ("arm", "actual") => o.arm_actual = true,
                 ("arm", "boxed") => (o.arm_actual, o.arm_boxed) = (true, true),
-                ("cone", "elliptic") => o.elliptic = true,
+                ("cone", _) => o.elliptic = Some(value.parse().expect("impratio")),
+                ("mu", _) => o.mu = Some(value.parse().expect("a scale")),
+                ("loads", "step") => o.loads_step = true,
                 _ => panic!("CATSIM_MJ_OPTS: {part}"),
             }
         }
@@ -189,7 +195,7 @@ fn with_level(xml: &str, obstacles: &[Obstacle]) -> String {
 
 /// Sets each cat geom's friction to its coefficient against the level's: the game combines the pair's two, MuJoCo
 /// takes one geom's. The level's boxes must share one material.
-fn with_friction(xml: String, cat: &Aba, obstacles: &[Obstacle]) -> String {
+fn with_friction(xml: String, cat: &Aba, obstacles: &[Obstacle], scale: f64) -> String {
     let Some(first) = obstacles.first() else {
         return xml;
     };
@@ -207,7 +213,7 @@ fn with_friction(xml: String, cat: &Aba, obstacles: &[Obstacle]) -> String {
             let at = out.find(&format!("<geom name={name}")).expect("a cat geom");
             let f = at + out[at..].find("friction=\"").expect("its friction") + 10;
             let end = f + out[f..].find(' ').expect("three numbers");
-            let mu = shape.friction.combine(first.friction).dynamic_coefficient;
+            let mu = scale * f64::from(shape.friction.combine(first.friction).dynamic_coefficient);
             out.replace_range(f..end, &mu.to_string());
         }
     }
@@ -218,7 +224,12 @@ impl Mj {
     /// `cat`'s MuJoCo twin on `obstacles`.
     pub fn new(cat: &Aba, obstacles: &[Obstacle], opts: Opts) -> Self {
         let s = shim();
-        let xml = with_friction(with_level(&s.xml, obstacles), cat, obstacles);
+        let xml = with_friction(
+            with_level(&s.xml, obstacles),
+            cat,
+            obstacles,
+            opts.mu.unwrap_or(1.0),
+        );
         let mut err = [0 as c_char; 1000];
         // SAFETY: the buffers outlive the calls and their lengths are passed; ids are checked before use.
         unsafe {
@@ -279,8 +290,8 @@ impl Mj {
             if opts.contact.is_some() || opts.limits.is_some() {
                 (s.no_refsafe)(h);
             }
-            if opts.elliptic {
-                (s.cone)(h, 1, 1.0);
+            if let Some(impratio) = opts.elliptic {
+                (s.cone)(h, 1, impratio);
             }
             Self {
                 h,
@@ -423,7 +434,8 @@ impl Mj {
 }
 
 /// What the solver does differently for the probe, from `CATSIM_ABA_OPTS` (comma separated; nothing when unset):
-/// `caps=still`, `limits=<k>:<b>` (MuJoCo's soft limits), `pad=<N/m>:<s/m>` (a linear paw pad and its damping).
+/// `caps=still`, `limits=<k>:<b>` (MuJoCo's soft limits), `pad=<N/m>:<s/m>` (a linear paw pad and its damping),
+/// `cone=pyramid`, `mu=<scale>`, `creep=<m/s per N>`.
 pub fn solver_switches(mut s: Settings) -> Settings {
     let Ok(opts) = std::env::var("CATSIM_ABA_OPTS") else {
         return s;
@@ -436,6 +448,9 @@ pub fn solver_switches(mut s: Settings) -> Settings {
         };
         match (key, value) {
             ("caps", "still") => s.caps_still = true,
+            ("cone", "pyramid") => s.pyramid = true,
+            ("mu", _) => s.friction_scale = value.parse().expect("a scale"),
+            ("creep", _) => s.creep = value.parse().expect("m/s per N"),
             ("limits", _) => {
                 let (k, b) = pair();
                 s.soft_limits = Some((k, b, 0.95));
@@ -584,7 +599,10 @@ impl Probe {
             LOG.with_borrow_mut(|log| log.push(s));
         }
         if self.mode.mujoco && self.done.is_multiple_of(CONTROL_SUBSTEPS) {
-            self.mj.as_mut().expect("made above").measure(aba);
+            let mj = self.mj.as_mut().expect("made above");
+            if !mj.opts.loads_step {
+                mj.measure(aba);
+            }
         }
     }
 }

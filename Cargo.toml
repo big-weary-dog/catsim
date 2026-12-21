@@ -37,8 +37,3 @@ path = "src/physcat/learn/env.rs"
 [[bin]]
 name = "battery"
 path = "tools/battery/main.rs"
-
-# The engine-gap probe (tools/engine-gap): the learned walk on the game's solver and on MuJoCo, compared.
-[[bin]]
-name = "engine-gap"
-path = "tools/engine-gap/main.rs"

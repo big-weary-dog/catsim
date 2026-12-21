@@ -134,6 +134,11 @@ pub struct Settings {
     /// as the trainer's do, and the joint limits as MuJoCo's soft constraint, (k 1/s², b 1/s, impedance).
     pub caps_still: bool,
     pub soft_limits: Option<(f64, f64, f64)>,
+    /// Also the probe's: friction as MuJoCo's pyramid (|t1| + |t2| ≤ μ·n) for the round cone, the paws' friction
+    /// scaled, and a sticking contact's creep, m/s per N.
+    pub pyramid: bool,
+    pub friction_scale: f64,
+    pub creep: f64,
 }
 
 impl Default for Settings {
@@ -157,6 +162,9 @@ impl Default for Settings {
             caps: Caps::current(),
             caps_still: false,
             soft_limits: None,
+            pyramid: false,
+            friction_scale: 1.0,
+            creep: 0.0,
         }
     }
 }
@@ -2189,7 +2197,10 @@ impl Aba {
 
         // Each row's compliance, and the Delassus matrix's diagonal with it.
         soft.clear();
-        soft.extend(kinds.iter().map(|k| k.soft().unwrap_or(0.0)));
+        soft.extend(kinds.iter().map(|k| match k {
+            Kind::Tangent { .. } => cfg.creep / h,
+            _ => k.soft().unwrap_or(0.0),
+        }));
         diag.clear();
         diag.extend((0..m).map(|r| space.read(r, resp_of(r)) + soft[r]));
         if let Some((k, b, imp)) = cfg.soft_limits {
@@ -2320,7 +2331,7 @@ impl Aba {
             let friction_of = |r: usize| -> f64 {
                 match kinds[r] {
                     Kind::Normal { contact } | Kind::PadNormal { contact, .. } => {
-                        contacts[contact].friction
+                        contacts[contact].friction * cfg.friction_scale
                     }
                     _ => 0.0,
                 }
@@ -2354,8 +2365,13 @@ impl Aba {
                         Kind::Tangent { contact, part } => {
                             let n = r - part;
                             let (a, b) = (lambda[n + 1], lambda[n + 2]);
-                            let inside = (a * a + b * b).sqrt()
-                                < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
+                            let size = if cfg.pyramid {
+                                a.abs() + b.abs()
+                            } else {
+                                (a * a + b * b).sqrt()
+                            };
+                            let mu = contacts[contact].friction * cfg.friction_scale;
+                            let inside = size < mu * lambda[n] * (1.0 - 1e-6);
                             if inside { v.abs() } else { 0.0 }
                         }
                         Kind::PadNormal { .. } | Kind::Held { .. } => 0.0,
@@ -2406,7 +2422,16 @@ impl Aba {
                             }
                             let (a, b) = (lambda[r + 1], lambda[r + 2]);
                             let mag = (a * a + b * b).sqrt();
-                            if mag > cone {
+                            if cfg.pyramid {
+                                // The nearest point of the diamond |a| + |b| ≤ cone.
+                                let over = a.abs() + b.abs() - cone;
+                                if over > 0.0 {
+                                    let cut = (over / 2.0).max(over - a.abs().min(b.abs()));
+                                    let less = |x: f64| x.signum() * (x.abs() - cut).max(0.0);
+                                    set(r + 1, less(a), lambda, x);
+                                    set(r + 2, less(b), lambda, x);
+                                }
+                            } else if mag > cone {
                                 let scale = if mag > 0.0 { cone / mag } else { 0.0 };
                                 set(r + 1, a * scale, lambda, x);
                                 set(r + 2, b * scale, lambda, x);
