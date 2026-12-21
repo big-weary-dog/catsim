@@ -33,9 +33,10 @@ def sub(a, b):
     return [x - y for x, y in zip(a, b)]
 
 
-def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), condim=3, armature=True, terrain=()):
+def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), condim=3, armature=True, terrain=(),
+          cone="pyramidal"):
     """The MJCF. `terrain`: half extents (x, y, z) of static boxes on the floor (named terrain<i>), parked far
-    away until a world places them."""
+    away until a world places them. `cone`: MuJoCo's friction cone, "pyramidal" or "elliptic" (round, the game's)."""
     links = model["links"]
     children = {i: [] for i in range(len(links))}
     for i, l in enumerate(links):
@@ -124,7 +125,7 @@ def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), cond
     assert len(root) == 1
     head = f"""<mujoco model="physcat{len([l for l in links if l["mass"] > 0])}">
   <compiler angle="radian" inertiafromgeom="false" autolimits="true"/>
-  <option timestep="{timestep:.9g}" gravity="0 {-model["gravity"]:.9g} 0" integrator="Euler" cone="pyramidal"
+  <option timestep="{timestep:.9g}" gravity="0 {-model["gravity"]:.9g} 0" integrator="Euler" cone="{cone}"
           iterations="20" ls_iterations="10">
     <flag energy="disable"/>
   </option>

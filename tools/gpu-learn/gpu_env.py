@@ -9,6 +9,9 @@ env's own generator (so the same seed gives other goals than the Rust env's). `-
 construction (the env boxes every torque at its cap), so it reports the worst delivered/cap ratio (≤ 1) and no
 over-cap steps; outside forces are 0 (only `qfrc_applied` at the hinges is ever written).
 
+`--round-cone`: the friction cone is round, as the game solver's; without it MuJoCo's default pyramid, which grips
+0.71 as much on the diagonal (engine gap, `docs/battery.md`).
+
 Domain randomisation (`--dr`, this env's own; per world, drawn at each reset):
 - floor friction uniform in `--friction` (as the Rust env; combined with each shape's own by avian's average);
 - every body's mass and inertia × U(1 − m, 1 + m), `--dr-mass m`;
@@ -254,7 +257,8 @@ class Envs:
         solref = tuple(float(x) for x in os.environ.get("GPU_CAT_SOLREF", "0.005 1").split())
         body31 = int(arg(extra, "--body", 18)) == 31
         cat = sim.Cat(MODEL31 if body31 else MODEL, n, batch=batch, solref=solref, terrain=terrain,
-                      nconmax_per_world=48 if terrain else 24)
+                      nconmax_per_world=48 if terrain else 24,
+                      cone="elliptic" if "--round-cone" in extra else "pyramidal")
         self.cat = cat
         spec = cat.spec
         L = spec["links"]
