@@ -90,13 +90,49 @@ def reward(terms, names, stage):
         + w["air"] * t["air"]
         + w["heading"] * (t["heading"] - 1.0)
         - w["periodic"] * (t["stance_speed"] + t["swing_load"])
-        + stage["style"] * t["contact_ok"]
+        + clip_reward(t, stage, w)
         + w["reach"] * t["reached"]
         - w["cap"] * t["over_cap"]
         - w["touch"] * t["body_touch"]
         + sum(w[k] * t[k] for k in gpu_env.TRACK if w[k])
-        + w["imitate"] * sum(imitate.MIX[k[len("imit_"):]] * t[k] for k in gpu_env.IMIT)
     )
+
+
+def clip_reward(t, stage, w):
+    """The clip's reward: the gait table's footfalls (`style` × contact_ok) plus the imitation (`imitate` ×
+    DeepMimic's mix). With the stage's `gate` ({"rel", "min", "norm"}) it is conditioned on the command:
+    multiplied by the speed match exp(-((vx - v) / σ)²), σ = max(rel · v, min), and divided by the reference's
+    own share of it at that command (`norm`: [[v, share], ...], interpolated; at speed 0 the stand clip held,
+    zero action from the spawn). So the reference walk at any asked speed
+    and the stand at 0 score the same, and a cat standing (or creeping) when asked to walk keeps almost none
+    of it. `reward_check.py` measures the reference's shares."""
+    imit = sum(imitate.MIX[k[len("imit_"):]] * t[k] for k in gpu_env.IMIT)
+    r = stage["style"] * t["contact_ok"] + w["imitate"] * imit
+    g = stage.get("gate")
+    if not g:
+        return r
+    v = t["speed_ask"]
+    sigma = torch.clamp(g["rel"] * v, min=g["min"])
+    k = torch.exp(-((t["vx"] - v) / sigma) ** 2)
+    return r * k / gate_norm(v, g.get("norm", []))
+
+
+def gate_norm(v, table):
+    """The reference's share of the gated clip reward at asked speeds v, from `table` ([[v, share], ...] by v):
+    a point at v = 0 is the stand's (else 1); the walk's (v > 0) are linear between the others and held past
+    their ends (1 with none)."""
+    stand = table[0][1] if table and table[0][0] == 0 else 1.0
+    walk = [p for p in table if p[0] > 0]
+    if not walk:
+        return torch.where(v > 0, torch.ones_like(v), torch.full_like(v, stand))
+    xs = torch.tensor([p[0] for p in walk], device=v.device)
+    ys = torch.tensor([p[1] for p in walk], device=v.device)
+    vc = v.clamp(min=float(xs[0]), max=float(xs[-1])).contiguous()
+    hi = torch.searchsorted(xs, vc, right=True).clamp(max=len(xs) - 1)
+    lo = (hi - 1).clamp(min=0)
+    a = ((vc - xs[lo]) / (xs[hi] - xs[lo]).clamp(min=1e-9)).clamp(0, 1)
+    return torch.where(v > 0, ys[lo] + (ys[hi] - ys[lo]) * a, torch.full_like(v, stand))
+
 
 def prior_reward(terms, names, style):
     """The prior arm's reward: 0.35 · task + 0.65 · style + alive 1.5 (the design's mix, fixed)."""
