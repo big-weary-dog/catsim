@@ -16,6 +16,9 @@ With `--prior-rank` (the walk prior's runs) the gait table's two items are left 
 7 pass items, then by how many of `exam_measures`' literature checks are in band, and a run stops on the
 plateau only (no clock asks for the table's gait, so passing every item is no reason to stop).
 
+With `--stop-exam` each snapshot also takes `stop_exam.py` (stand, then 10 walk/stop cycles on the same env);
+its record goes in as `stop` and its numbers into the line. It does not rank snapshots.
+
 The stop rule: the trainer (`<run>/pid`) is stopped when a snapshot passes every item, or when `--plateau`
 snapshots in a row do not beat `exam-best`; otherwise it runs to its own hours cap.
 
@@ -75,6 +78,24 @@ def measures(ckpt, a):
         return json.loads(out[-1])
     except (IndexError, ValueError):
         return None
+
+
+def stop_exam(ckpt, a):
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "stop_exam.py"), ckpt,
+           "--env-args", a.env_args]
+    out = subprocess.run(cmd, capture_output=True, text=True).stdout.strip().splitlines()
+    try:
+        return json.loads(out[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def stop_line(s):
+    if not s:
+        return ""
+    return (f"; start/stop {'PASS' if s['pass'] else 'fail'}: falls {s['falls']}, stand drift max "
+            f"{s['stand_drift_cm']['max']} cm, stop drift max {s['stop_drift_cm']['max']} cm, halt median "
+            f"{s['stop_dist_cm']['median']} cm, walk {s['walk_speed']} m/s")
 
 
 def nose_ok(m, a):
@@ -176,6 +197,7 @@ def main():
                     help="rank by the 7 pass items, then the literature checks; stop on the plateau only")
     ap.add_argument("--nose", type=float, nargs=2, default=None, metavar=("LO", "HI"),
                     help="the median nose-down carriage band, degrees, as one more item")
+    ap.add_argument("--stop-exam", action="store_true", help="also run stop_exam.py on each snapshot")
     a = ap.parse_args()
     pid = int(open(os.path.join(a.run, "pid")).read())
     best, stale, last_it = None, 0, None
@@ -232,6 +254,8 @@ def main():
                        "touchdown_phase": s["touchdown_phase"], "measures": m,
                        "heading_deg": s.get("mean_final_heading_deg"), "sideways_m": s.get("mean_abs_sideways_m"),
                        "literature_in_band": (m or {}).get("literature_in_band"), **extra}
+                if a.stop_exam:
+                    rec["stop"] = stop_exam(snap, a)
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -257,6 +281,7 @@ def main():
                                 f"{measures_line(rec['measures'])}"
                                 f"{literature_line(rec['measures'])}"
                                 f", final heading {rec['heading_deg']}°, sideways {rec['sideways_m']} m"
+                                f"{stop_line(rec.get('stop'))}"
                                 f"{train_metrics_line(rec)}"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")

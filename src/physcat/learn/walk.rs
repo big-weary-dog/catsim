@@ -480,7 +480,7 @@ impl Policy {
     }
 }
 
-/// The asked speed the policy was trained over, m/s: it walks 0.2–0.4.
+/// The asked walking speeds the policy was trained over, m/s: it walks 0.2–0.4, and stands at 0.
 pub const WALK_SPEEDS: (f64, f64) = (0.2, 0.4);
 
 /// The get-up policy (`tools/getup`) the plant loads beside the walk when the file is there: same body,
@@ -581,7 +581,7 @@ impl LearnedCat {
             last: vec![0.0; n],
             action: vec![0.0; n],
             phase: 0.0,
-            speed: WALK_SPEEDS.0,
+            speed: 0.0,
             asked: DVec2::NEG_Y,
             tick: 0,
             body_to_link,
@@ -736,9 +736,12 @@ impl Plant for LearnedCat {
     fn drive(&mut self, _commands: &[Option<Command>]) {}
 
     fn set_intent(&mut self, speed: f32, heading: f32) {
-        // No input: the slowest walk the policy knows (it has no standing mode). Input: its speed, held in
-        // the trained range.
-        self.speed = f64::from(speed).clamp(WALK_SPEEDS.0, WALK_SPEEDS.1);
+        // No input: stand (speed 0, the policy's stand). Input: its speed, held in the trained walking range.
+        self.speed = if speed > 0.0 {
+            f64::from(speed).clamp(WALK_SPEEDS.0, WALK_SPEEDS.1)
+        } else {
+            0.0
+        };
         let h = f64::from(heading);
         self.asked = DVec2::new(-h.sin(), -h.cos());
     }
@@ -944,6 +947,67 @@ mod tests {
         );
         assert!(fell_at.is_none(), "fell at {fell_at:?} s");
         assert!(along > 0.25 * seconds, "walked {along} m");
+    }
+
+    /// The shipped policy on the game's plant stands still when no speed is asked and starts and stops on
+    /// cue: it stands 5 s from the spawn, then ten times walks 4 s at 0.3 m/s and stops for 5 s. Its trunk
+    /// moves under 5 cm over the first stand and over each stop once 1 s has passed (the halt), and it never
+    /// falls. Run it with `--ignored`; it prints each stop's halt and drift.
+    #[test]
+    #[ignore = "slow: 95 s of walking and standing"]
+    fn shipped_policy_starts_and_stops() {
+        let path = std::env::var("WALK_POLICY").map_or_else(
+            |_| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/walk/policy.bin"),
+            Into::into,
+        );
+        let policy = Policy::load(&path).expect("the shipped policy");
+        let floor = Setup::at_stance(true, policy.stance)
+            .proto
+            .aba
+            .obstacles
+            .clone();
+        let mut cat = LearnedCat::new(policy, 0.0, floor, NextLevel::default()).expect("a cat");
+        let mut fell_at = None;
+        let mut t = 0usize;
+        // Runs `seconds` at `speed`; the trunk's floor point at each control step.
+        let mut run = |cat: &mut LearnedCat, seconds: f64, speed: f32| -> Vec<DVec2> {
+            cat.set_intent(speed, 0.0);
+            let mut xs = Vec::new();
+            for _ in 0..(seconds * PHYSICS_HZ) as usize {
+                cat.step();
+                t += 1;
+                if t.is_multiple_of(DECIMATION) {
+                    let (p, rot) = cat.setup.trunk(&mut cat.cat);
+                    if (p.y < 0.6 * cat.setup.stand_height || (rot * DVec3::Y).y < 0.6)
+                        && fell_at.is_none()
+                    {
+                        fell_at = Some(t as f64 / PHYSICS_HZ);
+                    }
+                    xs.push(DVec2::new(p.x, p.z));
+                }
+            }
+            xs
+        };
+        // The worst excursion from the first point.
+        let drift = |xs: &[DVec2]| xs.iter().map(|x| x.distance(xs[0])).fold(0.0, f64::max);
+        let settle = (PHYSICS_HZ / DECIMATION as f64) as usize;
+        let stand = drift(&run(&mut cat, 5.0, 0.0));
+        eprintln!("stand: drift {:.1} cm", stand * 100.0);
+        let mut worst: f64 = stand;
+        for cycle in 0..10 {
+            let walk = run(&mut cat, 4.0, 0.3);
+            let stop = run(&mut cat, 5.0, 0.0);
+            let d = drift(&stop[settle..]);
+            eprintln!(
+                "stop {cycle}: walked {:.2} m, halt {:.1} cm, drift {:.1} cm",
+                walk[walk.len() - 1].distance(walk[0]),
+                stop[stop.len() - 1].distance(walk[walk.len() - 1]) * 100.0,
+                d * 100.0
+            );
+            worst = worst.max(d);
+        }
+        assert!(fell_at.is_none(), "fell at {fell_at:?} s");
+        assert!(worst < 0.05, "drifted {:.1} cm standing", worst * 100.0);
     }
 
     /// Twenty courses of 4–6 goals, each 0.5–5 m from the last in any direction, asked at 0.2–0.4 m/s as a

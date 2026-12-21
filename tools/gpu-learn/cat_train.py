@@ -143,6 +143,15 @@ def consecutive_identical_exams(exam_jsonl, min_it=0):
     return None
 
 
+def run_score(L, S, R, dt, kind="speed"):
+    """best.pt's score over the last episodes: `speed` (default) seconds lasted times the speed's share of
+    0.4 m/s; `ret` the mean episode return, the trained objective (for command-conditioned runs with stops,
+    where the speed score falls as stopping is learned)."""
+    if kind == "ret":
+        return float(np.mean(R))
+    return float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
+
+
 def check_health(mean_std, start_std, now, last_best_t, exam_jsonl=None, *,
                  max_std_mult=2.0, stale_best_h=1.0, min_exam_it=0):
     """Return a stop reason when the run is unhealthy, else None."""
@@ -192,6 +201,9 @@ def main():
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
     ap.add_argument("--stale-best-h", type=float, default=1.0,
                     help="health stop: hours without best.pt improving (<= 0 disables)")
+    ap.add_argument("--score", choices=("speed", "ret"), default="speed",
+                    help="best.pt's score (and the frozen-best health stop's): speed (seconds lasted x speed "
+                         "share of 0.4 m/s) or ret (mean episode return)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     dev = torch.device("cuda")
@@ -254,7 +266,7 @@ def main():
     ep_ret = torch.zeros(n, device=dev)
     ep_dist = torch.zeros(n, device=dev)
     done_lens, done_rets, done_speeds, done_falls = [], [], [], []
-    best_score = 0.0
+    best_score = 0.0 if a.score == "speed" else -float("inf")
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start, env_time = time.time(), 0.0
     last_best_t = t_start
@@ -409,7 +421,7 @@ def main():
         if it % 10 == 0 and done_lens:
             L, S = np.array(done_lens[-2000:]), np.array(done_speeds[-2000:])
             F, R = np.array(done_falls[-2000:]), np.array(done_rets[-2000:])
-            score = float((L * dt * np.clip(S / 0.4, 0, 1)).mean())
+            score = run_score(L, S, R, dt, a.score)
             if stage["name"] == "stand" and amp is not None and L.mean() > 0.8 * envs.episode and it - start_it > 50:
                 # The stand is done: keep it and its windows (the style check's floor), then the walk.
                 torch.save({"net": net.state_dict(), "stage": stage, "it": it, "info": info},

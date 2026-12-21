@@ -147,5 +147,20 @@ class TestStdClamp(unittest.TestCase):
             self.assertIn("imit pose/paw 0.7123/0.6543", line)
 
 
+class TestRunScore(unittest.TestCase):
+    def test_speed_score_is_the_default_and_pays_speed(self):
+        import numpy as np
+        L, S, R = np.array([600.0, 600.0]), np.array([0.4, 0.0]), np.array([500.0, 700.0])
+        self.assertAlmostEqual(cat_train.run_score(L, S, R, 1 / 60), 5.0)
+
+    def test_ret_score_follows_return_not_speed(self):
+        import numpy as np
+        L = np.array([600.0, 600.0])
+        walker = cat_train.run_score(L, np.array([0.4, 0.4]), np.array([400.0, 400.0]), 1 / 60, "ret")
+        stopper = cat_train.run_score(L, np.array([0.4, 0.0]), np.array([500.0, 700.0]), 1 / 60, "ret")
+        self.assertAlmostEqual(stopper, 600.0)
+        self.assertGreater(stopper, walker)  # learning to stop raises the ret score (the speed score falls)
+
+
 if __name__ == "__main__":
     unittest.main()
