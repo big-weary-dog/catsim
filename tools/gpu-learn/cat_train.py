@@ -57,7 +57,7 @@ import prior  # noqa: E402
 from run_learn import learn_dir  # noqa: E402
 
 sys.path.insert(1, learn_dir())
-from train import ActorCritic, load_net, mirror_maps  # noqa: E402
+from train import ActorCritic, entropy_coef, load_net, mirror_maps  # noqa: E402
 
 # Every reward weight is the stage's; a weight the stage leaves out is learned-walk's (`train.reward`, where
 # upright, height, alive, vz, yaw_rate and power are fixed), so their stages score the same here. Penalties are
@@ -109,6 +109,50 @@ def prior_reward(terms, names, style):
 STAND = {"name": "stand", "speed": 0.0, "style": 0.0}
 REF_Q = 0.99  # c^max's batch quantile among the violating steps
 EMA = 0.95  # c^max's decay per iteration [E: the paper gives no value in its main text]
+EXAM_RESULT_FIELDS = ("items", "gait_error", "falls", "speed", "duty", "touchdown_phase", "heading_deg", "sideways_m")
+
+
+def exam_result_key(rec):
+    """Comparable summary of an exam.jsonl record's outcome (ignoring metadata like it/std/ep_ret)."""
+    if not isinstance(rec, dict) or "items" not in rec:
+        return None
+    return {k: rec.get(k) for k in EXAM_RESULT_FIELDS}
+
+
+def consecutive_identical_exams(exam_jsonl, min_it=0):
+    """Return a stop reason if the last two exam records (>= min_it) have identical exam results."""
+    if not exam_jsonl or not os.path.exists(exam_jsonl):
+        return None
+    recs = []
+    try:
+        with open(exam_jsonl) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if "items" in r and r.get("it", -1) >= min_it:
+                    recs.append(r)
+    except OSError:
+        return None
+    if len(recs) >= 2 and exam_result_key(recs[-1]) == exam_result_key(recs[-2]):
+        return f"health: two consecutive identical exam results (it {recs[-2].get('it')} and {recs[-1].get('it')})"
+    return None
+
+
+def check_health(mean_std, start_std, now, last_best_t, exam_jsonl=None, *,
+                 max_std_mult=2.0, stale_best_h=1.0, min_exam_it=0):
+    """Return a stop reason when the run is unhealthy, else None."""
+    if start_std > 0 and mean_std > max_std_mult * start_std:
+        return f"health: mean std {mean_std:.4f} > {max_std_mult:g}x start {start_std:.4f}"
+    if stale_best_h > 0 and (now - last_best_t) >= stale_best_h * 3600.0:
+        return f"health: best.pt unchanged for {(now - last_best_t) / 3600:.2f} h (limit {stale_best_h:g} h)"
+    if exam_jsonl:
+        return consecutive_identical_exams(exam_jsonl, min_it=min_exam_it)
+    return None
 
 
 def main():
@@ -146,6 +190,8 @@ def main():
     ap.add_argument("--speed-check", type=float, default=1.0e9)
     ap.add_argument("--critic-iters", type=int, default=0,
                     help="first iterations train the critic only (a resumed critic meets a new reward)")
+    ap.add_argument("--stale-best-h", type=float, default=1.0,
+                    help="health stop: hours without best.pt improving (<= 0 disables)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     dev = torch.device("cuda")
@@ -177,6 +223,8 @@ def main():
     if ck:
         load_net(net, ck["net"])
         net.norm.count.clamp_(max=a.norm_count)
+    net.clamp_log_std()
+    start_std = float(net.std().mean().item())
     cut_clock()
     stage = json.loads(a.stage) if a.stage else ck["stage"]
     walk_stage = stage
@@ -209,6 +257,8 @@ def main():
     best_score = 0.0
     log = open(os.path.join(a.out, "train.jsonl"), "a")
     t_start, env_time = time.time(), 0.0
+    last_best_t = t_start
+    exam_jsonl = os.path.join(a.out, "exam.jsonl")
     viol, delta_sum, clipped, steps = torch.zeros(K, device=dev), 0.0, 0.0, 0
     style_sum, ratio_sum, amp_stats, stop = 0.0, 0.0, {}, None
     track_cols = [names.index(k) for k in gpu_env.TRACK + gpu_env.IMIT if k in names]
@@ -235,11 +285,11 @@ def main():
         with torch.no_grad():
             for s in range(T):
                 d = net.dist(obs)
-                act = d.sample()
+                act = d.sample().clamp(-1, 1)
                 B_obs[s], B_act[s], B_logp[s], B_mu[s] = obs, act, d.log_prob(act).sum(-1), d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
-                o2, terms, flags = envs.step_t(act.clamp(-1, 1))
+                o2, terms, flags = envs.step_t(act)
                 env_time += time.time() - t0
                 con = envs.cons
                 if a.limits:
@@ -319,7 +369,7 @@ def main():
         fad = (fad - fad.mean()) / (fad.std() + 1e-8)
         mb = T * n // 4
         kl_mean = 0.0
-        old_std = net.log_std.exp().detach().clone()
+        old_std = net.std().detach().clone()
         for _ in range(5):
             perm = torch.randperm(T * n, device=dev)
             for j in range(4):
@@ -330,7 +380,8 @@ def main():
                 v = net.value(fo[idx])
                 v_clip = fv[idx] + (v - fv[idx]).clamp(-0.2, 0.2)
                 vl = torch.max((v - fr[idx]) ** 2, (v_clip - fr[idx]) ** 2).mean()
-                loss = pg + vl - 0.003 * d.entropy().sum(-1).mean()
+                ent_c = entropy_coef(float(net.std().mean().item()), start_std)
+                loss = pg + vl - ent_c * d.entropy().sum(-1).mean()
                 if k < a.critic_iters:
                     loss = vl
                 elif stage.get("mirror", 0.0) > 0:
@@ -342,9 +393,10 @@ def main():
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
+                net.clamp_log_std()
                 cut_clock()
                 with torch.no_grad():
-                    sd = net.log_std.exp()
+                    sd = net.std()
                     kl = (torch.log(sd / old_std) + (old_std**2 + (fmu[idx] - d.mean) ** 2) / (2 * sd**2)
                           - 0.5).sum(-1).mean().item()
                     kl_mean += kl / 20
@@ -371,10 +423,12 @@ def main():
                 amp.reset(torch.ones(n, dtype=torch.bool, device=dev))
                 done_lens, done_rets, done_speeds, done_falls = [], [], [], []
             chk = envs.check()
+            std_t = net.std().detach()
+            std_mean, std_max = float(std_t.mean()), float(std_t.max())
             rec = {
                 "it": it, "time_h": (time.time() - t_start) / 3600, "stage": stage["name"],
                 "ep_len_s": float(L.mean() * dt), "ep_ret": float(R.mean()), "fall_rate": float(F.mean()),
-                "mean_speed": float(S.mean()), "score": score, "std": float(net.log_std.detach().exp().mean()),
+                "mean_speed": float(S.mean()), "score": score, "std": std_mean, "std_max": std_max,
                 "lr": lr, "speed_ask": stage["speed"], "kl": kl_mean,
                 "steps_per_s": (it - start_it + 1) * T * n / (time.time() - t_start),
                 "env_share": env_time / (time.time() - t_start), "worst_tau_over_cap": float(chk[0]),
@@ -395,6 +449,16 @@ def main():
             }
             viol.zero_()
             delta_sum, clipped, steps = 0.0, 0.0, 0
+            ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": info, "env_steps": env_steps}
+            if amp is not None:
+                ck["amp"] = amp.state_dict()
+                ck["stand_windows"] = stand_w
+            torch.save(ck, os.path.join(a.out, "last.pt"))
+            if score > best_score:
+                best_score = score
+                last_best_t = time.time()
+                ck["score"] = score
+                torch.save(ck, os.path.join(a.out, "best.pt"))
             if rec["amp"] is not None:
                 m = rec["amp"]  # each check once, when its step count is reached
                 if a.min_style is not None and env_steps >= a.style_check and m["stand_style"] is not None:
@@ -407,23 +471,31 @@ def main():
                     if m["speed_ratio"] < a.min_speed:
                         stop = f"speed {m['speed_ratio']} of the asked, under {a.min_speed}"
                     a.speed_check = float("inf")
-                if stop:
-                    rec["stopped"] = stop
+            if stop is None:
+                stop = check_health(std_mean, start_std, time.time(), last_best_t, exam_jsonl,
+                                    stale_best_h=a.stale_best_h, min_exam_it=start_it)
+            if stop:
+                rec["stopped"] = stop
+                with open(os.path.join(a.out, "stopped.txt"), "w") as sf:
+                    sf.write(stop + "\n")
             style_sum = ratio_sum = 0.0
             track_sum.zero_()
             back_sum.zero_()
             log.write(json.dumps(rec) + "\n")
             log.flush()
             print(json.dumps(rec), flush=True)
-            ck = {"net": net.state_dict(), "stage": stage, "it": it, "info": info, "env_steps": env_steps}
-            if amp is not None:
-                ck["amp"] = amp.state_dict()
-                ck["stand_windows"] = stand_w
-            torch.save(ck, os.path.join(a.out, "last.pt"))
-            if score > best_score:
-                best_score = score
-                ck["score"] = score
-                torch.save(ck, os.path.join(a.out, "best.pt"))
+        elif it % 10 == 0:
+            std_mean = float(net.std().detach().mean())
+            stop = check_health(std_mean, start_std, time.time(), last_best_t, exam_jsonl,
+                                stale_best_h=a.stale_best_h, min_exam_it=start_it)
+            if stop:
+                rec = {"it": it, "time_h": (time.time() - t_start) / 3600, "std": std_mean,
+                       "std_max": float(net.std().detach().max()), "stopped": stop}
+                with open(os.path.join(a.out, "stopped.txt"), "w") as sf:
+                    sf.write(stop + "\n")
+                log.write(json.dumps(rec) + "\n")
+                log.flush()
+                print(json.dumps(rec), flush=True)
     envs.close()
 
 

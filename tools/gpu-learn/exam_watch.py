@@ -112,6 +112,58 @@ def literature_line(m):
             f"{'/'.join(str(v['mean']) for v in b.values())}°")
 
 
+def ckpt_std(ck):
+    """Mean and max action std over dims from a checkpoint's log_std (rounded to 4 decimals)."""
+    ls = (ck or {}).get("net", {}).get("log_std")
+    if ls is None:
+        return None, None
+    s = ls.detach().float().exp()
+    return round(float(s.mean()), 4), round(float(s.max()), 4)
+
+
+def train_metrics(run_dir, target_it=None):
+    """Latest ep_ret, imit_pose, imit_paw from <run_dir>/train.jsonl at or before target_it."""
+    path = os.path.join(run_dir, "train.jsonl")
+    out = {"ep_ret": None, "imit_pose": None, "imit_paw": None}
+    if not os.path.exists(path):
+        return out
+    chosen = None
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if "ep_ret" not in r:
+                    continue
+                if target_it is None or r.get("it", -1) <= target_it:
+                    chosen = r
+    except OSError:
+        return out
+    if chosen is not None:
+        out["ep_ret"] = round(float(chosen["ep_ret"]), 3)
+        tr = chosen.get("track") or {}
+        if "imit_pose" in tr and tr["imit_pose"] is not None:
+            out["imit_pose"] = round(float(tr["imit_pose"]), 4)
+        if "imit_paw" in tr and tr["imit_paw"] is not None:
+            out["imit_paw"] = round(float(tr["imit_paw"]), 4)
+    return out
+
+
+def train_metrics_line(rec):
+    """Format std mean/max, ep_ret and imit_pose/imit_paw for hourly.md exam lines."""
+    sm, sx = rec.get("std_mean"), rec.get("std_max")
+    std_s = f"{sm:.4f}/{sx:.4f}" if sm is not None and sx is not None else "-/-"
+    ret_s = f"{rec['ep_ret']:.2f}" if rec.get("ep_ret") is not None else "-"
+    ip = f"{rec['imit_pose']:.4f}" if rec.get("imit_pose") is not None else "-"
+    iw = f"{rec['imit_paw']:.4f}" if rec.get("imit_paw") is not None else "-"
+    return f"; std {std_s}, ep_ret {ret_s}, imit pose/paw {ip}/{iw}"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
@@ -159,9 +211,12 @@ def main():
                 time.sleep(10)
         if snap is not None and ck.get("it") != last_it:
             last_it = ck.get("it")
+            std_mean, std_max = ckpt_std(ck)
+            tm = train_metrics(a.run, target_it=last_it)
+            extra = {"std_mean": std_mean, "std_max": std_max, **tm}
             s = exam(snap, a)
             if s is None:
-                rec = {"it": last_it, "error": "exam printed no summary"}
+                rec = {"it": last_it, "error": "exam printed no summary", **extra}
             else:
                 items, err, full, failed = verdict(s)
                 m = measures(snap, a)
@@ -176,7 +231,7 @@ def main():
                        "falls": s["falls"], "speed": s["mean_speed"], "duty": s["duty"],
                        "touchdown_phase": s["touchdown_phase"], "measures": m,
                        "heading_deg": s.get("mean_final_heading_deg"), "sideways_m": s.get("mean_abs_sideways_m"),
-                       "literature_in_band": (m or {}).get("literature_in_band")}
+                       "literature_in_band": (m or {}).get("literature_in_band"), **extra}
                 if best is None or (n, -err) > (best[0], -best[1]):
                     best, stale = (n, err), 0
                     shutil.copyfile(snap, os.path.join(a.run, "exam-best.pt"))
@@ -202,10 +257,11 @@ def main():
                                 f"{measures_line(rec['measures'])}"
                                 f"{literature_line(rec['measures'])}"
                                 f", final heading {rec['heading_deg']}°, sideways {rec['sideways_m']} m"
+                                f"{train_metrics_line(rec)}"
                                 f"{' (exam-best)' if rec.get('exam_best') else ''}"
                                 f"{' (stopped: ' + rec['stopped'] + ')' if rec.get('stopped') else ''}\n")
                     else:
-                        f.write(f"- exam it {rec['it']}: {rec['error']}\n")
+                        f.write(f"- exam it {rec['it']}: {rec['error']}{train_metrics_line(rec)}\n")
         if ended:
             break
 
