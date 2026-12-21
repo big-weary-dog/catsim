@@ -79,13 +79,13 @@ class Caps:
 class Cat:
     def __init__(self, model_json, nworld, armature=True, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001),
                  iterations=20, ls_iterations=20, nconmax_per_world=24, njmax_per_world=120, batch=(),
-                 terrain=()):
+                 terrain=(), cone="pyramidal"):
         self.spec = json.load(open(model_json)) if isinstance(model_json, str) else model_json
         spec = self.spec
         self.n = nworld
         self.h = 1.0 / (spec["physics_hz"] * spec["substeps"])
         self.substeps = spec["substeps"]
-        xml = mjcf.build(spec, self.h, solref=solref, solimp=solimp, armature=armature, terrain=terrain)
+        xml = mjcf.build(spec, self.h, solref=solref, solimp=solimp, armature=armature, terrain=terrain, cone=cone)
         xml = xml.replace('iterations="20" ls_iterations="10"',
                           f'iterations="{iterations}" ls_iterations="{ls_iterations}"')
         self.xml = xml

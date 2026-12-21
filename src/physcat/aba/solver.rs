@@ -48,6 +48,7 @@ use super::caps::{CapModel, Caps, RateCurve};
 use super::model::Tree;
 use super::spatial::{Force, Inertia, Motion, skew};
 use super::world::{Obstacle, Touch, overlap, shape_bounds, touches_near};
+use crate::physcat::mj;
 use crate::physcat::muscle::Group;
 
 /// A compliant paw pad: Hunt–Crossley's contact force F = K·δⁿ·(1 + 3/2·α·δ̇) (Hunt & Crossley 1975,
@@ -129,6 +130,15 @@ pub struct Settings {
     /// What the muscle-driven hinges can pull (`caps`), chosen when the solver is made: by default from
     /// `PHYSCAT_CAPS` (`Caps::current`).
     pub caps: Caps,
+    /// The engine-gap probe's (`physcat::mj`), off by default: the caps read the leg's other joints as still,
+    /// as the trainer's do, and the joint limits as MuJoCo's soft constraint, (k 1/s², b 1/s, impedance).
+    pub caps_still: bool,
+    pub soft_limits: Option<(f64, f64, f64)>,
+    /// Also the probe's: friction as MuJoCo's pyramid (|t1| + |t2| ≤ μ·n) for the round cone, the paws' friction
+    /// scaled, and a sticking contact's creep, m/s per N.
+    pub pyramid: bool,
+    pub friction_scale: f64,
+    pub creep: f64,
 }
 
 impl Default for Settings {
@@ -150,6 +160,11 @@ impl Default for Settings {
             midpoint_passes: 2,
             pad: None,
             caps: Caps::current(),
+            caps_still: false,
+            soft_limits: None,
+            pyramid: false,
+            friction_scale: 1.0,
+            creep: 0.0,
         }
     }
 }
@@ -997,6 +1012,8 @@ pub struct Aba {
     warm_pulls: Vec<f64>,
     /// What drives the muscle rows, if anything (none by default).
     pub actuators: Option<Box<dyn Actuators>>,
+    /// The engine-gap probe (`physcat::mj`): MuJoCo stepping this cat, a log of its substeps. Off by default.
+    probe: mj::Probe,
     // Per-substep scratch, by link.
     at: Vec<DVec3>,
     rot: Vec<DQuat>,
@@ -1080,7 +1097,7 @@ impl Aba {
             caps: settings.caps.model(&tree),
             cap_rates: Vec::new(),
             tree,
-            settings,
+            settings: mj::solver_switches(settings),
             root_at,
             root_rot,
             root_vel: Motion::ZERO,
@@ -1109,6 +1126,7 @@ impl Aba {
             pull_impulse: Vec::new(),
             warm_pulls: Vec::new(),
             actuators: None,
+            probe: mj::Probe::new(),
             at: vec![DVec3::ZERO; n],
             rot: vec![DQuat::IDENTITY; n],
             s: vec![Motion::ZERO; n],
@@ -1711,7 +1729,13 @@ impl Aba {
     pub fn step(&mut self, dt: f64) {
         let h = dt / f64::from(self.settings.substeps);
         for _ in 0..self.settings.substeps {
-            self.substep(h);
+            if self.probe.on() {
+                let mut probe = std::mem::take(&mut self.probe);
+                probe.substep(self, h, |aba| aba.substep(h));
+                self.probe = probe;
+            } else {
+                self.substep(h);
+            }
         }
         self.applied.iter_mut().for_each(|f| *f = Force::ZERO);
     }
@@ -1820,6 +1844,9 @@ impl Aba {
         let mut qd_start = std::mem::take(&mut self.scratch.qd_start);
         qd_start.clone_from(&self.qd);
         self.cap_rates.clone_from(&qd_start);
+        if cfg.caps_still {
+            self.cap_rates.iter_mut().for_each(|r| *r = 0.0);
+        }
         self.mirror_order();
         let mut boxed = std::mem::take(&mut self.scratch.boxed);
         boxed.clear();
@@ -2170,9 +2197,32 @@ impl Aba {
 
         // Each row's compliance, and the Delassus matrix's diagonal with it.
         soft.clear();
-        soft.extend(kinds.iter().map(|k| k.soft().unwrap_or(0.0)));
+        soft.extend(kinds.iter().map(|k| match k {
+            Kind::Tangent { .. } => cfg.creep / h,
+            _ => k.soft().unwrap_or(0.0),
+        }));
         diag.clear();
         diag.extend((0..m).map(|r| space.read(r, resp_of(r)) + soft[r]));
+        if let Some((k, b, imp)) = cfg.soft_limits {
+            // MuJoCo's: a spring and damper on the joint's own effective inertia 1/A, implicit here.
+            for r in 0..m {
+                if let Kind::Limit { joint, upper } = kinds[r] {
+                    let l = &self.tree.links[joint];
+                    let gap = if upper {
+                        l.hi - self.q[joint]
+                    } else {
+                        self.q[joint] - l.lo
+                    };
+                    if gap < 0.0 {
+                        let a = diag[r];
+                        let (k, damp) = (imp * k / a, imp * b / a + h * imp * k / a);
+                        target[r] = -k * gap / damp;
+                        soft[r] = 1.0 / (h * damp);
+                        diag[r] = a + soft[r];
+                    }
+                }
+            }
+        }
         // Each motor row's caps by its rate.
         let curves: Vec<Option<RateCurve>> = kinds
             .iter()
@@ -2281,7 +2331,7 @@ impl Aba {
             let friction_of = |r: usize| -> f64 {
                 match kinds[r] {
                     Kind::Normal { contact } | Kind::PadNormal { contact, .. } => {
-                        contacts[contact].friction
+                        contacts[contact].friction * cfg.friction_scale
                     }
                     _ => 0.0,
                 }
@@ -2315,8 +2365,13 @@ impl Aba {
                         Kind::Tangent { contact, part } => {
                             let n = r - part;
                             let (a, b) = (lambda[n + 1], lambda[n + 2]);
-                            let inside = (a * a + b * b).sqrt()
-                                < contacts[contact].friction * lambda[n] * (1.0 - 1e-6);
+                            let size = if cfg.pyramid {
+                                a.abs() + b.abs()
+                            } else {
+                                (a * a + b * b).sqrt()
+                            };
+                            let mu = contacts[contact].friction * cfg.friction_scale;
+                            let inside = size < mu * lambda[n] * (1.0 - 1e-6);
                             if inside { v.abs() } else { 0.0 }
                         }
                         Kind::PadNormal { .. } | Kind::Held { .. } => 0.0,
@@ -2367,7 +2422,16 @@ impl Aba {
                             }
                             let (a, b) = (lambda[r + 1], lambda[r + 2]);
                             let mag = (a * a + b * b).sqrt();
-                            if mag > cone {
+                            if cfg.pyramid {
+                                // The nearest point of the diamond |a| + |b| ≤ cone.
+                                let over = a.abs() + b.abs() - cone;
+                                if over > 0.0 {
+                                    let cut = (over / 2.0).max(over - a.abs().min(b.abs()));
+                                    let less = |x: f64| x.signum() * (x.abs() - cut).max(0.0);
+                                    set(r + 1, less(a), lambda, x);
+                                    set(r + 2, less(b), lambda, x);
+                                }
+                            } else if mag > cone {
                                 let scale = if mag > 0.0 { cone / mag } else { 0.0 };
                                 set(r + 1, a * scale, lambda, x);
                                 set(r + 2, b * scale, lambda, x);

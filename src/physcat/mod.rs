@@ -10,6 +10,7 @@ pub mod anatomy31;
 pub mod body;
 pub mod hill;
 pub mod learn;
+pub mod mj;
 pub mod muscle;
 pub mod plant;
 

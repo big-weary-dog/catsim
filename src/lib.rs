@@ -51,6 +51,7 @@ pub mod bench {
     pub use crate::physcat::body::SegmentState;
     pub use crate::physcat::body::{BODY, Body, Hinge, Segment, Stance};
     pub use crate::physcat::learn::walk;
+    pub use crate::physcat::mj;
     pub use crate::physcat::muscle::{Command, Group, strength};
     pub use crate::physcat::plant::{Layout, NextLevel, Plant, ground};
     pub use crate::physcat::{DROP_M, FRICTION, PHYSICS_HZ};

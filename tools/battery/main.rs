@@ -13,6 +13,8 @@
 //! another, `--getup none` for none). A fall is then a failure only if the cat isn't standing on its walk again
 //! within `RECOVER_S`.
 
+mod gap;
+
 use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -610,6 +612,7 @@ fn fmt_row(row: &Row, outs: &[Outcome]) -> [String; 5] {
 
 fn main() {
     let mut paths = Vec::new();
+    let mut gap = None;
     let (mut seeds, mut jobs, mut only) = (10usize, 6usize, String::new());
     let mut getup = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(walk::GETUP_POLICY));
     let mut args = std::env::args().skip(1);
@@ -617,6 +620,8 @@ fn main() {
         match a.as_str() {
             "--seeds" => seeds = args.next().and_then(|s| s.parse().ok()).expect("--seeds N"),
             "--jobs" => jobs = args.next().and_then(|s| s.parse().ok()).expect("--jobs N"),
+            // The engine-gap probe: each run also on MuJoCo, logged and compared into this folder (`gap.rs`).
+            "--gap" => gap = Some(PathBuf::from(args.next().expect("--gap <dir>"))),
             "--only" => only = args.next().expect("--only text"),
             "--getup" => {
                 getup = match args.next().expect("--getup <file|none>").as_str() {
@@ -633,7 +638,7 @@ fn main() {
     );
     for path in paths {
         println!("\n### {}\n", path.display());
-        score(&path, getup.clone(), seeds, jobs, &only);
+        score(&path, getup.clone(), seeds, jobs, &only, gap.as_deref());
     }
 }
 
@@ -653,7 +658,14 @@ fn calibrate(path: &Path) -> f64 {
     sum / 60.0
 }
 
-fn score(path: &Path, getup: Option<PathBuf>, seeds: usize, jobs: usize, only: &str) {
+fn score(
+    path: &Path,
+    getup: Option<PathBuf>,
+    seeds: usize,
+    jobs: usize,
+    only: &str,
+    gap: Option<&Path>,
+) {
     let base = calibrate(path);
     let getup = getup.filter(|p| p.exists());
     let ctx = Ctx {
@@ -700,9 +712,13 @@ fn score(path: &Path, getup: Option<PathBuf>, seeds: usize, jobs: usize, only: &
                 loop {
                     let k = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&(i, seed)) = work.get(k) else { break };
-                    let out = match rows[i].kind {
+                    let run = || match rows[i].kind {
                         Kind::Courses => run_course(&ctx, seed, &goals[seed]),
                         kind => run_job(&ctx, kind, seed as u64),
+                    };
+                    let out = match gap {
+                        Some(dir) => gap::both(dir, &rows[i].name, seed, run),
+                        None => run(),
                     };
                     results.lock().expect("lock")[i][seed] = Some(out);
                     eprintln!("[{}/{}] {} #{seed}", k + 1, work.len(), rows[i].name);
