@@ -151,13 +151,14 @@ pub struct Mj {
     geoms: Vec<(Option<usize>, bool)>,
     /// The level it was made on: where each obstacle is.
     level: Vec<(DVec3, DQuat)>,
-    /// The MJCF's armature by velocity address, and each link's tissue part of it.
-    arm0: Vec<f64>,
+    /// Each link's tissue armature, the part of the MJCF's that isn't the drive's.
     tissue: Vec<f64>,
 }
 
 // SAFETY: a handle's model and data belong to this value alone, and MuJoCo keeps no per-thread state for them.
 unsafe impl Send for Mj {}
+// SAFETY: every call through the handle takes `&mut self`, so a shared `Mj` never reaches MuJoCo.
+unsafe impl Sync for Mj {}
 
 impl Drop for Mj {
     fn drop(&mut self) {
@@ -277,7 +278,6 @@ impl Mj {
                 })
                 .collect();
             let nv = n[1] as usize;
-            let arm0 = std::slice::from_raw_parts((s.ptr)(h, 4), nv).to_vec();
             let direct = |k: f64, b: f64| (-k, -b);
             if let Some((k, b)) = opts.contact {
                 let (r0, r1) = direct(k, b);
@@ -301,7 +301,6 @@ impl Mj {
                 adr,
                 geoms,
                 level: placed(obstacles),
-                arm0,
                 tissue: links.iter().map(|l| l.passive.armature).collect(),
             }
         }
@@ -425,11 +424,6 @@ impl Mj {
         }
         cat.paw_forces = paws;
         (cat.max_pad, cat.max_penetration) = (pad, deep);
-    }
-
-    /// MuJoCo's armature as compiled (the trainer's), for a report.
-    pub fn trainer_armature(&self, link: usize) -> f64 {
-        self.arm0[self.adr[link].1]
     }
 }
 
@@ -577,8 +571,8 @@ impl Probe {
     /// One substep of `aba`: `solve` on the solver, or MuJoCo's in its place.
     pub fn substep(&mut self, aba: &mut Aba, h: f64, solve: impl FnOnce(&mut Aba)) {
         if self.mode.mujoco || self.mode.shadow {
-            let stale = |mj: &Box<Mj>| mj.level != placed(&aba.obstacles);
-            if self.mj.as_ref().is_none_or(stale) {
+            let stale = |mj: &Mj| mj.level != placed(&aba.obstacles);
+            if self.mj.as_deref().is_none_or(stale) {
                 self.mj = Some(Box::new(Mj::new(aba, &aba.obstacles, Opts::from_env())));
             }
         }

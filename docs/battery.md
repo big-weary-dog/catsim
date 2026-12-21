@@ -8,7 +8,10 @@ breadth and robustness on every export, not a training signal.
     /var/tmp/dog/catsim-target/release/battery assets/walk/policy.bin other.bin [--seeds 10] [--jobs 6] [--only text] [--getup <file|none>]
 
 CPU only, no window. A full table takes about a minute with 8 jobs (`--jobs`; each job is one cat on one thread).
-`--only` runs the rows whose name contains the text. Source: `tools/battery/main.rs`.
+`--only` runs the rows whose name contains the text. `--gap <dir>` runs each seed on
+the game's solver and on MuJoCo and writes when they part (`tools/battery/gap.rs`); it needs `CATSIM_MUJOCO=<folder>`,
+made by `tools/engine-gap/build.sh`. With `CATSIM_MUJOCO` alone the cat runs on MuJoCo. `CATSIM_MJ_OPTS` and
+`CATSIM_ABA_OPTS` move one parameter of either engine towards the other (`src/physcat/mj.rs`). All are off by default. Source: `tools/battery/main.rs`.
 
 ## What a row is
 
