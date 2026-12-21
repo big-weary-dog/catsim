@@ -476,10 +476,12 @@ def gait_of(ph, duty):
     return "other"
 
 
-# A stride is a jump, not a gait, when a paw target rises above JUMP_PAW_M, the cat's root rises more than
+# A stride is a jump, not a gait, when a paw target rises above JUMP_PAW_M, the pelvis pitches nose up past
+# JUMP_PITCH_DEG (outside a stride: only above 0.5 m/s), the cat's root rises more than
 # JUMP_RISE_M above its 2 s running median, or no paw is down for longer than JUMP_AIR_S. The largest of each among
 # the batch-1 gallops were 0.19 m, 0.055 m and 0.12 s; a jump the dog takes inside a run reaches 0.58 m, 0.32 m, 0.47 s.
-JUMP_PAW_M, JUMP_RISE_M, JUMP_AIR_S = 0.20, 0.08, 0.2
+# A rear before a jump shows first as the pelvis pitching nose up past JUMP_PITCH_DEG (a gallop stays within about 15).
+JUMP_PAW_M, JUMP_RISE_M, JUMP_AIR_S, JUMP_PITCH_DEG = 0.20, 0.08, 0.2, 25.0
 
 
 def label(res, stand_h):
@@ -488,6 +490,12 @@ def label(res, stand_h):
     lab = np.array(["none"] * n, dtype=object)
     paw_y = np.max([res["tgt"][leg][:, 1] for leg in LEGS], axis=0)
     root_y = res["Q"][:, 1]
+    R = np.zeros(9)
+    pitch = np.zeros(n)
+    for t in range(n):
+        mujoco.mju_quat2Mat(R, res["Q"][t, 3:7])
+        # + = nose up: the height of the pelvis's forward axis (-Z), whichever way the dog faces.
+        pitch[t] = math.degrees(math.asin(np.clip(-R[5], -1, 1)))
     w = int(2 * HZ)
     base = np.array([np.median(root_y[max(0, t - w // 2):t + w // 2 + 1]) for t in range(n)])
     sp = np.convolve(res["speed"], np.ones(31) / 31, "same")
@@ -509,7 +517,8 @@ def label(res, stand_h):
             continue
         duty = float(C[a:b].mean())
         air = max([e - s for s, e in runs(~C[a:b].any(1))] or [0]) / HZ
-        if paw_y[a:b].max() > JUMP_PAW_M or (root_y[a:b] - base[a:b]).max() > JUMP_RISE_M or air > JUMP_AIR_S:
+        if (paw_y[a:b].max() > JUMP_PAW_M or (root_y[a:b] - base[a:b]).max() > JUMP_RISE_M or air > JUMP_AIR_S
+                or pitch[a:b].max() > JUMP_PITCH_DEG):
             strides.append((a, b, "jump", ph, duty))
             lab[a:b] = "jump"
             continue
@@ -518,7 +527,8 @@ def label(res, stand_h):
         lab[a:b] = g
     # Frames outside any stride (a take-off after the last one): a paw up high, or the root up with no paw down
     # (the root rising with paws down is a get-up, not a jump).
-    lab[(paw_y > JUMP_PAW_M) | ((root_y - base > JUMP_RISE_M) & ~C.any(1))] = "jump"
+    # The pitch test only while moving faster than a walk (a sitting pelvis pitches nose up too).
+    lab[(paw_y > JUMP_PAW_M) | ((root_y - base > JUMP_RISE_M) & ~C.any(1)) | ((pitch > JUMP_PITCH_DEG) & (sp > 0.5))] = "jump"
     hip_r = res["hip_h"] / stand_h["hip"]
     sho_r = res["sho_h"] / stand_h["sho"]
     still = (sp < 0.04 / 0.6) & (C.all(1) | (hip_r < 0.75))
@@ -596,7 +606,8 @@ def clip_json(cat, res, src, skill, a, b, strides):
             "paw_targets": [tg[leg][t].tolist() for leg in LEGS],
             "head": cat.pos("head").tolist(), "nose_down_deg": cat.nose_down(),
             "stance": [bool(x) for x in C[t]],
-            "trunk_pitch_deg": math.degrees(math.atan2(-R[1, 2], R[2, 2])),  # + = nose up, as walkref
+            # + = nose up: the height of the pelvis's forward axis (-Z), so a clip that turns does not wrap.
+            "trunk_pitch_deg": math.degrees(math.asin(np.clip(-R[1, 2], -1, 1))),
         })
     dt = 1 / HZ
     H = Q[:, cat.hinge_q]

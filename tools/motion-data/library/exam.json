@@ -13,16 +13,6 @@
    ]
   },
   {
-   "name": "gallop_192cms_D1_058_KAN01_001_01201",
-   "skill": "gallop",
-   "speed_mps": 1.923,
-   "seconds": 1.017,
-   "in_band": true,
-   "rows_in_band": 7,
-   "rows": 7,
-   "failed": []
-  },
-  {
    "name": "gallop_192cms_D1_ex04_KAN02_003_00335",
    "skill": "gallop",
    "speed_mps": 1.923,
@@ -35,6 +25,16 @@
     "hind pair separation, of a stride",
     "spine pitch p-p, deg"
    ]
+  },
+  {
+   "name": "gallop_194cms_D1_058_KAN01_001_01201",
+   "skill": "gallop",
+   "speed_mps": 1.941,
+   "seconds": 0.967,
+   "in_band": true,
+   "rows_in_band": 7,
+   "rows": 7,
+   "failed": []
   },
   {
    "name": "gallop_195cms_D1_061_KAN01_001_01588",

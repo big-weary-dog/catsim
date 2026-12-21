@@ -1,8 +1,8 @@
 | clip | skill | m/s | s | rows in band | in band | out of band |
 |---|---|---|---|---|---|---|
 | gallop_105cms_D1_ex03_KAN02_006_03752 | gallop | 1.051 | 0.95 | 6/7 | no | stance slip, m |
-| gallop_192cms_D1_058_KAN01_001_01201 | gallop | 1.923 | 1.017 | 7/7 | yes |  |
 | gallop_192cms_D1_ex04_KAN02_003_00335 | gallop | 1.923 | 0.867 | 4/7 | no | stance slip, m; hind pair separation, of a stride; spine pitch p-p, deg |
+| gallop_194cms_D1_058_KAN01_001_01201 | gallop | 1.941 | 0.967 | 7/7 | yes |  |
 | gallop_195cms_D1_061_KAN01_001_01588 | gallop | 1.95 | 0.85 | 4/7 | no | duty (mean of four); hind pair separation, of a stride; spine pitch p-p, deg |
 | gallop_216cms_D1_053_KAN01_002_00182 | gallop | 2.16 | 1.883 | 5/7 | no | stance slip, m; duty (mean of four) |
 | gallop_217cms_D1_047z_KAN01_002_00567 | gallop | 2.166 | 1.217 | 4/7 | no | stance slip, m; hind pair separation, of a stride; spine pitch p-p, deg |
