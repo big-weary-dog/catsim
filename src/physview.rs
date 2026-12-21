@@ -13,8 +13,8 @@
 //! it; the player's move input goes to the body as a commanded speed and heading instead. The physics wall
 //! time per frame is logged every `REPORT_S`.
 //!
-//! The capture scenes `physcat-walk`, `physcat-stop` (walk, release the keys, walk again) and `physcat-getup`
-//! (a shove knocks it over and it gets up) switch it on at their start, and the next scene switches it off.
+//! The capture scenes `physcat-walk` and `physcat-getup` (a shove knocks it over and it gets up) switch it on
+//! at their start, and the next scene switches it off.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -93,25 +93,6 @@ impl Plugin for PhysViewPlugin {
                         move_dir: Vec2::new(-1.0, 0.0),
                         ..ScriptedInput::at(7.0)
                     },
-                ]),
-        )
-        // The learned walk stopping and starting: stand, forward, keys released (it stops and stands),
-        // forward again, released again.
-        .add_capture_scene(
-            CaptureScene::new("physcat-stop", clip(16.0))
-                .starting_at(Vec3::new(0.0, 0.3, 0.0), 0.0)
-                .following()
-                .with_inputs(vec![
-                    ScriptedInput {
-                        move_dir: Vec2::Y,
-                        ..ScriptedInput::at(2.0)
-                    },
-                    ScriptedInput::at(6.0),
-                    ScriptedInput {
-                        move_dir: Vec2::Y,
-                        ..ScriptedInput::at(10.0)
-                    },
-                    ScriptedInput::at(13.0),
                 ]),
         )
         // Fall and recovery: walking forward, a shove from the side at `GETUP_SHOVE`'s time knocks the cat
