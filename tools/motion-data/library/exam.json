@@ -13,27 +13,10 @@
    ]
   },
   {
-   "name": "gallop_154cms_D1_057_KAN01_001_00787",
+   "name": "gallop_192cms_D1_058_KAN01_001_01201",
    "skill": "gallop",
-   "speed_mps": 1.544,
-   "seconds": 1.117,
-   "in_band": false,
-   "rows_in_band": 1,
-   "rows": 7,
-   "failed": [
-    "duty (mean of four)",
-    "stride frequency, Hz",
-    "hind pair separation, of a stride",
-    "fore pair separation, of a stride",
-    "pelvis bob, m",
-    "spine pitch p-p, deg"
-   ]
-  },
-  {
-   "name": "gallop_191cms_D1_058_KAN01_001_01201",
-   "skill": "gallop",
-   "speed_mps": 1.913,
-   "seconds": 1.033,
+   "speed_mps": 1.923,
+   "seconds": 1.017,
    "in_band": true,
    "rows_in_band": 7,
    "rows": 7,

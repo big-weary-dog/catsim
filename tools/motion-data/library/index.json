@@ -20,32 +20,13 @@
    "source": "mann"
   },
   {
-   "name": "gallop_154cms_D1_057_KAN01_001_00787",
+   "name": "gallop_192cms_D1_058_KAN01_001_01201",
    "skill": "gallop",
-   "path": "gallop/gallop_154cms_D1_057_KAN01_001_00787.json",
-   "seconds": 1.117,
-   "speed_mps": 1.544,
-   "net_speed_mps": 1.522,
-   "turn_deg_s": -66.2,
-   "strides": 2,
-   "stride_hz": 2.311,
-   "duty": 0.181,
-   "footfall_phase": {
-    "LF": 0.641,
-    "RF": 0.639,
-    "RH": 0.474
-   },
-   "file": "D1_057_KAN01_001.bvh",
-   "source": "mann"
-  },
-  {
-   "name": "gallop_191cms_D1_058_KAN01_001_01201",
-   "skill": "gallop",
-   "path": "gallop/gallop_191cms_D1_058_KAN01_001_01201.json",
-   "seconds": 1.033,
-   "speed_mps": 1.913,
-   "net_speed_mps": 1.909,
-   "turn_deg_s": -11.9,
+   "path": "gallop/gallop_192cms_D1_058_KAN01_001_01201.json",
+   "seconds": 1.017,
+   "speed_mps": 1.923,
+   "net_speed_mps": 1.919,
+   "turn_deg_s": -13.5,
    "strides": 3,
    "stride_hz": 3.529,
    "duty": 0.333,
@@ -3411,15 +3392,16 @@
   }
  ],
  "mann_label_seconds": {
-  "sit": 216.1,
-  "none": 712.8,
+  "sit": 196.9,
+  "none": 648.9,
+  "pace": 153.1,
   "walk": 114.8,
   "stand": 452.4,
-  "pace": 153.1,
   "lie": 213.2,
-  "gallop": 21.8,
   "trot": 16.2,
-  "other": 59.9,
+  "other": 59.0,
+  "gallop": 20.6,
+  "jump": 85.6,
   "canter": 2.3
  }
 }

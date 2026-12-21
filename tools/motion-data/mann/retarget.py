@@ -476,10 +476,20 @@ def gait_of(ph, duty):
     return "other"
 
 
+# A stride is a jump, not a gait, when a paw target rises above JUMP_PAW_M, the cat's root rises more than
+# JUMP_RISE_M above its 2 s running median, or no paw is down for longer than JUMP_AIR_S. The largest of each among
+# the batch-1 gallops were 0.19 m, 0.055 m and 0.12 s; a jump the dog takes inside a run reaches 0.58 m, 0.32 m, 0.47 s.
+JUMP_PAW_M, JUMP_RISE_M, JUMP_AIR_S = 0.20, 0.08, 0.2
+
+
 def label(res, stand_h):
     """Per cat frame label, and per-stride gait details."""
     C, n = res["C"], res["n"]
     lab = np.array(["none"] * n, dtype=object)
+    paw_y = np.max([res["tgt"][leg][:, 1] for leg in LEGS], axis=0)
+    root_y = res["Q"][:, 1]
+    w = int(2 * HZ)
+    base = np.array([np.median(root_y[max(0, t - w // 2):t + w // 2 + 1]) for t in range(n)])
     sp = np.convolve(res["speed"], np.ones(31) / 31, "same")
     td = {leg: touchdowns(C[:, k]) for k, leg in enumerate(LEGS)}
     strides = []
@@ -498,9 +508,17 @@ def label(res, stand_h):
         if len(ph) != 3:
             continue
         duty = float(C[a:b].mean())
+        air = max([e - s for s, e in runs(~C[a:b].any(1))] or [0]) / HZ
+        if paw_y[a:b].max() > JUMP_PAW_M or (root_y[a:b] - base[a:b]).max() > JUMP_RISE_M or air > JUMP_AIR_S:
+            strides.append((a, b, "jump", ph, duty))
+            lab[a:b] = "jump"
+            continue
         g = gait_of(ph, duty)
         strides.append((a, b, g, ph, duty))
         lab[a:b] = g
+    # Frames outside any stride (a take-off after the last one): a paw up high, or the root up with no paw down
+    # (the root rising with paws down is a get-up, not a jump).
+    lab[(paw_y > JUMP_PAW_M) | ((root_y - base > JUMP_RISE_M) & ~C.any(1))] = "jump"
     hip_r = res["hip_h"] / stand_h["hip"]
     sho_r = res["sho_h"] / stand_h["sho"]
     still = (sp < 0.04 / 0.6) & (C.all(1) | (hip_r < 0.75))
@@ -535,7 +553,13 @@ def clips_of(lab, strides, skills):
                     b = min(e, a + m)
                     if b - a >= HZ or (gait and b - a >= 30):
                         # A few frames either side, so the first and last strides' touchdowns are inside the clip.
-                        out.append((g, max(0, a - PAD), min(n, b + PAD)))
+                        # The padding stops at a jump frame.
+                        a0, b1 = a, b
+                        while a0 > max(0, a - PAD) and lab[a0 - 1] != "jump":
+                            a0 -= 1
+                        while b1 < min(n, b + PAD) and lab[b1] != "jump":
+                            b1 += 1
+                        out.append((g, a0, b1))
         t = e
     return out
 

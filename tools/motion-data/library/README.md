@@ -32,7 +32,7 @@ The model is the exporter's (`catsim-gpu-export --body 31 model`, `GPU_CAT_MODEL
 | walk | 24 | 0.82 | 211/456 | 0 |
 | pace | 46 | 2.25 | 33/138 | 0 |
 | trot | 6 | 0.21 | 17/30 | 0 |
-| canter, gallop | 15 | 0.33 | 63/105 | 1 |
+| canter, gallop | 14 | 0.31 | 62/98 | 1 |
 | stand | 112 | 6.82 | 342/672 | 0 |
 
 A clip is in band when every row of its skill's check is (bands from `assets/reference/cat-reference.json`;
@@ -40,7 +40,12 @@ pace has no published cat band, so only its slip and step width count). What fai
 pitch the head (median 19 deg peak to peak, band 1-5) and back (14 deg, band 0-5) while sniffing and turning,
 and step faster than the cat's cadence law at their speed; fore paws slip in stance (walk median 4 mm, band 0-3) where the cat's scapula and forearm limits cannot follow the dog's head-down reach; the stand's hock is more open (128 deg, band
 108-122); the gallop's duty is low (0.25, band 0.29-0.44). This dog paces at moderate speed and trots for only
-16 s of the 41 min. Sit (3.6 min) and lie (3.6 min) are labelled but not yet cut.
+16 s of the 41 min. Sit (3.3 min) and lie (3.6 min) are labelled but not yet cut.
 
 Labels come from the footfall pattern per LH stride (walk, trot, pace, canter, gallop) and from the girdle
-heights while the dog stays put (stand, sit, lie); see `retarget.py`.
+heights while the dog stays put (stand, sit, lie); a stride with a paw above 0.20 m, the root 0.08 m over its
+running median or 0.2 s with no paw down is a jump, not a gait (one jump had been labelled gallop); see `retarget.py`.
+
+Fit per clip (`mann/fit.py`, report `~/.fleet/catsim/reports/motion-data/dog-fit.md`): replayed on the plant, with the
+reference walk as the yardstick, 0 of 24 dog walks, 2 of 6 trots and 7 of 14 gallops both follow (paw reach, skate,
+penetration) and stay within one band width of every cat band. Use dog clips only where that table says they fit.
