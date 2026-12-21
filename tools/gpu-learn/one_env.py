@@ -7,6 +7,8 @@ Starts (`--fallen-p p`, `--pool <npz>`, `--pool-share s`, `--drop-m h`, `--uprig
 walk's own (the stand, or the reference at a random phase, RSI) except a share p, which starts fallen: a share s
 of those from a recorded walk fall (`tools/getup/fall_pool.py`), the rest dropped 0 to h m from a random pose
 and orientation (a share u only turned about the vertical). The drops and the pool are `getup_env`'s, reused.
+`--fallen-ramp q k` raises the fallen share linearly from p to q over the first k control steps (a curriculum
+for a run resumed from a walking policy).
 
 Until a fallen-start cat first stands (`getup_env`'s standing test):
 - no fall ends its episode (it starts fallen), only the time limit or a non-finite state;
@@ -41,7 +43,10 @@ TERMS = getup_env.TERMS + ["getting_up"]
 class OneEnvs(getup_env.GetupEnvs):
     def __init__(self, n, threads=0, seed=1, binary=None, extra=()):
         extra = list(extra)
-        self.fallen_p = gpu_env.arg(extra, "--fallen-p", 0.0)
+        self.fallen_p0 = self.fallen_p = gpu_env.arg(extra, "--fallen-p", 0.0)
+        i = extra.index("--fallen-ramp") if "--fallen-ramp" in extra else None
+        self.fallen_ramp = (float(extra[i + 1]), int(extra[i + 2])) if i is not None else None
+        self.calls = 0
         share = gpu_env.arg(extra, "--pool-share", 0.5)
         # The get-up env draws pool against drop per fallen start with its own `--pool-p`.
         extra = [*extra, "--pool-p", str(share)]
@@ -73,6 +78,10 @@ class OneEnvs(getup_env.GetupEnvs):
         self.stand_t[idx] = -1
 
     def step_t(self, actions):
+        if self.fallen_ramp:
+            q, k = self.fallen_ramp
+            self.fallen_p = self.fallen_p0 + (q - self.fallen_p0) * min(1.0, self.calls / max(1, k))
+        self.calls += 1
         self._defer = True
         try:
             obs, terms, flags = super(getup_env.GetupEnvs, self).step_t(actions)
@@ -121,7 +130,7 @@ class OneEnvs(getup_env.GetupEnvs):
         out = super(getup_env.GetupEnvs, self).check()
         if self.log_path and self.fallen_eps:
             e = np.array(self.fallen_eps, dtype=np.float64)
-            rec = {"fallen_episodes": len(e), "stood": float(e[:, 0].mean()), "stood_within": float(e[:, 1].mean()),
+            rec = {"fallen_p": round(self.fallen_p, 4), "fallen_episodes": len(e), "stood": float(e[:, 0].mean()), "stood_within": float(e[:, 1].mean()),
                    "stood_drop": float(e[e[:, 3] == 0, 1].mean()) if (e[:, 3] == 0).any() else None,
                    "stood_pool": float(e[e[:, 3] == 1, 1].mean()) if (e[:, 3] == 1).any() else None,
                    "time_to_stand_s": float(np.nanmean(e[:, 2])) if e[:, 0].any() else None}
