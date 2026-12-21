@@ -5,6 +5,10 @@ torch views of MuJoCo Warp's arrays. Each physics substep (480 Hz, as the ABA's 
 torques are the caller's law, boxed by the Hill caps read from the exporter's tables at the hinge's angle and
 rate (bilinear, the ABA's own table spacing), and enter through `qfrc_applied` at the hinges only: nothing acts
 on the root but gravity and contacts. A failure on the GPU is an error; there is no CPU fallback.
+
+`strength` (N × 1, all 1 by default) scales every hinge's caps per world (motor strength randomisation). `terrain`
+(half extents, m, one box each) adds static boxes on the floor (`mjcf.build`, `terrain_geoms` their geom ids);
+a world places them by writing their `geom_xpos` (static geoms' world poses are data, set once).
 """
 
 import json
@@ -74,13 +78,14 @@ class Caps:
 
 class Cat:
     def __init__(self, model_json, nworld, armature=True, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001),
-                 iterations=20, ls_iterations=20, nconmax_per_world=24, njmax_per_world=120, batch=()):
+                 iterations=20, ls_iterations=20, nconmax_per_world=24, njmax_per_world=120, batch=(),
+                 terrain=()):
         self.spec = json.load(open(model_json)) if isinstance(model_json, str) else model_json
         spec = self.spec
         self.n = nworld
         self.h = 1.0 / (spec["physics_hz"] * spec["substeps"])
         self.substeps = spec["substeps"]
-        xml = mjcf.build(spec, self.h, solref=solref, solimp=solimp, armature=armature)
+        xml = mjcf.build(spec, self.h, solref=solref, solimp=solimp, armature=armature, terrain=terrain)
         xml = xml.replace('iterations="20" ls_iterations="10"',
                           f'iterations="{iterations}" ls_iterations="{ls_iterations}"')
         self.xml = xml
@@ -109,6 +114,8 @@ class Cat:
         mjd.qpos[self.qadr.cpu().numpy()] = self.stand.cpu().numpy()
         mujoco.mj_forward(self.mjm, mjd)
         self.qpos0 = torch.tensor(mjd.qpos, device=DEV, dtype=torch.float32)
+        self.terrain_geoms = [mujoco.mj_name2id(self.mjm, mujoco.mjtObj.mjOBJ_GEOM, f"terrain{i}")
+                              for i in range(len(terrain))]
         paw_geoms = {}
         for g in range(self.mjm.ngeom):
             name = mujoco.mj_id2name(self.mjm, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
@@ -122,6 +129,12 @@ class Cat:
         self.paw_lut = lut.to(DEV)
         self.paw_body = torch.tensor([self.body_of[p["link"]] for p in spec["paws"]], device=DEV)
         self.paw_off = torch.tensor([p["paw"] for p in spec["paws"]], device=DEV)
+        # The spawn's (rest) root pose and paw centres, world: the stand clip of the imitation (`imitate.Ref`).
+        f = lambda x: torch.tensor(np.asarray(x), device=DEV, dtype=torch.float32)
+        rb = self.body_of[0]
+        pb = self.paw_body.cpu().numpy()
+        self.rest_root = (f(mjd.xpos[rb]), f(mjd.xquat[rb]))
+        self.rest_paws = f(mjd.xpos[pb]) + qmul_vec(f(mjd.xquat[pb]), self.paw_off)
         # Fields listed in `batch` get one copy per world (domain randomisation writes them per world).
         self.m = mjw.put_model(self.mjm, batch_sizes={f: nworld for f in batch} or None)
         self.d = mjw.put_data(self.mjm, mjd, nworld=nworld, nconmax=nconmax_per_world,
@@ -142,6 +155,7 @@ class Cat:
         self.con_force_t = t(self.con_force)
         self.tau = torch.zeros(nworld, len(self.hinges), device=DEV)
         self.capped = torch.zeros(nworld, len(self.hinges), device=DEV, dtype=torch.bool)
+        self.strength = torch.ones(nworld, 1, device=DEV)
 
     # --- state -----------------------------------------------------------------------------------------
     def reset(self, mask=None, noise=0.0, gen=None):
@@ -165,6 +179,7 @@ class Cat:
         """Hinge torques (N, H), boxed by the Hill caps at the angle and rate now, into qfrc_applied."""
         th, w = self.angles()
         down, up = self.caps(th, w)
+        down, up = down * self.strength, up * self.strength
         boxed = torch.maximum(torch.minimum(tau, up), -down)
         self.capped = boxed != tau
         self.tau = boxed
