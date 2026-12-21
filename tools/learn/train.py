@@ -204,6 +204,15 @@ def entropy_coef(mean_std, start_std, base=ENT_COEF):
     return 0.0 if mean_std > start_std else base
 
 
+def sample_action(d):
+    """One PPO action: the Gaussian's raw sample (what the log-prob and the update use) and the env's copy,
+    clamped to [-1, 1]. Taking the log-prob at the clamped point instead biases every update whose action hit
+    the bound (the density at ±1 stands in for the tail's mass): warm-started walks collapsed within 40-200
+    iterations with it (op2 ablations, 2026-12-21)."""
+    act = d.sample()
+    return act, act.clamp(-1.0, 1.0)
+
+
 class ActorCritic(nn.Module):
     def __init__(self, no, na):
         super().__init__()
@@ -337,12 +346,12 @@ def main():
         with torch.no_grad():
             for s in range(T):
                 d = net.dist(obs)
-                act = d.sample().clamp(-1, 1)
+                act, act_env = sample_action(d)
                 B_obs[s], B_act[s], B_logp[s] = obs, act, d.log_prob(act).sum(-1)
                 B_mu[s] = d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
-                o2, terms, flags = envs.step(act.cpu().numpy())
+                o2, terms, flags = envs.step(act_env.cpu().numpy())
                 env_time += time.time() - t0
                 terms_t = torch.tensor(terms, device=dev)
                 flags_t = torch.tensor(flags, device=dev)
