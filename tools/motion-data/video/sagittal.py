@@ -37,9 +37,24 @@ def interp_nan(a, maxgap=4):
     return a
 
 
-def build(xy, lk, a, b, fps, pel="back_end", thr=0.3):
+def pick_withers(xy, lk, sel, pel, thr=0.3, both=0.6, min_frames=10):
+    """Withers keypoint for this segment, and |pelvis-kp| / |pelvis-back_base| (None if not measured on the clip).
+
+    back_base (top of the shoulders) is the withers; on dark cats the model hardly sees it (mean likelihood ~0.23),
+    so below `thr` fall back to neck_base, ~0.2 L further forward. The ratio is the median over frames where
+    back_base, neck_base and the pelvis all have likelihood >= `both`, and needs `min_frames` of them."""
+    if np.mean(lk["back_base"][sel]) >= thr:
+        return "back_base", 1.0, None
+    ok = (lk["back_base"][sel] >= both) & (lk["neck_base"][sel] >= both) & (lk[pel][sel] >= both)
+    pe, bb, nb = (xy[k][sel][ok] for k in (pel, "back_base", "neck_base"))
+    n = int(ok.sum())
+    r = float(np.median(np.linalg.norm(nb - pe, axis=1) / np.linalg.norm(bb - pe, axis=1))) if n >= min_frames else None
+    return "neck_base", r, n
+
+
+def build(xy, lk, a, b, fps, pel="back_end", thr=0.3, withers="back_base"):
     sel = slice(a, b + 1)
-    mp = {"pelvis": pel, "spine_mid": "back_middle", "withers": "back_base", "neck_base": "neck_base", "neck_end": "neck_end", "nose": "nose",
+    mp = {"pelvis": pel, "spine_mid": "back_middle", "withers": withers, "neck_base": "neck_base", "neck_end": "neck_end", "nose": "nose",
           "tail_base": "tail_base", "tail_end": "tail_end"}
     for leg, (p, m, w) in LEGS.items():
         mp[f"{leg}_prox"], mp[f"{leg}_mid"], mp[f"{leg}_paw"] = p, m, w
@@ -58,7 +73,12 @@ def build(xy, lk, a, b, fps, pel="back_end", thr=0.3):
     return sm, C
 
 
-def analyse(P, C, fps, ts, name):
+# values that depend on L, or on the pelvis-withers line, when the withers is the neck_base fallback (see pick_withers)
+L_SCALED = ["hip_height_L", "pelvis_bob_cm", "duty_height", "npz:pos", "npz:pelvis_height"]
+LINE = ["trunk_pitch_mean_deg", "trunk_pitch_pp_deg", "withers_bob_cm", "npz:pitch_deg", "npz:seg_angle_deg"]
+
+
+def analyse(P, C, fps, ts, name, withers=("back_base", 1.0, None)):
     T = len(P); ix = {n: i for i, n in enumerate(POINTS)}
     # heading: flip x so the cat walks to +x; image y points down -> up
     sgn = np.sign(np.nanmedian(P[:, ix["withers"], 0] - P[:, ix["pelvis"], 0]))
@@ -67,7 +87,8 @@ def analyse(P, C, fps, ts, name):
     # (it coincides with neck_end), back_end coincides with tail_base (the rump). pelvis = back_end, withers = back_base,
     # L = |withers - pelvis| (the pelvis-to-withers distance, the brief's normaliser).
     pel, wit = Q[:, ix["pelvis"]], Q[:, ix["withers"]]
-    Lt = np.linalg.norm(wit - pel, axis=1); L = np.nanmedian(Lt)
+    wk, ratio, n_both = withers
+    Lt = np.linalg.norm(wit - pel, axis=1) / (ratio or 1.0); L = np.nanmedian(Lt)   # fallback: back to a back_base-length L
     cen = (pel + wit) / 2
     wl = max(3, int(round(fps)) | 1)   # 1 s moving average: perspective / distance drift, not stride-rate keypoint jitter
     Ls = np.convolve(np.pad(Lt, wl // 2, mode="edge"), np.ones(wl) / wl, "valid")
@@ -90,6 +111,8 @@ def analyse(P, C, fps, ts, name):
     M = {"name": name, "frames": T, "fps_video": fps, "time_scale": ts, "fps_real": fps / ts, "dur_real_s": T / fps * ts,
          "shoulder_hip_px": float(L), "L_cv": float(np.nanstd(Lt) / L), "L_p5_p95_pct": [float(np.nanpercentile(Lt, 5) / L * 100 - 100), float(np.nanpercentile(Lt, 95) / L * 100 - 100)],
          "L_drift_p5_p95_pct": [float(np.nanpercentile(Ls, 5) / L * 100 - 100), float(np.nanpercentile(Ls, 95) / L * 100 - 100)],
+         "withers_kp": wk, "withers_ratio": ratio, "withers_ratio_frames": n_both,
+         "flagged": [] if wk == "back_base" else LINE + ([] if ratio else L_SCALED),
          "mean_core_conf": float(np.mean(C[:, [ix[k] for k in ("pelvis", "withers", "FL_paw", "FR_paw", "HL_paw", "HR_paw")]]))}
     # touchdown / liftoff by zig-zag extrema
     ev = {}
@@ -175,9 +198,10 @@ if __name__ == "__main__":
     o = ap.parse_args()
     import os; os.makedirs(o.out, exist_ok=True)
     xy, lk = load(o.h5)
-    P, C = build(xy, lk, o.a, o.b, o.fps, o.pel)
+    wk = pick_withers(xy, lk, slice(o.a, o.b + 1), o.pel)
+    P, C = build(xy, lk, o.a, o.b, o.fps, o.pel, withers=wk[0])
     try:
-        feat, M = analyse(P, C, o.fps, o.ts, o.name)
+        feat, M = analyse(P, C, o.fps, o.ts, o.name, wk)
     except ValueError as e:  # cat not (or hardly) in view: record the failure instead of a track
         json.dump({"name": o.name, "pass": False, "error": f"no usable track: {e}", "dur_real_s": (o.b - o.a + 1) / o.fps * o.ts}, open(f"{o.out}/{o.name}.json", "w"))
         print("fail: no usable track"); sys.exit(0)
