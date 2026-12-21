@@ -26,6 +26,10 @@ unloaded the other hind paw in late stance (a re-tap at every hind touchdown), a
 - root: exp(-20000 dh^2), the pelvis's height (m).
 
 The reward mixes them as the paper does (0.65, 0.1, 0.15, 0.1; `MIX`).
+
+The stand clip (`Ref.set_stand`): the plant's stand pose (the spawn, from `cat-reference.json` through the
+exporter) held still, every rate 0. A world asked for speed 0 is scored against it instead of the stride, with
+the same kernels (multi-clip imitation conditioned on the asked speed).
 """
 
 import json
@@ -88,6 +92,12 @@ class Ref:
         self.device = device
         self.scale = {k: v * sharp for k, v in SCALE.items()}
 
+    def set_stand(self, hinges, root_pos, root_quat, paws_world):
+        """The stand clip: hinge angles (H,), root pose and paw centres (4 × 3), world, held still."""
+        paws, tilt = local(root_pos.unsqueeze(0), root_quat.unsqueeze(0), paws_world.unsqueeze(0))
+        self.stand = {"hinges": hinges, "rates": torch.zeros_like(hinges), "height": root_pos[1],
+                      "paws": paws[0], "tilt": tilt[0]}
+
     def _ix(self, phase):
         x = torch.frac(phase) * self.n
         i0 = x.floor().long() % self.n
@@ -107,10 +117,16 @@ class Ref:
                 "quat": nq(self.root_quat[i0] * (1 - a) + q1 * a), "vel": lerp(self.root_vel),
                 "angvel": lerp(self.root_angvel)}
 
-    def terms(self, phase, rate_scale, th, thd, root_pos, root_quat, paws):
+    def terms(self, phase, rate_scale, th, thd, root_pos, root_quat, paws, stand=None):
         """The four kernels (N, 4: pose, vel, paw, root) of a state against the reference at `phase`, its rates
-        times `rate_scale` (the clock's frequency over the reference's)."""
+        times `rate_scale` (the clock's frequency over the reference's); against the stand clip where `stand`
+        (N, bool). `root_pos`'s height is over the ground under the cat."""
         r = self.at(phase)
+        if stand is not None:
+            for k, v in self.stand.items():
+                m = stand.view(-1, *[1] * (r[k].dim() - 1))
+                r[k] = torch.where(m, v, r[k])
+            rate_scale = torch.where(stand, torch.zeros_like(rate_scale), rate_scale)
         paw_l, tilt = local(root_pos, root_quat, paws)
         dot = (tilt * r["tilt"]).sum(-1).abs().clamp(max=1.0)
         d_tilt = 2.0 * torch.acos(dot)

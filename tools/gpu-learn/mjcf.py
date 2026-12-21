@@ -33,7 +33,9 @@ def sub(a, b):
     return [x - y for x, y in zip(a, b)]
 
 
-def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), condim=3, armature=True):
+def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), condim=3, armature=True, terrain=()):
+    """The MJCF. `terrain`: half extents (x, y, z) of static boxes on the floor (named terrain<i>), parked far
+    away until a world places them."""
     links = model["links"]
     children = {i: [] for i in range(len(links))}
     for i, l in enumerate(links):
@@ -131,6 +133,10 @@ def build(model, timestep, solref=(0.005, 1.0), solimp=(0.95, 0.99, 0.001), cond
           friction="{model["floor_friction"]:.6g} 0.005 0.0001" solref="{fmt(solref)}" solimp="{fmt(solimp)}"/>
 """
     out.append(head)
+    for i, hs in enumerate(terrain):
+        out.append(f'    <geom name="terrain{i}" type="box" size="{fmt(hs)}" pos="{1000.0 + 10.0 * i} -1 1000" '
+                   f'contype="0" conaffinity="1" condim="{condim}" friction="{model["floor_friction"]:.6g} 0.005 '
+                   f'0.0001" solref="{fmt(solref)}" solimp="{fmt(solimp)}"/>')
     body(root[0], 4)
     out.append("  </worldbody>\n</mujoco>\n")
     return "\n".join(out)
