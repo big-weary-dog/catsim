@@ -1,3 +1,5 @@
 /target
 # Screenshots: uploaded with fleetx put-shots, never committed.
 /shots/
+__pycache__/
+*.pyc

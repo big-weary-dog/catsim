@@ -1,0 +1,2954 @@
+{
+ "clips": [
+  {
+   "name": "gallop_105cms_D1_ex03_KAN02_006_03752",
+   "skill": "gallop",
+   "speed_mps": 1.051,
+   "seconds": 0.95,
+   "in_band": false,
+   "rows_in_band": 6,
+   "rows": 7,
+   "failed": [
+    "stance slip, m"
+   ]
+  },
+  {
+   "name": "gallop_192cms_D1_ex04_KAN02_003_00335",
+   "skill": "gallop",
+   "speed_mps": 1.923,
+   "seconds": 0.867,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "stance slip, m",
+    "hind pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_194cms_D1_058_KAN01_001_01201",
+   "skill": "gallop",
+   "speed_mps": 1.941,
+   "seconds": 0.967,
+   "in_band": true,
+   "rows_in_band": 7,
+   "rows": 7,
+   "failed": []
+  },
+  {
+   "name": "gallop_195cms_D1_061_KAN01_001_01588",
+   "skill": "gallop",
+   "speed_mps": 1.95,
+   "seconds": 0.85,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "hind pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_216cms_D1_053_KAN01_002_00182",
+   "skill": "gallop",
+   "speed_mps": 2.16,
+   "seconds": 1.883,
+   "in_band": false,
+   "rows_in_band": 5,
+   "rows": 7,
+   "failed": [
+    "stance slip, m",
+    "duty (mean of four)"
+   ]
+  },
+  {
+   "name": "gallop_217cms_D1_047z_KAN01_002_00567",
+   "skill": "gallop",
+   "speed_mps": 2.166,
+   "seconds": 1.217,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "stance slip, m",
+    "hind pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_227cms_D1_061z_KAN01_002_02403",
+   "skill": "gallop",
+   "speed_mps": 2.27,
+   "seconds": 0.9,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "fore pair separation, of a stride",
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "gallop_232cms_D1_010_KAN01_004_00169",
+   "skill": "gallop",
+   "speed_mps": 2.324,
+   "seconds": 1.617,
+   "in_band": false,
+   "rows_in_band": 6,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)"
+   ]
+  },
+  {
+   "name": "gallop_233cms_D1_055_KAN01_001_00006",
+   "skill": "gallop",
+   "speed_mps": 2.329,
+   "seconds": 0.783,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "hind pair separation, of a stride",
+    "fore pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_235cms_D1_053_KAN01_002_00400",
+   "skill": "gallop",
+   "speed_mps": 2.354,
+   "seconds": 1.233,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "hind pair separation, of a stride",
+    "fore pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_252cms_D1_010_KAN01_003_00022",
+   "skill": "gallop",
+   "speed_mps": 2.521,
+   "seconds": 2.283,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 7,
+   "failed": [
+    "stance slip, m",
+    "duty (mean of four)",
+    "hind pair separation, of a stride",
+    "fore pair separation, of a stride"
+   ]
+  },
+  {
+   "name": "gallop_263cms_D1_010_KAN01_001_00319",
+   "skill": "gallop",
+   "speed_mps": 2.629,
+   "seconds": 1.967,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "stance slip, m",
+    "duty (mean of four)",
+    "hind pair separation, of a stride"
+   ]
+  },
+  {
+   "name": "gallop_284cms_D1_053_KAN01_002_00004",
+   "skill": "gallop",
+   "speed_mps": 2.84,
+   "seconds": 1.217,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "fore pair separation, of a stride",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "gallop_326cms_D1_010_KAN01_002_00006",
+   "skill": "gallop",
+   "speed_mps": 3.258,
+   "seconds": 1.867,
+   "in_band": false,
+   "rows_in_band": 5,
+   "rows": 7,
+   "failed": [
+    "duty (mean of four)",
+    "fore pair separation, of a stride"
+   ]
+  },
+  {
+   "name": "pace_026cms_D1_ex03_KAN02_001_01768",
+   "skill": "pace",
+   "speed_mps": 0.263,
+   "seconds": 1.833,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_032cms_D1_053_KAN01_001_01292",
+   "skill": "pace",
+   "speed_mps": 0.324,
+   "seconds": 1.883,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_045cms_D1_055_KAN01_001_02713",
+   "skill": "pace",
+   "speed_mps": 0.449,
+   "seconds": 1.383,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_049cms_D1_053_KAN01_001_03254",
+   "skill": "pace",
+   "speed_mps": 0.491,
+   "seconds": 2.183,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_050cms_D1_055_KAN01_001_00364",
+   "skill": "pace",
+   "speed_mps": 0.501,
+   "seconds": 1.533,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_050cms_D1_055_KAN01_001_03441",
+   "skill": "pace",
+   "speed_mps": 0.504,
+   "seconds": 1.417,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_050cms_D1_061_KAN01_001_04896",
+   "skill": "pace",
+   "speed_mps": 0.495,
+   "seconds": 1.467,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_051cms_D1_053_KAN01_001_00325",
+   "skill": "pace",
+   "speed_mps": 0.513,
+   "seconds": 2.1,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_053cms_D1_ex03_KAN02_014_01458",
+   "skill": "pace",
+   "speed_mps": 0.533,
+   "seconds": 1.45,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_053cms_D1_ex06_KAN02_001_03512",
+   "skill": "pace",
+   "speed_mps": 0.531,
+   "seconds": 1.517,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_053cms_D1_ex06_KAN02_001_03692",
+   "skill": "pace",
+   "speed_mps": 0.529,
+   "seconds": 1.5,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_055cms_D1_053_KAN01_001_00017",
+   "skill": "pace",
+   "speed_mps": 0.554,
+   "seconds": 1.467,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_055cms_D1_055_KAN01_001_10150",
+   "skill": "pace",
+   "speed_mps": 0.546,
+   "seconds": 2.217,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_056cms_D1_053_KAN01_001_00795",
+   "skill": "pace",
+   "speed_mps": 0.565,
+   "seconds": 4.283,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_058cms_D1_ex03_KAN02_001_01473",
+   "skill": "pace",
+   "speed_mps": 0.578,
+   "seconds": 2.717,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_060cms_D1_055_KAN01_001_00587",
+   "skill": "pace",
+   "speed_mps": 0.602,
+   "seconds": 4.25,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_060cms_D1_055_KAN01_001_09905",
+   "skill": "pace",
+   "speed_mps": 0.598,
+   "seconds": 2.7,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_062cms_D1_ex03_KAN02_001_03736",
+   "skill": "pace",
+   "speed_mps": 0.625,
+   "seconds": 2.1,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_063cms_D1_071_KAN02_002_00029",
+   "skill": "pace",
+   "speed_mps": 0.626,
+   "seconds": 2.65,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_064cms_D1_061z_KAN01_003_00054",
+   "skill": "pace",
+   "speed_mps": 0.637,
+   "seconds": 3.517,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_067cms_D1_061_KAN01_001_06134",
+   "skill": "pace",
+   "speed_mps": 0.672,
+   "seconds": 2.4,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_067cms_D1_ex03_KAN02_012_01810",
+   "skill": "pace",
+   "speed_mps": 0.671,
+   "seconds": 3.8,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_068cms_D1_071_KAN02_002_02052",
+   "skill": "pace",
+   "speed_mps": 0.683,
+   "seconds": 2.583,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_070cms_D1_057_KAN01_001_01395",
+   "skill": "pace",
+   "speed_mps": 0.705,
+   "seconds": 1.8,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_070cms_D1_058_KAN01_001_00359",
+   "skill": "pace",
+   "speed_mps": 0.695,
+   "seconds": 3.667,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_071cms_D1_ex03_KAN02_012_02787",
+   "skill": "pace",
+   "speed_mps": 0.712,
+   "seconds": 1.133,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_072cms_D1_008_KAN01_001_00273",
+   "skill": "pace",
+   "speed_mps": 0.723,
+   "seconds": 9.633,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_072cms_D1_ex03_KAN02_013_00012",
+   "skill": "pace",
+   "speed_mps": 0.716,
+   "seconds": 6.317,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_073cms_D1_ex03_KAN02_001_01316",
+   "skill": "pace",
+   "speed_mps": 0.727,
+   "seconds": 1.35,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_074cms_D1_061_KAN01_001_09242",
+   "skill": "pace",
+   "speed_mps": 0.737,
+   "seconds": 1.217,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_075cms_D1_061_KAN01_001_04250",
+   "skill": "pace",
+   "speed_mps": 0.752,
+   "seconds": 3.433,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_075cms_D1_ex03_KAN02_012_02067",
+   "skill": "pace",
+   "speed_mps": 0.753,
+   "seconds": 12.117,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_076cms_D1_055_KAN01_001_05385",
+   "skill": "pace",
+   "speed_mps": 0.76,
+   "seconds": 3.867,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_076cms_D1_061_KAN01_001_07307",
+   "skill": "pace",
+   "speed_mps": 0.758,
+   "seconds": 1.0,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_076cms_D1_ex06_KAN02_001_04097",
+   "skill": "pace",
+   "speed_mps": 0.758,
+   "seconds": 2.967,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_078cms_D1_055_KAN01_001_10601",
+   "skill": "pace",
+   "speed_mps": 0.778,
+   "seconds": 1.267,
+   "in_band": false,
+   "rows_in_band": 0,
+   "rows": 3,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_078cms_D1_ex01_KAN01_001_00122",
+   "skill": "pace",
+   "speed_mps": 0.781,
+   "seconds": 5.067,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_079cms_D1_053_KAN01_002_00833",
+   "skill": "pace",
+   "speed_mps": 0.787,
+   "seconds": 1.067,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_081cms_D1_025_KAN01_001_00201",
+   "skill": "pace",
+   "speed_mps": 0.814,
+   "seconds": 3.9,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 3,
+   "failed": [
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_086cms_D1_007_KAN01_001_00070",
+   "skill": "pace",
+   "speed_mps": 0.861,
+   "seconds": 3.1,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 3,
+   "failed": [
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_087cms_D1_007_KAN01_001_00280",
+   "skill": "pace",
+   "speed_mps": 0.867,
+   "seconds": 3.183,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_092cms_D1_008_KAN01_002_00353",
+   "skill": "pace",
+   "speed_mps": 0.917,
+   "seconds": 6.083,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_094cms_D1_061_KAN01_001_01729",
+   "skill": "pace",
+   "speed_mps": 0.939,
+   "seconds": 3.983,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_104cms_D1_ex04_KAN02_003_00259",
+   "skill": "pace",
+   "speed_mps": 1.044,
+   "seconds": 1.0,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_105cms_D1_053_KAN01_002_00556",
+   "skill": "pace",
+   "speed_mps": 1.046,
+   "seconds": 3.267,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "pace_110cms_D1_009_KAN01_001_00191",
+   "skill": "pace",
+   "speed_mps": 1.097,
+   "seconds": 1.9,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 3,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_001_KAN01_001_00615",
+   "skill": "stand",
+   "speed_mps": 0.01,
+   "seconds": 9.683,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "stance slip, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_004_KAN01_001_00608",
+   "skill": "stand",
+   "speed_mps": 0.008,
+   "seconds": 2.517,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_006_KAN01_001_00633",
+   "skill": "stand",
+   "speed_mps": 0.011,
+   "seconds": 2.433,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_006_KAN01_002_00823",
+   "skill": "stand",
+   "speed_mps": 0.009,
+   "seconds": 4.367,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_009_KAN01_001_00000",
+   "skill": "stand",
+   "speed_mps": 0.008,
+   "seconds": 2.05,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_013_KAN01_001_00135",
+   "skill": "stand",
+   "speed_mps": 0.012,
+   "seconds": 4.467,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_013_KAN01_001_01347",
+   "skill": "stand",
+   "speed_mps": 0.011,
+   "seconds": 2.933,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_013_KAN01_001_01867",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 6.633,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_01843",
+   "skill": "stand",
+   "speed_mps": 0.011,
+   "seconds": 7.333,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_02369",
+   "skill": "stand",
+   "speed_mps": 0.012,
+   "seconds": 1.95,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_03678",
+   "skill": "stand",
+   "speed_mps": 0.009,
+   "seconds": 11.25,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_04782",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 3.017,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_05959",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 2.95,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_055_KAN01_001_08230",
+   "skill": "stand",
+   "speed_mps": 0.013,
+   "seconds": 2.283,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_058_KAN01_001_00855",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 4.467,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_061z_KAN01_003_04300",
+   "skill": "stand",
+   "speed_mps": 0.012,
+   "seconds": 12.117,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_071_KAN02_002_00212",
+   "skill": "stand",
+   "speed_mps": 0.013,
+   "seconds": 2.883,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex01_KAN01_001_00000",
+   "skill": "stand",
+   "speed_mps": 0.01,
+   "seconds": 1.85,
+   "in_band": false,
+   "rows_in_band": 5,
+   "rows": 6,
+   "failed": [
+    "elbow, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex03_KAN02_001_03303",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 3.283,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex03_KAN02_003_00159",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 12.083,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex03_KAN02_003_02096",
+   "skill": "stand",
+   "speed_mps": 0.008,
+   "seconds": 10.583,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex03_KAN02_003_04080",
+   "skill": "stand",
+   "speed_mps": 0.012,
+   "seconds": 10.567,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex03_KAN02_003_04954",
+   "skill": "stand",
+   "speed_mps": 0.011,
+   "seconds": 12.117,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_001cms_D1_ex04_KAN02_001_00038",
+   "skill": "stand",
+   "speed_mps": 0.014,
+   "seconds": 3.467,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_001_KAN01_001_00000",
+   "skill": "stand",
+   "speed_mps": 0.024,
+   "seconds": 1.283,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_001_KAN01_001_00088",
+   "skill": "stand",
+   "speed_mps": 0.024,
+   "seconds": 3.183,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_001_KAN01_001_00281",
+   "skill": "stand",
+   "speed_mps": 0.015,
+   "seconds": 3.983,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_005_KAN01_001_00702",
+   "skill": "stand",
+   "speed_mps": 0.019,
+   "seconds": 1.483,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_053_KAN01_001_03016",
+   "skill": "stand",
+   "speed_mps": 0.025,
+   "seconds": 1.167,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_01024",
+   "skill": "stand",
+   "speed_mps": 0.017,
+   "seconds": 10.45,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_01670",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 1.817,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_02977",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 1.55,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_04352",
+   "skill": "stand",
+   "speed_mps": 0.016,
+   "seconds": 2.2,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_05158",
+   "skill": "stand",
+   "speed_mps": 0.02,
+   "seconds": 2.367,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_05771",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 3.1,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_06206",
+   "skill": "stand",
+   "speed_mps": 0.017,
+   "seconds": 8.5,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_06803",
+   "skill": "stand",
+   "speed_mps": 0.018,
+   "seconds": 12.117,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_07523",
+   "skill": "stand",
+   "speed_mps": 0.015,
+   "seconds": 11.717,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_055_KAN01_001_09394",
+   "skill": "stand",
+   "speed_mps": 0.018,
+   "seconds": 2.083,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_057_KAN01_001_01037",
+   "skill": "stand",
+   "speed_mps": 0.017,
+   "seconds": 1.9,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_058_KAN01_001_01531",
+   "skill": "stand",
+   "speed_mps": 0.015,
+   "seconds": 3.45,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_059_KAN01_001_00004",
+   "skill": "stand",
+   "speed_mps": 0.018,
+   "seconds": 4.367,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061_KAN01_001_00847",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 2.35,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061_KAN01_001_03870",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 2.4,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061_KAN01_001_07538",
+   "skill": "stand",
+   "speed_mps": 0.02,
+   "seconds": 3.717,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061z_KAN01_002_00316",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 3.4,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061z_KAN01_002_01209",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 1.35,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061z_KAN01_003_00976",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 10.467,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061z_KAN01_003_05020",
+   "skill": "stand",
+   "speed_mps": 0.016,
+   "seconds": 12.117,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_061z_KAN01_003_06522",
+   "skill": "stand",
+   "speed_mps": 0.018,
+   "seconds": 7.667,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_086_KAN02_001_02469",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 2.783,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_086_KAN02_001_02828",
+   "skill": "stand",
+   "speed_mps": 0.02,
+   "seconds": 1.45,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex01_KAN01_001_00491",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 1.533,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex02_KAN02_001_02397",
+   "skill": "stand",
+   "speed_mps": 0.017,
+   "seconds": 5.033,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_001_01890",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 1.633,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_001_03520",
+   "skill": "stand",
+   "speed_mps": 0.015,
+   "seconds": 2.2,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_01083",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 2.117,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_01581",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 3.517,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_01936",
+   "skill": "stand",
+   "speed_mps": 0.024,
+   "seconds": 2.583,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_02936",
+   "skill": "stand",
+   "speed_mps": 0.018,
+   "seconds": 11.0,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_03662",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 4.35,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_05674",
+   "skill": "stand",
+   "speed_mps": 0.025,
+   "seconds": 1.333,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_003_05770",
+   "skill": "stand",
+   "speed_mps": 0.025,
+   "seconds": 10.733,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_012_01331",
+   "skill": "stand",
+   "speed_mps": 0.022,
+   "seconds": 2.267,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex03_KAN02_013_03200",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 2.15,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex06_KAN02_001_00000",
+   "skill": "stand",
+   "speed_mps": 0.023,
+   "seconds": 3.067,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex06_KAN02_001_01324",
+   "skill": "stand",
+   "speed_mps": 0.016,
+   "seconds": 2.817,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex06_KAN02_001_02151",
+   "skill": "stand",
+   "speed_mps": 0.025,
+   "seconds": 3.25,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_002cms_D1_ex06_KAN02_001_03827",
+   "skill": "stand",
+   "speed_mps": 0.021,
+   "seconds": 3.2,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_047z_KAN01_003_01800",
+   "skill": "stand",
+   "speed_mps": 0.032,
+   "seconds": 2.133,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_047z_KAN01_004_00696",
+   "skill": "stand",
+   "speed_mps": 0.028,
+   "seconds": 2.033,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_053_KAN01_001_02810",
+   "skill": "stand",
+   "speed_mps": 0.026,
+   "seconds": 3.45,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_053_KAN01_002_01549",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 1.2,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_055_KAN01_001_00866",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 2.3,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_055_KAN01_001_02525",
+   "skill": "stand",
+   "speed_mps": 0.028,
+   "seconds": 1.25,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_055_KAN01_001_03571",
+   "skill": "stand",
+   "speed_mps": 0.032,
+   "seconds": 1.5,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_055_KAN01_001_09582",
+   "skill": "stand",
+   "speed_mps": 0.029,
+   "seconds": 1.9,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_055_KAN01_001_09693",
+   "skill": "stand",
+   "speed_mps": 0.031,
+   "seconds": 2.467,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_057_KAN01_001_01258",
+   "skill": "stand",
+   "speed_mps": 0.028,
+   "seconds": 1.717,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_061_KAN01_001_00383",
+   "skill": "stand",
+   "speed_mps": 0.026,
+   "seconds": 1.833,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_061z_KAN01_002_02164",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 1.4,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_061z_KAN01_003_05740",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 3.4,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_001_00930",
+   "skill": "stand",
+   "speed_mps": 0.033,
+   "seconds": 1.783,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 6,
+   "failed": [
+    "stance slip, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_013_00750",
+   "skill": "stand",
+   "speed_mps": 0.031,
+   "seconds": 2.867,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_013_01247",
+   "skill": "stand",
+   "speed_mps": 0.034,
+   "seconds": 4.083,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_013_03565",
+   "skill": "stand",
+   "speed_mps": 0.029,
+   "seconds": 1.25,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_014_01671",
+   "skill": "stand",
+   "speed_mps": 0.034,
+   "seconds": 1.317,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_014_01752",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 3.4,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "hip height, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex03_KAN02_014_02491",
+   "skill": "stand",
+   "speed_mps": 0.029,
+   "seconds": 2.0,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_00268",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 1.367,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_00790",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 4.783,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "stance slip, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_01727",
+   "skill": "stand",
+   "speed_mps": 0.032,
+   "seconds": 1.883,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_02449",
+   "skill": "stand",
+   "speed_mps": 0.027,
+   "seconds": 1.617,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_02818",
+   "skill": "stand",
+   "speed_mps": 0.028,
+   "seconds": 2.417,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_003cms_D1_ex06_KAN02_001_03221",
+   "skill": "stand",
+   "speed_mps": 0.031,
+   "seconds": 1.683,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_047z_KAN01_003_02184",
+   "skill": "stand",
+   "speed_mps": 0.038,
+   "seconds": 1.567,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_047z_KAN01_005_01950",
+   "skill": "stand",
+   "speed_mps": 0.039,
+   "seconds": 1.117,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_053_KAN01_002_01685",
+   "skill": "stand",
+   "speed_mps": 0.039,
+   "seconds": 1.517,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_053_KAN01_002_02190",
+   "skill": "stand",
+   "speed_mps": 0.041,
+   "seconds": 1.3,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_055_KAN01_001_02846",
+   "skill": "stand",
+   "speed_mps": 0.036,
+   "seconds": 1.583,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_055_KAN01_001_05067",
+   "skill": "stand",
+   "speed_mps": 0.043,
+   "seconds": 1.467,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_001_02896",
+   "skill": "stand",
+   "speed_mps": 0.035,
+   "seconds": 1.683,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_012_00281",
+   "skill": "stand",
+   "speed_mps": 0.036,
+   "seconds": 2.033,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_012_00436",
+   "skill": "stand",
+   "speed_mps": 0.043,
+   "seconds": 2.3,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_013_00409",
+   "skill": "stand",
+   "speed_mps": 0.044,
+   "seconds": 2.25,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_013_01493",
+   "skill": "stand",
+   "speed_mps": 0.035,
+   "seconds": 1.783,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_014_02182",
+   "skill": "stand",
+   "speed_mps": 0.044,
+   "seconds": 1.317,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_004cms_D1_ex03_KAN02_014_02351",
+   "skill": "stand",
+   "speed_mps": 0.039,
+   "seconds": 1.983,
+   "in_band": false,
+   "rows_in_band": 2,
+   "rows": 6,
+   "failed": [
+    "stance slip, m",
+    "shoulder joint height, m",
+    "elbow, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_005cms_D1_047z_KAN01_002_00372",
+   "skill": "stand",
+   "speed_mps": 0.046,
+   "seconds": 2.283,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_005cms_D1_053_KAN01_002_02933",
+   "skill": "stand",
+   "speed_mps": 0.048,
+   "seconds": 1.117,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_005cms_D1_ex03_KAN02_012_01595",
+   "skill": "stand",
+   "speed_mps": 0.053,
+   "seconds": 1.267,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 6,
+   "failed": [
+    "shoulder joint height, m",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "stand_005cms_D1_ex03_KAN02_013_00979",
+   "skill": "stand",
+   "speed_mps": 0.053,
+   "seconds": 1.283,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 6,
+   "failed": [
+    "elbow, deg",
+    "stifle, deg",
+    "hock, deg"
+   ]
+  },
+  {
+   "name": "trot_042cms_D1_047z_KAN01_003_00955",
+   "skill": "trot",
+   "speed_mps": 0.421,
+   "seconds": 1.433,
+   "in_band": false,
+   "rows_in_band": 1,
+   "rows": 5,
+   "failed": [
+    "stance slip, m",
+    "duty (mean of four)",
+    "diagonal sync, of a stride",
+    "stride frequency, Hz"
+   ]
+  },
+  {
+   "name": "trot_146cms_D1_009_KAN01_001_00317",
+   "skill": "trot",
+   "speed_mps": 1.46,
+   "seconds": 1.417,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 5,
+   "failed": [
+    "diagonal sync, of a stride",
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "trot_149cms_D1_045_KAN01_001_00149",
+   "skill": "trot",
+   "speed_mps": 1.492,
+   "seconds": 2.133,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 5,
+   "failed": [
+    "stance slip, m",
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "trot_150cms_D1_009_KAN01_002_00182",
+   "skill": "trot",
+   "speed_mps": 1.495,
+   "seconds": 4.133,
+   "in_band": false,
+   "rows_in_band": 4,
+   "rows": 5,
+   "failed": [
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "trot_150cms_D1_ex04_KAN02_004_00533",
+   "skill": "trot",
+   "speed_mps": 1.498,
+   "seconds": 0.917,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 5,
+   "failed": [
+    "diagonal sync, of a stride",
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "trot_168cms_D1_031_KAN01_001_00387",
+   "skill": "trot",
+   "speed_mps": 1.679,
+   "seconds": 2.35,
+   "in_band": false,
+   "rows_in_band": 3,
+   "rows": 5,
+   "failed": [
+    "duty (mean of four)",
+    "pelvis bob, m"
+   ]
+  },
+  {
+   "name": "walk_019cms_D1_047z_KAN01_005_01527",
+   "skill": "walk",
+   "speed_mps": 0.194,
+   "seconds": 3.817,
+   "in_band": false,
+   "rows_in_band": 8,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "swing, fore, s",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_024cms_D1_047z_KAN01_004_00081",
+   "skill": "walk",
+   "speed_mps": 0.235,
+   "seconds": 1.8,
+   "in_band": false,
+   "rows_in_band": 8,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "withers bob, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_026cms_D1_061z_KAN01_003_06321",
+   "skill": "walk",
+   "speed_mps": 0.256,
+   "seconds": 2.033,
+   "in_band": false,
+   "rows_in_band": 6,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "pelvis bob, mm (exam)",
+    "withers bob, mm",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_030cms_D1_061z_KAN01_002_00078",
+   "skill": "walk",
+   "speed_mps": 0.299,
+   "seconds": 1.833,
+   "in_band": false,
+   "rows_in_band": 6,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "swing, fore, s",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_030cms_D1_073_KAN02_002_00221",
+   "skill": "walk",
+   "speed_mps": 0.304,
+   "seconds": 1.7,
+   "in_band": false,
+   "rows_in_band": 7,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "swing, fore, s",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_036cms_D1_ex03_KAN02_014_00145",
+   "skill": "walk",
+   "speed_mps": 0.358,
+   "seconds": 1.367,
+   "in_band": false,
+   "rows_in_band": 10,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_036cms_D1_ex06_KAN02_001_00525",
+   "skill": "walk",
+   "speed_mps": 0.357,
+   "seconds": 1.767,
+   "in_band": false,
+   "rows_in_band": 7,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_042cms_D1_ex03_KAN02_012_01126",
+   "skill": "walk",
+   "speed_mps": 0.419,
+   "seconds": 3.083,
+   "in_band": false,
+   "rows_in_band": 9,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "withers bob, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_043cms_D1_ex06_KAN02_001_03421",
+   "skill": "walk",
+   "speed_mps": 0.427,
+   "seconds": 1.633,
+   "in_band": false,
+   "rows_in_band": 8,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_045cms_D1_047z_KAN01_005_00662",
+   "skill": "walk",
+   "speed_mps": 0.447,
+   "seconds": 3.133,
+   "in_band": false,
+   "rows_in_band": 12,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride length, m (band at this speed)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_045cms_D1_073_KAN02_002_00977",
+   "skill": "walk",
+   "speed_mps": 0.45,
+   "seconds": 1.633,
+   "in_band": false,
+   "rows_in_band": 10,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "stride length, m (band at this speed)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_046cms_D1_ex06_KAN02_001_03596",
+   "skill": "walk",
+   "speed_mps": 0.463,
+   "seconds": 1.717,
+   "in_band": false,
+   "rows_in_band": 11,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "RH touchdown phase",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_047cms_D1_061_KAN01_001_03712",
+   "skill": "walk",
+   "speed_mps": 0.474,
+   "seconds": 1.5,
+   "in_band": false,
+   "rows_in_band": 5,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "swing clearance fore, mm (exam)",
+    "withers bob, mm",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_047cms_D1_ex02_KAN02_001_02947",
+   "skill": "walk",
+   "speed_mps": 0.472,
+   "seconds": 3.283,
+   "in_band": false,
+   "rows_in_band": 11,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "fore - hind duty",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_048cms_D1_061z_KAN01_003_00593",
+   "skill": "walk",
+   "speed_mps": 0.485,
+   "seconds": 1.4,
+   "in_band": false,
+   "rows_in_band": 6,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "LF touchdown phase",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "hind duty",
+    "fore - hind duty",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_049cms_D1_047_KAN01_001_00379",
+   "skill": "walk",
+   "speed_mps": 0.491,
+   "seconds": 1.267,
+   "in_band": false,
+   "rows_in_band": 7,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "RH touchdown phase",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "swing clearance hind, mm (exam)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_051cms_D1_047z_KAN01_005_00892",
+   "skill": "walk",
+   "speed_mps": 0.509,
+   "seconds": 4.917,
+   "in_band": false,
+   "rows_in_band": 9,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "withers bob, mm",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_052cms_D1_047z_KAN01_005_02035",
+   "skill": "walk",
+   "speed_mps": 0.523,
+   "seconds": 1.45,
+   "in_band": false,
+   "rows_in_band": 8,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "withers bob, mm",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_054cms_D1_053_KAN01_001_02249",
+   "skill": "walk",
+   "speed_mps": 0.539,
+   "seconds": 2.05,
+   "in_band": false,
+   "rows_in_band": 9,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "swing, fore, s",
+    "swing clearance fore, mm (exam)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_055cms_D1_059_KAN01_001_01468",
+   "skill": "walk",
+   "speed_mps": 0.548,
+   "seconds": 1.433,
+   "in_band": false,
+   "rows_in_band": 8,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride frequency, Hz (band at this speed)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "swing clearance fore, mm (exam)",
+    "pelvis bob, mm (exam)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_056cms_D1_ex03_KAN02_006_04684",
+   "skill": "walk",
+   "speed_mps": 0.564,
+   "seconds": 1.433,
+   "in_band": false,
+   "rows_in_band": 12,
+   "rows": 19,
+   "failed": [
+    "stance slip, m",
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride length, m (band at this speed)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_059cms_D1_061_KAN01_001_06503",
+   "skill": "walk",
+   "speed_mps": 0.593,
+   "seconds": 1.433,
+   "in_band": false,
+   "rows_in_band": 11,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "swing clearance fore, mm (exam)",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_062cms_D1_053_KAN01_001_00599",
+   "skill": "walk",
+   "speed_mps": 0.623,
+   "seconds": 2.067,
+   "in_band": false,
+   "rows_in_band": 10,
+   "rows": 19,
+   "failed": [
+    "step width fore, mm (exam)",
+    "step width hind, mm (exam)",
+    "stride length, m (band at this speed)",
+    "fore - hind duty",
+    "swing clearance fore, mm (exam)",
+    "head vertical, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  },
+  {
+   "name": "walk_066cms_D1_061_KAN01_001_04727",
+   "skill": "walk",
+   "speed_mps": 0.659,
+   "seconds": 1.4,
+   "in_band": false,
+   "rows_in_band": 13,
+   "rows": 19,
+   "failed": [
+    "step width hind, mm (exam)",
+    "fore - hind duty",
+    "withers bob, mm",
+    "head pitch p-p, deg",
+    "nose-down, deg (exam median)",
+    "spine pitch p-p, deg"
+   ]
+  }
+ ]
+}

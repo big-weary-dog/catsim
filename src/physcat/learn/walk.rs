@@ -565,7 +565,13 @@ impl LearnedCat {
             d3(body.segments[crate::physcat::body::FRONT].origin) - tree.links[setup.front].origin;
         let weight = tree.links.iter().map(|l| l.mass).sum::<f64>() * cat.aba.settings.gravity;
         let n = setup.act_len();
-        let getup = Policy::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(GETUP_POLICY)).ok();
+        // No get-up file is no get-up; a file that doesn't load is an error, not silently none.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(GETUP_POLICY);
+        let getup = if path.exists() {
+            Some(Policy::load(&path)?)
+        } else {
+            None
+        };
         Ok(Self {
             setup,
             cat,

@@ -194,6 +194,16 @@ def load_net(net, sd):
     net.load_state_dict(sd)
 
 
+LOG_STD_MIN = -5.0
+LOG_STD_MAX = 0.0  # log(1.0): standard continuous-control PPO bound (CleanRL / Huang et al. 2022)
+ENT_COEF = 0.003
+
+
+def entropy_coef(mean_std, start_std, base=ENT_COEF):
+    """Entropy bonus coefficient: drops to 0 once mean action std exceeds its starting value."""
+    return 0.0 if mean_std > start_std else base
+
+
 class ActorCritic(nn.Module):
     def __init__(self, no, na):
         super().__init__()
@@ -205,9 +215,16 @@ class ActorCritic(nn.Module):
             self.actor[-1].weight.mul_(0.01)
             self.actor[-1].bias.zero_()
 
+    def std(self):
+        return self.log_std.clamp(LOG_STD_MIN, LOG_STD_MAX).exp()
+
+    def clamp_log_std(self):
+        with torch.no_grad():
+            self.log_std.clamp_(LOG_STD_MIN, LOG_STD_MAX)
+
     def dist(self, obs):
         mu = self.actor(self.norm(obs))
-        return torch.distributions.Normal(mu, self.log_std.exp().expand_as(mu))
+        return torch.distributions.Normal(mu, self.std().expand_as(mu))
 
     def value(self, obs):
         return self.critic(self.norm(obs)).squeeze(-1)
@@ -288,6 +305,8 @@ def main():
         # A resumed normaliser's count (tens of millions) would barely move on a new stage's inputs (a new
         # speed range, goals): weigh what it has seen as at most `--norm-count` samples (the audit of 18 Dec).
         net.norm.count.clamp_(max=a.norm_count)
+    net.clamp_log_std()
+    start_std = float(net.std().mean().item())
     if a.stage:
         stage = json.loads(a.stage)
     envs.speed(stage["speed"])
@@ -318,12 +337,12 @@ def main():
         with torch.no_grad():
             for s in range(T):
                 d = net.dist(obs)
-                act = d.sample()
+                act = d.sample().clamp(-1, 1)
                 B_obs[s], B_act[s], B_logp[s] = obs, act, d.log_prob(act).sum(-1)
                 B_mu[s] = d.mean
                 B_val[s] = net.value(obs)
                 t0 = time.time()
-                o2, terms, flags = envs.step(act.clamp(-1, 1).cpu().numpy())
+                o2, terms, flags = envs.step(act.cpu().numpy())
                 env_time += time.time() - t0
                 terms_t = torch.tensor(terms, device=dev)
                 flags_t = torch.tensor(flags, device=dev)
@@ -364,7 +383,7 @@ def main():
         fad = (fad - fad.mean()) / (fad.std() + 1e-8)
         mb = T * n // 4
         kl_mean = 0.0
-        old_std = net.log_std.exp().detach().clone()
+        old_std = net.std().detach().clone()
         for _ in range(5):
             perm = torch.randperm(T * n, device=dev)
             for k in range(4):
@@ -377,7 +396,8 @@ def main():
                 v_clip = fv[idx] + (v - fv[idx]).clamp(-0.2, 0.2)
                 vl = torch.max((v - fr[idx]) ** 2, (v_clip - fr[idx]) ** 2).mean()
                 ent = d.entropy().sum(-1).mean()
-                loss = pg + 1.0 * vl - 0.003 * ent
+                ent_c = entropy_coef(float(net.std().mean().item()), start_std)
+                loss = pg + 1.0 * vl - ent_c * ent
                 if stage.get("mirror", 0.0) > 0:
                     # Symmetry loss (Yu, Turk and Liu 2018): the mean action of the mirrored state, mirrored
                     # back, should be this state's. Only for the symmetric gaits (walk, trot: asked below
@@ -392,9 +412,10 @@ def main():
                 loss.backward()
                 nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
+                net.clamp_log_std()
                 with torch.no_grad():
                     # The Gaussians' KL, old to new (the std is shared across states).
-                    sd_old, sd = old_std, net.log_std.exp()
+                    sd_old, sd = old_std, net.std()
                     kl = (
                         torch.log(sd / sd_old)
                         + (sd_old**2 + (fmu[idx] - d.mean) ** 2) / (2 * sd**2)
@@ -433,7 +454,8 @@ def main():
                 "walked_10s_share": float(((L * dt >= 9.99) & (S >= 0.3)).mean()),
                 "best_walk_s": best_walk,
                 "score": float((L * dt * np.clip(S / 0.4, 0, 1)).mean()),
-                "std": float(net.log_std.detach().exp().mean()),
+                "std": float(net.std().detach().mean()),
+                "std_max": float(net.std().detach().max()),
                 "lr": lr,
                 "speed_ask": stage["speed"],
                 "kl": kl_mean,

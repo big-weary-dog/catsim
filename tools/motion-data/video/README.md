@@ -21,6 +21,12 @@ Per video frame T (the segment, at the video's own frame rate; `fps_real` = fram
 ## Keypoint meaning (checked on overlays, not from the model card)
 SuperAnimal-Quadruped has no withers or pelvis point. `back_base` = top of the shoulders (coincides with `neck_end`), `back_end` = rump (coincides with `tail_base`);
 we use withers = `back_base`, pelvis = `back_end`, spine_mid = `back_middle` (low confidence, ~0.3). L = |pelvis - withers| (the brief's shoulder-hip normaliser).
+On dark cats the model hardly sees `back_base` (mean likelihood ~0.23 against 0.8-0.9 for legs and pelvis). When its mean over the segment is
+below 0.3, withers falls back to `neck_base` (~0.2 L further forward) and the json records `withers_kp`. L is divided by `withers_ratio` =
+median |pelvis - neck_base| / |pelvis - back_base| over frames where both points and the pelvis have likelihood >= 0.6 (`withers_ratio_frames`,
+at least 10); with fewer, `withers_ratio` is null. `flagged` lists the values that are then not measured: always the ones from the
+pelvis-withers line (trunk pitch, withers bob, segment angles), plus everything divided by L when the ratio is null. Timing (cadence, duty
+sweep, phases) and the checks are unaffected. `summarize.py` prints flagged values as `flag`; leave them out of any band.
 Leg "proximal" `*_thai` sits at the elbow (fore) / stifle (hind), "mid" `*_knee` at the wrist / hock, and `paw` at the paw. So:
 **there is no shoulder, hip or toe point**. `prox` here is elbow/stifle, `mid` is wrist/hock. `upper` = prox->mid (forearm / shin), `lower` = mid->paw (carpus-paw / metatarsus).
 Humerus and femur angles are not available, and there is no paw-segment angle beyond `lower`. Left/right is the model's label, not verified; near vs far side is whichever the model calls which.

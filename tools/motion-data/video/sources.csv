@@ -58,3 +58,32 @@ https://www.youtube.com/watch?v=tmMdjyPMqAw,0-150 (first 150 s downloaded),24.0,
 https://www.youtube.com/watch?v=vuf1FNEKNf4,0-150 (first 150 s downloaded),30.0,search hit: Sphynx cat on treadmill,screened,rejected on contact sheet
 https://www.youtube.com/watch?v=wuvso-HhS-Y,0-150 (first 150 s downloaded),30.0,search hit: Realistic Cat Walking Green Screen 4K   Free to use !,screened,"CG-looking, cat small"
 https://www.youtube.com/watch?v=xAe2n15p-0Q,0-150 (first 150 s downloaded),30.0,search hit: Treadmill Cat,screened,rejected on contact sheet
+https://www.dailymotion.com/video/x2gavx,82-85.5,30.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws length_drift_20pct
+https://www.dailymotion.com/video/x2mx2fg,54.5-57.5,23.98,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.dailymotion.com/video/x2mx2fj,23-25.5,23.98,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws length_drift_20pct far_near_separable
+https://www.dailymotion.com/video/x87h2nh,15.5-19,25.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws length_drift_20pct far_near_separable
+https://www.dailymotion.com/video/x8idj4x,97-100,29.97,screener keep (moving segment) chosen from strips,tracked,fail: length_drift_20pct conf>=0.5
+https://www.dailymotion.com/video/x8l2q1g,59.5-68.5,,screener keep (moving segment) chosen from strips,tracked,fail: cat hardly tracked
+https://archive.org/details/roosterteeth-15956,57.5-65.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=9JFZyUpav5A,29.5-38.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws
+https://www.youtube.com/watch?v=fSbsW1JnYAQ,5-16,30.0,screener keep (moving segment) chosen from strips,tracked,fail: length_drift_20pct far_near_separable
+https://www.youtube.com/watch?v=Hd4KKpIMRYM,26.25-30.25,23.98,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=Hd4KKpIMRYM,39.25-48,23.98,screener keep (moving segment) chosen from strips,tracked,fail: length_drift_20pct far_near_separable
+https://www.youtube.com/watch?v=Hzt18V3Uaxc,25-28.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=K0rJoGVY2rQ,21.5-26.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=K0rJoGVY2rQ,37-47.75,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=K0rJoGVY2rQ,7-11.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws
+https://www.youtube.com/watch?v=M2ORiMUKUOc,5-11,29.94,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=pJ8g0-FbdPc,16.75-20.75,25.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws length_drift_20pct far_near_separable
+https://www.youtube.com/watch?v=SH7Nrp4skNY,2-17 (tracked 2-28.5; cat turns after ~21 s),15.0,screener keep (moving segment) chosen from strips,tracked,PASS
+https://www.youtube.com/watch?v=uGEyIi3z2j8,0-5.5,30.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=uGEyIi3z2j8,26.25-35.5,30.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=uGEyIi3z2j8,48-56.25,30.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=Wi0sL7ofw4U,5-11,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=wQsmsr0oR6c,20-22.5,29.97,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.dailymotion.com/video/xzi9bZ-H1cg,0-7.25,24.92,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws far_near_separable
+https://www.youtube.com/watch?v=YJkPXDYXr1o,106.25-125.75,29.97,screener keep (moving segment) chosen from strips,tracked,PASS (withers=neck_base fallback; L-scaled and trunk-line values flagged)
+https://www.youtube.com/watch?v=YJkPXDYXr1o,2.25-18.75,29.97,screener keep (moving segment) chosen from strips,tracked,PASS (withers=neck_base fallback; L-scaled and trunk-line values flagged)
+https://www.youtube.com/watch?v=YJkPXDYXr1o,60.25-64.75,29.97,screener keep (moving segment) chosen from strips,tracked,PASS (withers=neck_base fallback; L-scaled and trunk-line values flagged)
+https://www.youtube.com/watch?v=YJkPXDYXr1o,70.25-75,29.97,screener keep (moving segment) chosen from strips,tracked,PASS (withers=neck_base fallback; L-scaled and trunk-line values flagged)
+https://www.youtube.com/watch?v=ZvDfSYoGYJ4,1.75-8,30.0,screener keep (moving segment) chosen from strips,tracked,fail: strides>=2_all_paws

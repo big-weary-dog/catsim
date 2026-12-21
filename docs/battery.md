@@ -18,8 +18,8 @@ phase and pose), the push's sign, the rough ground's tile heights. The plant its
 the trunk under 0.6 of its standing height above the ground beneath it, or its up vector under 0.6 from vertical
 (the tests in `walk.rs` use the same limits). The standing height is measured per policy, walking on flat ground.
 
-**Fall then recover.** The plant runs the get-up policy (`assets/walk/getup.bin`, trained in `tools/getup`;
-`--getup <file>` for another, `--getup none` for none) from the moment the trunk crosses those limits until the
+**Fall then recover.** The plant runs the get-up policy (`assets/walk/getup.bin` when there is one, trained
+in `tools/getup`; none ships yet, so falls fail as before; `--getup <file>` for another, `--getup none` for none) from the moment the trunk crosses those limits until the
 cat has stood 0.5 s, then hands back to the walk. A fall counts as recovered when, within 5 s, the walk drives
 again and the trunk is over 0.85 of its standing height with its up vector over 0.9. A recovered fall doesn't
 fail the run: the test carries on and is judged by its own pass rule (the time spent down counts against it). A
